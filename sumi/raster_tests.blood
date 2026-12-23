@@ -1,0 +1,73 @@
+namespace sumi
+
+fn rect_subpath(x0: f32, y0: f32, x1: f32, y1: f32) -> Subpath {
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: x0, y: y0 })
+    points.push(Pt { x: x1, y: y0 })
+    points.push(Pt { x: x1, y: y1 })
+    points.push(Pt { x: x0, y: y1 })
+    Subpath { points, closed: true }
+}
+
+fn pixel(c: Canvas, x: u64, y: u64) -> Rgba {
+    let i = (y * c.width + x) * 4u64
+    Rgba { r: c.rgba[i], g: c.rgba[i + 1u64], b: c.rgba[i + 2u64], a: c.rgba[i + 3u64] }
+}
+
+const WHITE: Rgba = Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+const BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+
+test "fill paints interior and leaves exterior untouched" {
+    let canvas = Canvas.new(8u64, 8u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(2.0, 2.0, 6.0, 6.0))
+    fill(mut canvas, paths, BLACK, .NonZero)
+    let inside = pixel(canvas, 3u64, 3u64)
+    assert inside.r == 0u8
+    assert inside.a == 255u8
+    let outside = pixel(canvas, 0u64, 0u64)
+    assert outside.r == 255u8
+}
+
+test "even odd leaves a hole inside the outer rectangle" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(1.0, 1.0, 9.0, 9.0))
+    paths.push(rect_subpath(3.0, 3.0, 7.0, 7.0))
+    fill(mut canvas, paths, BLACK, .EvenOdd)
+    assert pixel(canvas, 2u64, 2u64).r == 0u8
+    assert pixel(canvas, 5u64, 5u64).r == 255u8
+}
+
+test "nonzero keeps the inner rectangle filled" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(1.0, 1.0, 9.0, 9.0))
+    paths.push(rect_subpath(3.0, 3.0, 7.0, 7.0))
+    fill(mut canvas, paths, BLACK, .NonZero)
+    assert pixel(canvas, 2u64, 2u64).r == 0u8
+    assert pixel(canvas, 5u64, 5u64).r == 0u8
+}
+
+test "stroke paints along the segment and not beside it" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 1.0, y: 5.0 })
+    points.push(Pt { x: 9.0, y: 5.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: false })
+    stroke(mut canvas, paths, BLACK, 2.0)
+    assert pixel(canvas, 5u64, 5u64).r == 0u8
+    assert pixel(canvas, 5u64, 0u64).r == 255u8
+}
+
+test "alpha paint blends over the background" {
+    let canvas = Canvas.new(4u64, 4u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(0.0, 0.0, 4.0, 4.0))
+    fill(mut canvas, paths, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 128u8 }, .NonZero)
+    let c = pixel(canvas, 2u64, 2u64)
+    assert c.r > 110u8
+    assert c.r < 140u8
+    assert c.a == 255u8
+}

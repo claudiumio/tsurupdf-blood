@@ -1,0 +1,75 @@
+namespace sumi
+
+fn rp_pixel(c: Canvas, x: u64, y: u64) -> Rgba {
+    let i = (y * c.width + x) * 4u64
+    Rgba { r: c.rgba[i], g: c.rgba[i + 1u64], b: c.rgba[i + 2u64], a: c.rgba[i + 3u64] }
+}
+
+const RECT_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 21 >>\nstream\n1 0 0 rg 2 2 6 6 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n288\n%%EOF\n"
+
+const STROKE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 26 >>\nstream\n0 0 0 RG 2 w 1 5 m 9 5 l S\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n293\n%%EOF\n"
+
+const CM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 64 >>\nstream\n1 0 0 rg q 0 1 0 rg 1 0 0 1 5 0 cm 0 0 5 10 re f Q 0 0 5 10 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n331\n%%EOF\n"
+
+const ROTATE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] /Resources << >> /Rotate 90 /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 44 >>\nstream\n1 0 0 rg 0 0 5 5 re f 0 1 0 rg 0 15 5 5 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000228 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n322\n%%EOF\n"
+
+const FORM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 7 >>\nstream\n/Fm1 Do\nendstream\nendobj\n5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Matrix [1 0 0 1 5 0] /Resources << >> /Length 21 >>\nstream\n0 1 0 rg 0 0 5 5 re f\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000299 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n455\n%%EOF\n"
+
+test "render fills red rectangle at expected pixels" {
+    let c = render_page(RECT_PDF, 0u64, 1.0)?
+    assert c.width == 10u64 && c.height == 10u64
+    let inside = rp_pixel(c, 5u64, 5u64)
+    assert inside.r > 200u8 && inside.g < 30u8 && inside.b < 30u8
+    let outside = rp_pixel(c, 0u64, 0u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "render strokes a line" {
+    let c = render_page(STROKE_PDF, 0u64, 1.0)?
+    let on = rp_pixel(c, 5u64, 5u64)
+    assert on.r < 30u8 && on.g < 30u8 && on.b < 30u8
+    let off = rp_pixel(c, 5u64, 1u64)
+    assert off.r == 255u8 && off.g == 255u8
+}
+
+test "render honors q Q and cm" {
+    let c = render_page(CM_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r > 200u8 && left.g < 30u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.g > 200u8 && right.r < 30u8
+}
+
+test "render rejects invalid PDFs and missing pages" {
+    let ok_invalid = try {
+        render_page("not a pdf", 0u64, 1.0)?
+        true
+    } catch { _ => false }
+    assert !ok_invalid
+    let ok_missing = try {
+        render_page(RECT_PDF, 5u64, 1.0)?
+        true
+    } catch { _ => false }
+    assert !ok_missing
+    let (w, h) = page_size(RECT_PDF, 0u64, 2.0)?
+    assert (w - 20.0).abs() < 0.001 && (h - 20.0).abs() < 0.001
+}
+
+test "render applies page rotation 90" {
+    let c = render_page(ROTATE_PDF, 0u64, 1.0)?
+    assert c.width == 20u64 && c.height == 10u64
+    let red = rp_pixel(c, 2u64, 2u64)
+    assert red.r > 200u8 && red.g < 30u8
+    let green = rp_pixel(c, 17u64, 2u64)
+    assert green.g > 200u8 && green.r < 30u8
+    let white = rp_pixel(c, 2u64, 7u64)
+    assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
+}
+
+test "render draws Form XObject with matrix" {
+    let c = render_page(FORM_PDF, 0u64, 1.0)?
+    let green = rp_pixel(c, 7u64, 7u64)
+    assert green.g > 200u8 && green.r < 30u8
+    let white = rp_pixel(c, 2u64, 2u64)
+    assert white.r == 255u8 && white.g == 255u8
+}

@@ -1,0 +1,192 @@
+namespace sumi
+
+// Caminhos PDF em coordenadas de usuário, independentes de renderer.
+
+@derive(Copy, Eq)
+pub struct Pt { pub x: f32, pub y: f32 }
+
+@derive(Copy, Eq)
+pub enum PathSeg {
+    Move(Pt)
+    Line(Pt)
+    Cubic { c1: Pt, c2: Pt, end: Pt }
+    Close
+}
+
+@derive(Copy)
+pub struct Bounds { pub min_x: f32, pub min_y: f32, pub max_x: f32, pub max_y: f32 }
+
+pub struct Path { pub segs: Vec<PathSeg> }
+
+pub struct Subpath { pub points: Vec<Pt>, pub closed: bool }
+
+const MIN_TOLERANCE: f32 = 0.01
+const MAX_DEPTH: u64 = 16
+
+pub fn Path.new() -> Path { Path { segs: Vec.new<PathSeg>() } }
+
+pub fn Path.is_empty(p: Path) -> bool { p.segs.is_empty() }
+
+pub fn Path.move_to(mut p: Path, at: Pt) { p.segs.push(PathSeg.Move(at)) }
+
+pub fn Path.line_to(mut p: Path, at: Pt) { p.segs.push(PathSeg.Line(at)) }
+
+pub fn Path.curve_to(mut p: Path, c1: Pt, c2: Pt, end: Pt) {
+    p.segs.push(PathSeg.Cubic { c1, c2, end })
+}
+
+pub fn Path.close(mut p: Path) { p.segs.push(PathSeg.Close) }
+
+fn grow(b: Bounds, x: f32, y: f32) -> Bounds {
+    Bounds {
+        min_x: b.min_x.min(x),
+        min_y: b.min_y.min(y),
+        max_x: b.max_x.max(x),
+        max_y: b.max_y.max(y),
+    }
+}
+
+fn include(acc: Option<Bounds>, x: f32, y: f32) -> Option<Bounds> {
+    if acc is .Some(b) {
+        .Some(grow(b, x, y))
+    } else {
+        .Some(Bounds { min_x: x, min_y: y, max_x: x, max_y: y })
+    }
+}
+
+// Caixa envolvente conservadora: inclui pontos de controle dos cubics.
+pub fn Path.bounds(p: Path) -> Option<Bounds> {
+    let acc: Option<Bounds> = .None
+    for seg in p.segs {
+        match seg {
+            .Move(at) | .Line(at) => { acc = include(acc, at.x, at.y) }
+            .Cubic { c1, c2, end } => {
+                acc = include(acc, c1.x, c1.y)
+                acc = include(acc, c2.x, c2.y)
+                acc = include(acc, end.x, end.y)
+            }
+            .Close => {}
+        }
+    }
+    acc
+}
+
+fn mid(a: Pt, b: Pt) -> Pt {
+    Pt { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }
+}
+
+fn dist(a: Pt, b: Pt) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+// Distância do ponto ao segmento a-b (projeção limitada às pontas).
+fn chord_dist(p: Pt, a: Pt, b: Pt) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 < 0.0000001 { return dist(p, a) }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+    let qx = a.x + dx * t
+    let qy = a.y + dy * t
+    let ex = p.x - qx
+    let ey = p.y - qy
+    (ex * ex + ey * ey).sqrt()
+}
+
+// Distância ao segmento é convexa, então control points dentro de tol da
+// corda garantem a curva inteira dentro de tol. Cobre também overshoot
+// colinear (controles além das pontas).
+fn flat_enough(a: Pt, b: Pt, c: Pt, d: Pt, tol: f32) -> bool {
+    chord_dist(b, a, d).max(chord_dist(c, a, d)) <= tol
+}
+
+// De Casteljau: (ab, abc, m, bcd, cd) para os ramos esquerdo e direito.
+fn split(a: Pt, b: Pt, c: Pt, d: Pt) -> (Pt, Pt, Pt, Pt, Pt) {
+    let ab = mid(a, b)
+    let bc = mid(b, c)
+    let cd = mid(c, d)
+    let abc = mid(ab, bc)
+    let bcd = mid(bc, cd)
+    let m = mid(abc, bcd)
+    (ab, abc, m, bcd, cd)
+}
+
+// Pontos da curva de Bézier cúbica, excluindo p0, por subdivisão adaptativa.
+pub fn flatten_cubic(p0: Pt, c1: Pt, c2: Pt, p3: Pt, tolerance: f32) -> Vec<Pt> {
+    let tol = tolerance.max(MIN_TOLERANCE)
+    let out = Vec.new<Pt>()
+    if flat_enough(p0, c1, c2, p3, tol) {
+        out.push(p3)
+        return out
+    }
+    let stack = Vec.new<(Pt, Pt, Pt, Pt, u64)>()
+    stack.push((p0, c1, c2, p3, 0u64))
+    loop (stack: Vec<(Pt, Pt, Pt, Pt, u64)> = stack) {
+        if stack.is_empty() { break }
+        let cur = stack.pop() ?? (p0, p0, p0, p0, MAX_DEPTH)
+        let (a, b, c, d, depth) = cur
+        if depth >= MAX_DEPTH || flat_enough(a, b, c, d, tol) {
+            out.push(d)
+        } else {
+            let (ab, abc, m, bcd, cd) = split(a, b, c, d)
+            stack.push((m, bcd, cd, d, depth + 1))
+            stack.push((a, ab, abc, m, depth + 1))
+        }
+        continue(stack)
+    }
+    out
+}
+
+// Subcaminhos achatados; Move inicia um novo, Close marca o atual.
+pub fn flatten(path: Path, tolerance: f32) -> Vec<Subpath> {
+    let tol = tolerance.max(MIN_TOLERANCE)
+    let out = Vec.new<Subpath>()
+    let points = Vec.new<Pt>()
+    let closed = false
+    for seg in path.segs {
+        match seg {
+            .Move(at) => {
+                if !points.is_empty() {
+                    out.push(Subpath { points: points, closed: closed })
+                    points = Vec.new<Pt>()
+                }
+                closed = false
+                points.push(at)
+            }
+            .Line(at) => {
+                if closed {
+                    let start = points[0]
+                    out.push(Subpath { points: points, closed: true })
+                    points = Vec.new<Pt>()
+                    points.push(start)
+                    closed = false
+                }
+                points.push(at)
+            }
+            .Cubic { c1, c2, end } => {
+                if closed {
+                    let start = points[0]
+                    out.push(Subpath { points: points, closed: true })
+                    points = Vec.new<Pt>()
+                    points.push(start)
+                    closed = false
+                }
+                if points.is_empty() {
+                    points.push(Pt { x: 0.0, y: 0.0 })
+                }
+                let start = points[points.len() - 1]
+                let pts = flatten_cubic(start, c1, c2, end, tol)
+                for q in move pts { points.push(q) }
+            }
+            .Close => {
+                if !points.is_empty() { closed = true }
+            }
+        }
+    }
+    if !points.is_empty() {
+        out.push(Subpath { points: points, closed: closed })
+    }
+    out
+}

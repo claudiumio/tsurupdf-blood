@@ -1,0 +1,154 @@
+namespace sumi
+
+fn g_near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+fn g_point(x: f32, y: f32) -> Point { Point { x, y } }
+
+fn g_rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+fn g_near_point(p: Point, x: f32, y: f32) -> bool {
+    g_near(p.x, x) && g_near(p.y, y)
+}
+
+fn g_near_matrix(a: Matrix, b: Matrix) -> bool {
+    g_near(a.a, b.a) && g_near(a.b, b.b) && g_near(a.c, b.c)
+        && g_near(a.d, b.d) && g_near(a.e, b.e) && g_near(a.f, b.f)
+}
+
+test "matrix multiply applies m then n" {
+    let t = Matrix.translate(10.0, 20.0)
+    let s = Matrix.scale(2.0, 3.0)
+    let ts = Matrix.multiply(t, s)
+    let p = ts.apply(g_point(1.0, 2.0))
+    assert g_near_point(p, 22.0, 66.0)
+    assert g_near(ts.e, 20.0) && g_near(ts.f, 60.0)
+    let st = Matrix.multiply(s, t)
+    let q = st.apply(g_point(1.0, 2.0))
+    assert g_near_point(q, 12.0, 26.0)
+}
+
+test "matrix apply uses pdf field order" {
+    let m = Matrix { a: 1.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0 }
+    let p = m.apply(g_point(7.0, 8.0))
+    assert g_near_point(p, 36.0, 52.0)
+    let same = Matrix.identity().apply(g_point(-3.5, 9.25))
+    assert g_near_point(same, -3.5, 9.25)
+}
+
+test "inverse times matrix is identity and singular has none" {
+    let m = Matrix { a: 2.0, b: 1.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0 }
+    let inv = m.inverse() ?? Matrix.identity()
+    assert g_near_matrix(Matrix.multiply(m, inv), Matrix.identity())
+    assert g_near_matrix(Matrix.multiply(inv, m), Matrix.identity())
+    assert Matrix.scale(0.0, 1.0).inverse().is_none()
+    assert Matrix { a: 1.0, b: 2.0, c: 2.0, d: 4.0, e: 0.0, f: 0.0 }.inverse().is_none()
+}
+
+test "rotation maps axes for 90 180 and 270 degrees" {
+    let x = g_point(1.0, 0.0)
+    let y = g_point(0.0, 1.0)
+    let r90 = Matrix.rotate(90.0)
+    assert g_near_point(r90.apply(x), 0.0, 1.0)
+    assert g_near_point(r90.apply(y), -1.0, 0.0)
+    let r180 = Matrix.rotate(180.0)
+    assert g_near_point(r180.apply(x), -1.0, 0.0)
+    assert g_near_point(r180.apply(y), 0.0, -1.0)
+    let r270 = Matrix.rotate(270.0)
+    assert g_near_point(r270.apply(x), 0.0, -1.0)
+    assert g_near_point(r270.apply(y), 1.0, 0.0)
+}
+
+test "rect from corners normalizes either direction" {
+    let a = Rect.from_corners(10.0, 20.0, 30.0, 50.0)
+    let b = Rect.from_corners(30.0, 50.0, 10.0, 20.0)
+    assert g_near(a.x, 10.0) && g_near(a.y, 20.0)
+    assert g_near(a.w, 20.0) && g_near(a.h, 30.0)
+    assert g_near(b.x, a.x) && g_near(b.y, a.y)
+    assert g_near(b.w, a.w) && g_near(b.h, a.h)
+    assert !a.is_empty()
+    assert Rect.from_corners(5.0, 5.0, 5.0, 9.0).is_empty()
+}
+
+test "rect intersect keeps overlap and rejects disjoint or touching" {
+    let a = g_rect(0.0, 0.0, 10.0, 10.0)
+    let b = g_rect(5.0, 5.0, 10.0, 10.0)
+    let overlap = a.intersect(b) ?? g_rect(-1.0, -1.0, 0.0, 0.0)
+    assert g_near(overlap.x, 5.0) && g_near(overlap.y, 5.0)
+    assert g_near(overlap.w, 5.0) && g_near(overlap.h, 5.0)
+    assert a.intersect(g_rect(20.0, 20.0, 5.0, 5.0)).is_none()
+    assert a.intersect(g_rect(10.0, 0.0, 5.0, 5.0)).is_none()
+}
+
+test "rect union bounds both and intersects reports overlap" {
+    let a = g_rect(0.0, 0.0, 10.0, 10.0)
+    let b = g_rect(5.0, 5.0, 10.0, 10.0)
+    let u = a.union(b)
+    assert g_near(u.x, 0.0) && g_near(u.y, 0.0)
+    assert g_near(u.w, 15.0) && g_near(u.h, 15.0)
+    assert a.intersects(b)
+    assert !a.intersects(g_rect(20.0, 20.0, 5.0, 5.0))
+}
+
+test "page matrix rotate 0 maps corners to screen y down at zoom 2" {
+    let media = g_rect(0.0, 0.0, 100.0, 200.0)
+    let xf = page_matrix(media, .None, 0, 2.0)
+    assert g_near_point(xf.apply(g_point(0.0, 200.0)), 0.0, 0.0)
+    assert g_near_point(xf.apply(g_point(100.0, 200.0)), 200.0, 0.0)
+    assert g_near_point(xf.apply(g_point(0.0, 0.0)), 0.0, 400.0)
+    assert g_near_point(xf.apply(g_point(100.0, 0.0)), 200.0, 400.0)
+    let (w, h) = rotated_size(media, 0)
+    assert g_near(w, 100.0) && g_near(h, 200.0)
+}
+
+test "page matrix rotate 90 maps corners to screen y down at zoom 2" {
+    let media = g_rect(0.0, 0.0, 100.0, 200.0)
+    let xf = page_matrix(media, .None, 90, 2.0)
+    assert g_near_point(xf.apply(g_point(0.0, 0.0)), 0.0, 0.0)
+    assert g_near_point(xf.apply(g_point(0.0, 200.0)), 400.0, 0.0)
+    assert g_near_point(xf.apply(g_point(100.0, 0.0)), 0.0, 200.0)
+    assert g_near_point(xf.apply(g_point(100.0, 200.0)), 400.0, 200.0)
+    let (w, h) = rotated_size(media, 90)
+    assert g_near(w, 200.0) && g_near(h, 100.0)
+}
+
+test "page matrix rotate 180 maps corners to screen y down at zoom 2" {
+    let media = g_rect(0.0, 0.0, 100.0, 200.0)
+    let xf = page_matrix(media, .None, 180, 2.0)
+    assert g_near_point(xf.apply(g_point(100.0, 0.0)), 0.0, 0.0)
+    assert g_near_point(xf.apply(g_point(0.0, 0.0)), 200.0, 0.0)
+    assert g_near_point(xf.apply(g_point(100.0, 200.0)), 0.0, 400.0)
+    assert g_near_point(xf.apply(g_point(0.0, 200.0)), 200.0, 400.0)
+    let (w, h) = rotated_size(media, 180)
+    assert g_near(w, 100.0) && g_near(h, 200.0)
+}
+
+test "page matrix rotate 270 maps corners to screen y down at zoom 2" {
+    let media = g_rect(0.0, 0.0, 100.0, 200.0)
+    let xf = page_matrix(media, .None, 270, 2.0)
+    assert g_near_point(xf.apply(g_point(100.0, 200.0)), 0.0, 0.0)
+    assert g_near_point(xf.apply(g_point(0.0, 200.0)), 0.0, 200.0)
+    assert g_near_point(xf.apply(g_point(100.0, 0.0)), 400.0, 0.0)
+    assert g_near_point(xf.apply(g_point(0.0, 0.0)), 400.0, 200.0)
+    let (w, h) = rotated_size(media, 270)
+    assert g_near(w, 200.0) && g_near(h, 100.0)
+}
+
+test "page matrix honors crop box and normalizes rotation" {
+    let media = g_rect(0.0, 0.0, 200.0, 300.0)
+    let crop = g_rect(20.0, 30.0, 100.0, 120.0)
+    let xf = page_matrix(media, .Some(crop), -90, 1.0)
+    assert g_near_point(xf.apply(g_point(120.0, 150.0)), 0.0, 0.0)
+    assert g_near_point(xf.apply(g_point(20.0, 150.0)), 0.0, 100.0)
+    assert g_near_point(xf.apply(g_point(120.0, 30.0)), 120.0, 0.0)
+    assert g_near_point(xf.apply(g_point(20.0, 30.0)), 120.0, 100.0)
+    let (w, h) = rotated_size(crop, 270)
+    assert g_near(w, 120.0) && g_near(h, 100.0)
+    let (tw, th) = rotated_size(crop, 450)
+    assert g_near(tw, 120.0) && g_near(th, 100.0)
+    let (fw, fh) = rotated_size(crop, 360)
+    assert g_near(fw, 100.0) && g_near(fh, 120.0)
+    let empty = g_rect(0.0, 0.0, 0.0, 0.0)
+    let fallback = page_matrix(media, .Some(empty), 0, 1.0)
+    assert g_near_point(fallback.apply(g_point(0.0, 300.0)), 0.0, 0.0)
+    assert g_near_point(fallback.apply(g_point(200.0, 0.0)), 200.0, 300.0)
+}

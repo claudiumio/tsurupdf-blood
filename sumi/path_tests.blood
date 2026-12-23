@@ -1,0 +1,208 @@
+namespace sumi
+
+fn pt(x: f32, y: f32) -> Pt { Pt { x, y } }
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+fn cubic_at(p0: Pt, c1: Pt, c2: Pt, p3: Pt, t: f32) -> Pt {
+    let u = 1.0 - t
+    let uu = u * u
+    let tt = t * t
+    let w0 = uu * u
+    let w1 = 3.0 * uu * t
+    let w2 = 3.0 * u * tt
+    let w3 = tt * t
+    Pt {
+        x: p0.x * w0 + c1.x * w1 + c2.x * w2 + p3.x * w3,
+        y: p0.y * w0 + c1.y * w1 + c2.y * w2 + p3.y * w3,
+    }
+}
+
+fn seg_dist(p: Pt, a: Pt, b: Pt) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 < 0.0000001 {
+        let ex = p.x - a.x
+        let ey = p.y - a.y
+        return (ex * ex + ey * ey).sqrt()
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+    let qx = a.x + dx * t
+    let qy = a.y + dy * t
+    let ex = p.x - qx
+    let ey = p.y - qy
+    (ex * ex + ey * ey).sqrt()
+}
+
+fn polyline_dist(p: Pt, poly: [Pt]) -> f32 {
+    let best: f32 = 1.0e30
+    let i: u64 = 1
+    loop (i: u64 = 1, best: f32 = 1.0e30) {
+        if i >= poly.len() { break best }
+        let d = seg_dist(p, poly[i - 1], poly[i])
+        let b = best.min(d)
+        continue(i + 1, b)
+    }
+}
+
+test "empty path has no bounds" {
+    let p = Path.new()
+    assert p.is_empty()
+    assert p.bounds().is_none()
+    assert flatten(p, 0.25).is_empty()
+}
+
+test "bounds cover move line and cubic control hull" {
+    let p = Path.new()
+    p.move_to(pt(5.0, 5.0))
+    p.line_to(pt(10.0, 2.0))
+    p.curve_to(pt(20.0, 30.0), pt(0.0, 40.0), pt(15.0, 25.0))
+    p.close()
+    assert !p.is_empty()
+    let b = p.bounds() ?? Bounds { min_x: -99.0, min_y: -99.0, max_x: -99.0, max_y: -99.0 }
+    assert b.min_x == 0.0
+    assert b.min_y == 2.0
+    assert b.max_x == 20.0
+    assert b.max_y == 40.0
+}
+
+test "move and line flatten with exact endpoints" {
+    let p = Path.new()
+    p.move_to(pt(1.0, 2.0))
+    p.line_to(pt(3.0, 4.0))
+    p.line_to(pt(5.0, 6.0))
+    let subs = flatten(p, 0.5)
+    assert subs.len() == 1
+    let sp = subs[0]
+    assert !sp.closed
+    assert sp.points.len() == 3
+    assert sp.points[0].x == 1.0 && sp.points[0].y == 2.0
+    assert sp.points[1].x == 3.0 && sp.points[1].y == 4.0
+    assert sp.points[2].x == 5.0 && sp.points[2].y == 6.0
+}
+
+test "straight cubic collapses to its endpoint" {
+    let pts = flatten_cubic(pt(0.0, 0.0), pt(3.0, 3.0), pt(6.0, 6.0), pt(9.0, 9.0), 0.1)
+    assert pts.len() == 1
+    assert pts[0].x == 9.0 && pts[0].y == 9.0
+}
+
+test "zero length cubic terminates at its point" {
+    let p = pt(7.0, 8.0)
+    let pts = flatten_cubic(p, p, p, p, 0.25)
+    assert pts.len() == 1
+    assert pts[0].x == 7.0 && pts[0].y == 8.0
+    let path = Path.new()
+    path.move_to(pt(1.0, 1.0))
+    path.curve_to(p, p, p)
+    let subs = flatten(path, 0.0)
+    assert subs.len() == 1
+    assert subs[0].points.len() == 2
+}
+
+test "curved cubic keeps endpoints and stays within tolerance" {
+    let p0 = pt(0.0, 0.0)
+    let c1 = pt(0.0, 100.0)
+    let c2 = pt(100.0, 100.0)
+    let p3 = pt(100.0, 0.0)
+    let tol: f32 = 0.25
+    let pts = flatten_cubic(p0, c1, c2, p3, tol)
+    assert pts.len() > 2
+    // p0 fica de fora; o último ponto é p3 exato.
+    assert pts[0].x != p0.x || pts[0].y != p0.y
+    let last = pts[pts.len() - 1]
+    assert last.x == p3.x && last.y == p3.y
+    // A polilinha (p0 + pts) aproxima a curva inteira dentro da tolerância.
+    let poly = Vec.new<Pt>()
+    poly.push(p0)
+    for q in pts { poly.push(q) }
+    let poly_view = poly.view_of()
+    loop (i: u64 = 0) {
+        if i > 200u64 { break }
+        let t = i.to_f32() / 200.0
+        let sample = cubic_at(p0, c1, c2, p3, t)
+        let d = polyline_dist(sample, poly_view)
+        assert d <= tol + 0.002
+        continue(i + 1)
+    }
+}
+
+test "halving tolerance increases point count" {
+    let p0 = pt(0.0, 0.0)
+    let c1 = pt(0.0, 100.0)
+    let c2 = pt(100.0, 100.0)
+    let p3 = pt(100.0, 0.0)
+    let coarse = flatten_cubic(p0, c1, c2, p3, 2.0).len()
+    let medium = flatten_cubic(p0, c1, c2, p3, 0.5).len()
+    let fine = flatten_cubic(p0, c1, c2, p3, 0.1).len()
+    assert medium > coarse
+    assert fine > medium
+}
+
+test "degenerate tolerance clamps to a positive minimum" {
+    let p0 = pt(0.0, 0.0)
+    let c1 = pt(0.0, 100.0)
+    let c2 = pt(100.0, 100.0)
+    let p3 = pt(100.0, 0.0)
+    let negative = flatten_cubic(p0, c1, c2, p3, -5.0).len()
+    let zero = flatten_cubic(p0, c1, c2, p3, 0.0).len()
+    let floor = flatten_cubic(p0, c1, c2, p3, 0.01).len()
+    assert negative == floor
+    assert zero == floor
+    assert floor > flatten_cubic(p0, c1, c2, p3, 0.5).len()
+}
+
+test "multiple subpaths keep their closed flags" {
+    let p = Path.new()
+    p.move_to(pt(0.0, 0.0))
+    p.line_to(pt(10.0, 0.0))
+    p.line_to(pt(10.0, 10.0))
+    p.close()
+    p.move_to(pt(20.0, 0.0))
+    p.line_to(pt(30.0, 0.0))
+    p.close()
+    p.move_to(pt(40.0, 0.0))
+    p.line_to(pt(50.0, 0.0))
+    let subs = flatten(p, 0.25)
+    assert subs.len() == 3
+    assert subs[0].closed && subs[0].points.len() == 3
+    assert subs[1].closed && subs[1].points.len() == 2
+    assert !subs[2].closed && subs[2].points.len() == 2
+    assert subs[1].points[0].x == 20.0
+    assert subs[2].points[0].x == 40.0
+}
+
+test "cubic inside a path becomes a flattened subpath" {
+    let p0 = pt(0.0, 0.0)
+    let c1 = pt(0.0, 100.0)
+    let c2 = pt(100.0, 100.0)
+    let p3 = pt(100.0, 0.0)
+    let path = Path.new()
+    path.move_to(p0)
+    path.curve_to(c1, c2, p3)
+    path.close()
+    let expected = flatten_cubic(p0, c1, c2, p3, 0.25).len()
+    let subs = flatten(path, 0.25)
+    assert subs.len() == 1
+    let sp = subs[0]
+    assert sp.closed
+    assert sp.points.len() == expected + 1
+    assert sp.points[0].x == 0.0 && sp.points[0].y == 0.0
+    let last = sp.points[sp.points.len() - 1]
+    assert last.x == 100.0 && last.y == 0.0
+}
+
+test "drawing after close starts a new subpath from the start point" {
+    let p = Path.new()
+    p.move_to(pt(0.0, 0.0))
+    p.line_to(pt(10.0, 0.0))
+    p.close()
+    p.line_to(pt(0.0, 10.0))
+    let subs = flatten(p, 0.25)
+    assert subs.len() == 2
+    assert subs[0].closed && subs[0].points.len() == 2
+    assert !subs[1].closed && subs[1].points.len() == 2
+    assert subs[1].points[0].x == 0.0 && subs[1].points[0].y == 0.0
+    assert subs[1].points[1].x == 0.0 && subs[1].points[1].y == 10.0
+}

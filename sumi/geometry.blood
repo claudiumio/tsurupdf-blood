@@ -1,0 +1,167 @@
+namespace sumi
+
+// Geometria 2D pura para renderizar páginas PDF: pontos, retângulos,
+// matrizes afins no formato PDF e o mapeamento de página para a tela.
+
+/// Ponto 2D em coordenadas de usuário PDF ou em pixels da tela.
+@derive(Copy)
+pub struct Point { pub x: f32, pub y: f32 }
+
+/// Retângulo alinhado aos eixos, com origem no canto superior esquerdo.
+@derive(Copy)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// Matriz afim no formato PDF [a b c d e f]:
+/// x' = a*x + c*y + e, y' = b*x + d*y + f.
+@derive(Copy)
+pub struct Matrix { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, pub f: f32 }
+
+const SINGULAR_EPSILON: f32 = 0.000000001
+
+/// Matriz identidade: não altera o ponto.
+pub fn Matrix.identity() -> Matrix {
+    Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+}
+
+/// Translação por (tx, ty).
+pub fn Matrix.translate(tx: f32, ty: f32) -> Matrix {
+    Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: ty }
+}
+
+/// Escala independente nos eixos x e y.
+pub fn Matrix.scale(sx: f32, sy: f32) -> Matrix {
+    Matrix { a: sx, b: 0.0, c: 0.0, d: sy, e: 0.0, f: 0.0 }
+}
+
+/// Rotação por `deg` graus no sentido anti-horário em coordenadas y para cima
+/// (convenção do user space PDF).
+pub fn Matrix.rotate(deg: f32) -> Matrix {
+    let rad = deg * std.f32.PI / 180.0
+    let cos_v = rad.cos()
+    let sin_v = rad.sin()
+    Matrix { a: cos_v, b: sin_v, c: -sin_v, d: cos_v, e: 0.0, f: 0.0 }
+}
+
+/// Composição que aplica `m` primeiro e `n` depois (ordem do `cm` do PDF:
+/// aplicar m, depois n; resultado = n ∘ m).
+pub fn Matrix.multiply(m: Matrix, n: Matrix) -> Matrix {
+    Matrix {
+        a: n.a * m.a + n.c * m.b,
+        b: n.b * m.a + n.d * m.b,
+        c: n.a * m.c + n.c * m.d,
+        d: n.b * m.c + n.d * m.d,
+        e: n.a * m.e + n.c * m.f + n.e,
+        f: n.b * m.e + n.d * m.f + n.f,
+    }
+}
+
+/// Aplica a matriz afim ao ponto: x' = a*x + c*y + e, y' = b*x + d*y + f.
+pub fn Matrix.apply(m: Matrix, p: Point) -> Point {
+    Point {
+        x: m.a * p.x + m.c * p.y + m.e,
+        y: m.b * p.x + m.d * p.y + m.f,
+    }
+}
+
+/// Matriz inversa; retorna None quando o determinante é zero ou quase zero.
+pub fn Matrix.inverse(m: Matrix) -> Option<Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if det.abs() < SINGULAR_EPSILON { return .None }
+    let a = m.d / det
+    let b = -m.b / det
+    let c = -m.c / det
+    let d = m.a / det
+    .Some(Matrix {
+        a,
+        b,
+        c,
+        d,
+        e: -(a * m.e + c * m.f),
+        f: -(b * m.e + d * m.f),
+    })
+}
+
+/// Retângulo normalizado a partir de dois cantos quaisquer (x1 < x0 é aceito).
+pub fn Rect.from_corners(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    let min_x = x0.min(x1)
+    let min_y = y0.min(y1)
+    let max_x = x0.max(x1)
+    let max_y = y0.max(y1)
+    Rect { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y }
+}
+
+/// Retângulo sem área (largura ou altura não positiva).
+pub fn Rect.is_empty(r: Rect) -> bool {
+    r.w <= 0.0 || r.h <= 0.0
+}
+
+/// Menor retângulo que contém os dois retângulos; ignora retângulos vazios.
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let min_x = a.x.min(b.x)
+    let min_y = a.y.min(b.y)
+    let max_x = (a.x + a.w).max(b.x + b.w)
+    let max_y = (a.y + a.h).max(b.y + b.h)
+    Rect { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y }
+}
+
+/// Interseção dos retângulos; None se não houver área em comum (inclusive
+/// quando apenas se tocam na borda).
+pub fn Rect.intersect(a: Rect, b: Rect) -> Option<Rect> {
+    if a.is_empty() || b.is_empty() { return .None }
+    let x0 = a.x.max(b.x)
+    let y0 = a.y.max(b.y)
+    let x1 = (a.x + a.w).min(b.x + b.w)
+    let y1 = (a.y + a.h).min(b.y + b.h)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// Indica se os retângulos têm área em comum.
+pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.intersect(b).is_some()
+}
+
+fn rotation_quadrant(rotate: i64) -> i64 {
+    let remainder = rotate % 360
+    let deg = if remainder < 0 { remainder + 360 } else { remainder }
+    deg / 90
+}
+
+/// Dimensões (largura, altura) da página após aplicar /Rotate. /Rotate é
+/// horário e múltiplo de 90; 90 e 270 trocam largura e altura.
+pub fn rotated_size(media: Rect, rotate: i64) -> (f32, f32) {
+    match rotation_quadrant(rotate) {
+        1 | 3 => (media.h, media.w),
+        _ => (media.w, media.h),
+    }
+}
+
+/// Matriz que leva o user space PDF (origem canto inferior esquerdo, y para
+/// cima) para pixels da tela (origem canto superior esquerdo, y para baixo),
+/// aplicando /Rotate horário e zoom uniforme. Usa `crop` quando presente e
+/// não vazio; senão `media`. O tamanho resultante é rotated_size(caixa, rotate)
+/// multiplicado por zoom. As linhas da imagem saem em ordem de documento
+/// (topo para baixo) e as colunas da esquerda para a direita.
+pub fn page_matrix(media: Rect, crop: Option<Rect>, rotate: i64, zoom: f32) -> Matrix {
+    let box = match crop {
+        .Some(c) if !c.is_empty() => c,
+        _ => media,
+    }
+    let x0 = box.x
+    let y0 = box.y
+    let x1 = box.x + box.w
+    let y1 = box.y + box.h
+    let s = zoom
+    match rotation_quadrant(rotate) {
+        // 0°: topo PDF (y1) vira topo da tela (y = 0).
+        0 => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -x0 * s, f: y1 * s },
+        // 90° horário: canto inferior esquerdo PDF vira topo esquerdo da tela.
+        1 => Matrix { a: 0.0, b: s, c: s, d: 0.0, e: -y0 * s, f: -x0 * s },
+        // 180°: canto superior direito PDF vira base esquerda da tela.
+        2 => Matrix { a: -s, b: 0.0, c: 0.0, d: s, e: x1 * s, f: -y0 * s },
+        // 270° horário: canto superior direito PDF vira topo esquerdo da tela.
+        _ => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: y1 * s, f: x1 * s },
+    }
+}

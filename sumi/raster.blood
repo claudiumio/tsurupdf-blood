@@ -1,0 +1,186 @@
+namespace sumi
+
+// Pure RGBA8 (straight alpha, sRGB) path rasterizer. Receives Subpaths already
+// transformed into device coordinates (top-left origin, y down).
+
+@derive(Copy, Eq)
+pub struct Rgba { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+pub fn Rgba.rgb(r: u8, g: u8, b: u8) -> Rgba { Rgba { r, g, b, a: 255u8 } }
+
+pub fn Rgba.with_alpha(c: Rgba, a: u8) -> Rgba { Rgba { r: c.r, g: c.g, b: c.b, a } }
+
+pub struct Canvas { pub width: u64, pub height: u64, pub rgba: Vec<u8> }
+
+pub fn Canvas.new(width: u64, height: u64, fill: Rgba) -> Canvas {
+    let rgba = Vec.new<u8>()
+    for _ in 0..(width * height) {
+        rgba.push(fill.r)
+        rgba.push(fill.g)
+        rgba.push(fill.b)
+        rgba.push(fill.a)
+    }
+    Canvas { width, height, rgba }
+}
+
+@derive(Copy, Eq)
+pub enum FillRule { NonZero, EvenOdd }
+
+const SUBSAMPLES: u64 = 4u64
+
+fn blend_pixel(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
+    if x >= canvas.width || y >= canvas.height { return }
+    let cov = coverage.clamp(0.0, 1.0)
+    let sa = (paint.a.to_f32() / 255.0) * cov
+    if sa <= 0.0 { return }
+    let i = (y * canvas.width + x) * 4u64
+    let keep = 1.0 - sa
+    canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 2u64] = ((paint.b.to_f32() * sa + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
+    let oa = sa + da * keep
+    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
+}
+
+// Treats every subpath as closed: PDF fills implicitly close each subpath.
+fn scanline_crossings(subpaths: Vec<Subpath>, sy: f32) -> Vec<(f32, i64)> {
+    let out = Vec.new<(f32, i64)>()
+    for sp in subpaths {
+        let n = sp.points.len()
+        if n < 2u64 { continue }
+        for i in 0..n {
+            let a = sp.points[i]
+            let b = sp.points[(i + 1u64) % n]
+            if (a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy) {
+                let x = a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y)
+                let dir = if b.y > a.y { 1i64 } else { -1i64 }
+                out.push((x, dir))
+            }
+        }
+    }
+    sort_crossings(out)
+}
+
+fn sort_crossings(items: Vec<(f32, i64)>) -> Vec<(f32, i64)> {
+    let sorted = Vec.new<(f32, i64)>()
+    for item in items {
+        let next = Vec.new<(f32, i64)>()
+        let placed = false
+        for cur in sorted {
+            if !placed && item.0 < cur.0 {
+                next.push(item)
+                placed = true
+            }
+            next.push(cur)
+        }
+        if !placed { next.push(item) }
+        sorted = next
+    }
+    sorted
+}
+
+// Coverage from vertical sample rows plus each span's horizontal fraction.
+fn add_span(mut row: Vec<f32>, width: u64, x0: f32, x1: f32, weight: f32) {
+    let a = x0.max(0.0).min(width.to_f32())
+    let b = x1.max(0.0).min(width.to_f32())
+    if b <= a { return }
+    let first = a.floor().to_u64()
+    let ceiling = b.ceil().to_u64()
+    let last = if ceiling > width { width } else { ceiling }
+    for x in first..last {
+        let lo = a.max(x.to_f32())
+        let hi = b.min((x + 1u64).to_f32())
+        if hi > lo {
+            let cov = (hi - lo) * weight
+            row[x] = row[x] + cov
+        }
+    }
+}
+
+fn spans_for(crossings: Vec<(f32, i64)>, rule: FillRule, sy: f32) -> Vec<(f32, f32)> {
+    let out = Vec.new<(f32, f32)>()
+    let winding = 0i64
+    let start = 0.0f32
+    for c in crossings {
+        let before = winding != 0i64
+        match rule {
+            .NonZero => { winding = winding + c.1 }
+            .EvenOdd => { winding = (winding + 1i64) % 2i64 }
+        }
+        let after = winding != 0i64
+        if !before && after {
+            start = c.0
+        } else if before && !after {
+            if c.0 > start { out.push((start, c.0)) }
+        }
+    }
+    let _ = sy
+    out
+}
+
+pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule) {
+    let weight = 1.0 / SUBSAMPLES.to_f32()
+    for y in 0..canvas.height {
+        let row = Vec.new<f32>()
+        for _ in 0..canvas.width { row.push(0.0) }
+        for s in 0..SUBSAMPLES {
+            let sy = y.to_f32() + (s.to_f32() + 0.5) * weight
+            let crossings = scanline_crossings(subpaths.clone(), sy)
+            let spans = spans_for(crossings, rule, sy)
+            for span in spans {
+                add_span(mut row, canvas.width, span.0, span.1, weight)
+            }
+        }
+        for x in 0..canvas.width {
+            if row[x] > 0.0 {
+                blend_pixel(mut canvas, x, y, paint, row[x])
+            }
+        }
+    }
+}
+
+fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0 { return ((p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y)).sqrt() }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+    let cx = a.x + t * dx
+    let cy = a.y + t * dy
+    ((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy)).sqrt()
+}
+
+// Round joins and caps: distance to each segment sampled on a 2x2 grid.
+pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32) {
+    let half = width.max(0.0) * 0.5
+    if half <= 0.0 { return }
+    for sp in subpaths {
+        let n = sp.points.len()
+        if n < 2u64 { continue }
+        let edges = if sp.closed { n } else { n - 1u64 }
+        for i in 0..edges {
+            let a = sp.points[i]
+            let b = sp.points[(i + 1u64) % n]
+            let x0 = ((a.x.min(b.x) - half - 1.0).floor().max(0.0)).to_u64()
+            let y0 = ((a.y.min(b.y) - half - 1.0).floor().max(0.0)).to_u64()
+            let x1 = ((a.x.max(b.x) + half + 1.0).ceil().min(canvas.width.to_f32())).to_u64()
+            let y1 = ((a.y.max(b.y) + half + 1.0).ceil().min(canvas.height.to_f32())).to_u64()
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let hits = 0u64
+                    for sj in 0..2u64 {
+                        for si in 0..2u64 {
+                            let px = x.to_f32() + (si.to_f32() + 0.5) * 0.5
+                            let py = y.to_f32() + (sj.to_f32() + 0.5) * 0.5
+                            if dist_to_segment(Pt { x: px, y: py }, a, b) <= half { hits = hits + 1u64 }
+                        }
+                    }
+                    if hits > 0u64 {
+                        blend_pixel(mut canvas, x, y, paint, hits.to_f32() / 4.0)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,239 @@
+namespace sumi
+
+fn raw(xs: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for x in xs { out.push(x) }
+    out
+}
+
+fn as_text(xs: Vec<u8>) -> str {
+    std.text.from_utf8_lossy(xs.view_of())
+}
+
+test "numbers operators and delimiters" {
+    let toks = parse_tokens(std.bytes.of_str("1 0 0 1 10 20 cm"))
+    assert toks.len() == 7
+    assert toks[0] == Token.Int(1)
+    assert toks[4] == Token.Int(10)
+    assert toks[5] == Token.Int(20)
+    assert toks[6] == Token.Op("cm")
+}
+
+test "signed real and dot forms" {
+    let toks = parse_tokens(std.bytes.of_str("+5 -3.5 .25 42. -0.5 0"))
+    assert toks.len() == 6
+    assert toks[0] == Token.Int(5)
+    assert toks[1] == Token.Real(-3.5)
+    assert toks[2] == Token.Real(0.25)
+    assert toks[3] == Token.Real(42.0)
+    assert toks[4] == Token.Real(-0.5)
+    assert toks[5] == Token.Int(0)
+}
+
+test "comments whitespace and nul are delimiters" {
+    let src = raw(['%', 'c', '\n', '1', 0u8, ' ', '2', '\t', '%', 'x', '\r', '3'])
+    let toks = parse_tokens(src)
+    assert toks.len() == 3
+    assert toks[0] == Token.Int(1)
+    assert toks[1] == Token.Int(2)
+    assert toks[2] == Token.Int(3)
+}
+
+test "literal string escapes and octal" {
+    let src = std.bytes.of_str("(a\\n\\r\\t\\b\\f\\(\\)\\\\\\101\\005)")
+    let toks = parse_tokens(src)
+    assert toks.len() == 1
+    match toks[0] {
+        .Str(bytes) => {
+            assert bytes == raw(['a', 10u8, 13u8, 9u8, 8u8, 12u8, '(', ')', '\\', 'A', 5u8])
+        }
+        _ => assert false
+    }
+}
+
+test "literal string line continuation and raw newlines" {
+    let src = raw([
+        '(', 'a', '\\', '\n', 'b', '\\', '\r', '\n', 'c', '\r', '\n', 'd', '\r', 'e', ')',
+    ])
+    let toks = parse_tokens(src)
+    assert toks.len() == 1
+    match toks[0] {
+        .Str(bytes) => assert as_text(bytes) == "abc\nd\ne",
+        _ => assert false
+    }
+}
+
+test "literal string keeps balanced nested parentheses" {
+    let toks = parse_tokens(std.bytes.of_str("(a(b(c)d)e) Tj"))
+    assert toks.len() == 2
+    match toks[0] {
+        .Str(bytes) => assert as_text(bytes) == "a(b(c)d)e",
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("Tj")
+}
+
+test "hex strings ignore whitespace and pad odd nibble" {
+    let src = raw(['<', '4', '8', ' ', '6', '5', '\n', '6', 'c', '>', '<', '1', '2', '3', '>', '<', '>'])
+    let toks = parse_tokens(src)
+    assert toks.len() == 3
+    assert toks[0] == Token.Hex(raw([72u8, 101u8, 108u8]))
+    assert toks[1] == Token.Hex(raw([0x12u8, 0x30u8]))
+    assert toks[2] == Token.Hex(raw([]))
+}
+
+test "names decode hex escapes and stop at delimiters" {
+    let toks = parse_tokens(std.bytes.of_str("/F#31 /A#20B /plain [/x]"))
+    assert toks.len() == 4
+    assert toks[0] == Token.Name("F1")
+    assert toks[1] == Token.Name("A B")
+    assert toks[2] == Token.Name("plain")
+    match toks[3] {
+        .Array(items) => {
+            assert items.len() == 1
+            assert items[0] == Token.Name("x")
+        }
+        _ => assert false
+    }
+}
+
+test "arrays nest numbers strings names bools and null" {
+    let toks = parse_tokens(std.bytes.of_str("[1 -2.5 (hi) /N [true false null]]"))
+    assert toks.len() == 1
+    match toks[0] {
+        .Array(items) => {
+            assert items.len() == 5
+            assert items[0] == Token.Int(1)
+            assert items[1] == Token.Real(-2.5)
+            assert as_text(match items[2] { .Str(b) => b, _ => [] }) == "hi"
+            assert items[3] == Token.Name("N")
+            match items[4] {
+                .Array(inner) => {
+                    assert inner.len() == 3
+                    assert inner[0] == Token.Bool(true)
+                    assert inner[1] == Token.Bool(false)
+                    assert inner[2] == Token.Null
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "dict entries keep nested tokens" {
+    let toks = parse_tokens(std.bytes.of_str("<< /Type /Page /Kids [1 0 R] /Nested << /Ok true >> >>"))
+    assert toks.len() == 1
+    match toks[0] {
+        .Dict(entries) => {
+            assert entries.len() == 3
+            assert entries[0].0 == Token.Name("Type")
+            assert entries[0].1 == Token.Name("Page")
+            assert entries[1].0 == Token.Name("Kids")
+            match entries[1].1 {
+                .Array(items) => {
+                    assert items.len() == 3
+                    assert items[0] == Token.Int(1)
+                    assert items[1] == Token.Int(0)
+                    assert items[2] == Token.Op("R")
+                }
+                _ => assert false
+            }
+            assert entries[2].0 == Token.Name("Nested")
+            match entries[2].1 {
+                .Dict(inner) => {
+                    assert inner.len() == 1
+                    assert inner[0].0 == Token.Name("Ok")
+                    assert inner[0].1 == Token.Bool(true)
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "booleans null and unknown operators" {
+    let toks = parse_tokens(std.bytes.of_str("true false null q Q ' \" B* trueish"))
+    assert toks.len() == 9
+    assert toks[0] == Token.Bool(true)
+    assert toks[1] == Token.Bool(false)
+    assert toks[2] == Token.Null
+    assert toks[3] == Token.Op("q")
+    assert toks[4] == Token.Op("Q")
+    assert toks[5] == Token.Op("'")
+    assert toks[6] == Token.Op("\"")
+    assert toks[7] == Token.Op("B*")
+    assert toks[8] == Token.Op("trueish")
+}
+
+test "malformed number stays an operator and delimiters attach" {
+    let toks = parse_tokens(std.bytes.of_str("12.3.4 --5 /P<</MCID 0>>BDC"))
+    assert toks.len() == 5
+    assert toks[0] == Token.Op("12.3.4")
+    assert toks[1] == Token.Op("--5")
+    assert toks[2] == Token.Name("P")
+    match toks[3] {
+        .Dict(entries) => {
+            assert entries.len() == 1
+            assert entries[0].0 == Token.Name("MCID")
+            assert entries[0].1 == Token.Int(0)
+        }
+        _ => assert false
+    }
+    assert toks[4] == Token.Op("BDC")
+}
+
+test "truncated constructs stop at eof without hanging" {
+    let a = parse_tokens(std.bytes.of_str("[(abc) <41> /Name"))
+    assert a.len() == 1
+    match a[0] {
+        .Array(items) => {
+            assert items.len() == 3
+            match items[0] {
+                .Str(bytes) => assert as_text(bytes) == "abc",
+                _ => assert false
+            }
+            match items[1] {
+                .Hex(bytes) => assert bytes == raw([65u8]),
+                _ => assert false
+            }
+            assert items[2] == Token.Name("Name")
+        }
+        _ => assert false
+    }
+    let raw_lit = parse_tokens(std.bytes.of_str("(abc"))
+    assert raw_lit.len() == 1
+    match raw_lit[0] {
+        .Str(bytes) => assert as_text(bytes) == "abc",
+        _ => assert false
+    }
+    let b = parse_tokens(std.bytes.of_str("<< /A 1"))
+    assert b.len() == 1
+    match b[0] {
+        .Dict(entries) => {
+            assert entries.len() == 1
+            assert entries[0].0 == Token.Name("A")
+            assert entries[0].1 == Token.Int(1)
+        }
+        _ => assert false
+    }
+}
+
+test "full text object stream" {
+    let toks = parse_tokens(std.bytes.of_str("BT /F1 12 Tf 72 720 Td (Hello \\(PDF\\)) Tj ET"))
+    assert toks.len() == 10
+    assert toks[0] == Token.Op("BT")
+    assert toks[1] == Token.Name("F1")
+    assert toks[2] == Token.Int(12)
+    assert toks[3] == Token.Op("Tf")
+    assert toks[4] == Token.Int(72)
+    assert toks[5] == Token.Int(720)
+    assert toks[6] == Token.Op("Td")
+    match toks[7] {
+        .Str(bytes) => assert as_text(bytes) == "Hello (PDF)",
+        _ => assert false
+    }
+    assert toks[8] == Token.Op("Tj")
+    assert toks[9] == Token.Op("ET")
+}

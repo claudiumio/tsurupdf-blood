@@ -1,0 +1,315 @@
+namespace sumi
+
+// Tokenizador puro de content streams PDF. Nao depende de renderer nem de I/O:
+// recebe os bytes ja decodificados do stream e devolve operandos e operadores.
+//
+// Decisoes de tolerancia (entrada malformada nunca entra em loop):
+// - comentarios `%` vao ate LF/CR;
+// - strings literais aceitam parenteses aninhados, escapes PDF e continuacao
+//   de linha; CR/CRLF crus viram LF;
+// - hex strings ignoram whitespace e completam nibble impar com zero;
+// - nomes aceitam `#xx`; `#` invalido vira byte literal;
+// - arrays/dicts/strings sem fechamento terminam no EOF;
+// - delimitadores soltos (`]`, `>>`, `)`, `>`) sao ignorados.
+
+@derive(Eq)
+pub enum Token {
+    Int(i64)
+    Real(f64)
+    Name(str)
+    Str(Vec<u8>)
+    Hex(Vec<u8>)
+    Array(Vec<Token>)
+    Dict(Vec<(Token, Token)>)
+    Bool(bool)
+    Null
+    Op(str)
+}
+
+// Converte bytes de content stream em tokens na ordem do stream.
+pub fn parse_tokens(data: [u8]) -> Vec<Token> {
+    let out = Vec.new<Token>()
+    let n = data.len()
+    loop (p: u64 = 0u64) {
+        let q = skip_ws(data, p)
+        if q >= n { break }
+        let (tok, next) = value_at(data, q)
+        if tok is .Some(t) { out.push(t) }
+        continue(next)
+    }
+    out
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 0u8 || b == '\t' || b == '\n' || b == 12u8 || b == '\r' || b == ' '
+}
+
+fn is_delim(b: u8) -> bool {
+    b == '(' || b == ')' || b == '<' || b == '>' || b == '[' || b == ']'
+        || b == '{' || b == '}' || b == '/' || b == '%'
+}
+
+fn is_regular(b: u8) -> bool {
+    !is_ws(b) && !is_delim(b)
+}
+
+fn skip_ws(data: [u8], p0: u64) -> u64 {
+    let n = data.len()
+    loop (p: u64 = p0) {
+        if p >= n { break p }
+        let b = data[p]
+        if is_ws(b) { continue(p + 1u64) }
+        if b == '%' {
+            let q = loop (q: u64 = p + 1u64) {
+                if q >= n { break q }
+                let c = data[q]
+                if c == '\n' || c == '\r' { break q }
+                continue(q + 1u64)
+            }
+            continue(q)
+        }
+        break p
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'A' && b <= 'F' { return .Some(b - 55u8) }
+    if b >= 'a' && b <= 'f' { return .Some(b - 87u8) }
+    .None
+}
+
+fn read_hex(data: [u8], p0: u64) -> (Vec<u8>, u64) {
+    let out = std.bytes.Bytes.new()
+    let n = data.len()
+    let end = loop (p: u64 = p0, have_hi: bool = false, hi: u8 = 0u8) {
+        if p >= n { break p }
+        let b = data[p]
+        if b == '>' {
+            if have_hi { out.push_byte(hi << 4u8) }
+            break p + 1u64
+        }
+        if is_ws(b) { continue(p + 1u64, have_hi, hi) }
+        let d = hex_val(b) ?? 255u8
+        if d == 255u8 { continue(p + 1u64, have_hi, hi) }
+        if have_hi {
+            out.push_byte((hi << 4u8) | d)
+            continue(p + 1u64, false, 0u8)
+        }
+        continue(p + 1u64, true, d)
+    }
+    (out.into_vec(), end)
+}
+
+// p0 aponta logo depois da barra invertida; devolve a posicao seguinte.
+fn push_escape(data: [u8], p0: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n = data.len()
+    if p0 >= n { return n }
+    let e = data[p0]
+    if e == '\n' { return p0 + 1u64 }
+    if e == '\r' {
+        if p0 + 1u64 < n && data[p0 + 1u64] == '\n' { return p0 + 2u64 }
+        return p0 + 1u64
+    }
+    if e == 'n' { out.push_byte('\n'); return p0 + 1u64 }
+    if e == 'r' { out.push_byte('\r'); return p0 + 1u64 }
+    if e == 't' { out.push_byte('\t'); return p0 + 1u64 }
+    if e == 'b' { out.push_byte(8u8); return p0 + 1u64 }
+    if e == 'f' { out.push_byte(12u8); return p0 + 1u64 }
+    if e >= '0' && e <= '7' {
+        let (q, v) = loop (q: u64 = p0 + 1u64, v: u64 = (e - '0').to_u64(), k: u64 = 1u64) {
+            if q >= n || k >= 3u64 { break (q, v) }
+            let c = data[q]
+            if c < '0' || c > '7' { break (q, v) }
+            continue(q + 1u64, v * 8u64 + (c - '0').to_u64(), k + 1u64)
+        }
+        out.push_byte((v & 255u64).to_u8())
+        return q
+    }
+    out.push_byte(e)
+    p0 + 1u64
+}
+
+fn read_literal(data: [u8], p0: u64) -> (Vec<u8>, u64) {
+    let out = std.bytes.Bytes.new()
+    let n = data.len()
+    let end = loop (p: u64 = p0, depth: u64 = 1u64) {
+        if p >= n { break p }
+        let b = data[p]
+        if b == '(' {
+            out.push_byte(b)
+            continue(p + 1u64, depth + 1u64)
+        }
+        if b == ')' {
+            if depth == 1u64 { break p + 1u64 }
+            out.push_byte(b)
+            continue(p + 1u64, depth - 1u64)
+        }
+        if b == '\\' {
+            let next = push_escape(data, p + 1u64, mut out)
+            continue(next, depth)
+        }
+        if b == '\r' {
+            out.push_byte('\n')
+            if p + 1u64 < n && data[p + 1u64] == '\n' { continue(p + 2u64, depth) }
+            continue(p + 1u64, depth)
+        }
+        out.push_byte(b)
+        continue(p + 1u64, depth)
+    }
+    (out.into_vec(), end)
+}
+
+fn read_name(data: [u8], p0: u64) -> (str, u64) {
+    let out = std.bytes.Bytes.new()
+    let n = data.len()
+    let end = loop (p: u64 = p0) {
+        if p >= n { break p }
+        let b = data[p]
+        if !is_regular(b) { break p }
+        if b == '#' && p + 2u64 < n {
+            let h = hex_val(data[p + 1u64]) ?? 255u8
+            let l = hex_val(data[p + 2u64]) ?? 255u8
+            if h != 255u8 && l != 255u8 {
+                out.push_byte((h << 4u8) | l)
+                continue(p + 3u64)
+            }
+        }
+        out.push_byte(b)
+        continue(p + 1u64)
+    }
+    (std.text.from_utf8_lossy(out.view_of()), end)
+}
+
+fn read_word(data: [u8], p0: u64) -> (str, u64) {
+    let n = data.len()
+    let end = loop (p: u64 = p0) {
+        if p >= n { break p }
+        if !is_regular(data[p]) { break p }
+        continue(p + 1u64)
+    }
+    (std.text.from_utf8_lossy(data[p0..end]), end)
+}
+
+fn real_token(s: str) -> Token {
+    let n = s.len()
+    let first = s.byte(0)
+    let neg = first == '-'
+    let start: u64 = if first == '-' || first == '+' { 1u64 } else { 0u64 }
+    let value: f64 = loop (p: u64 = start, acc: f64 = 0.0, scale: f64 = 1.0, frac: bool = false) {
+        if p >= n { break acc }
+        let b = s.byte(p)
+        if b == '.' { continue(p + 1u64, acc, scale, true) }
+        let d = (b - '0').to_f64()
+        if frac {
+            let next_scale = scale * 0.1
+            continue(p + 1u64, acc + d * next_scale, next_scale, true)
+        }
+        continue(p + 1u64, acc * 10.0 + d, scale, false)
+    }
+    let signed = if neg { 0.0 - value } else { value }
+    Token.Real(signed)
+}
+
+fn parse_number(s: str) -> Option<Token> {
+    let n = s.len()
+    if n == 0 { return .None }
+    let first = s.byte(0)
+    let start: u64 = if first == '+' || first == '-' { 1u64 } else { 0u64 }
+    let (digits, dots, end) = loop (p: u64 = start, digits: u64 = 0u64, dots: u64 = 0u64) {
+        if p >= n { break (digits, dots, p) }
+        let b = s.byte(p)
+        if b >= '0' && b <= '9' { continue(p + 1u64, digits + 1u64, dots) }
+        if b == '.' && dots == 0u64 { continue(p + 1u64, digits, 1u64) }
+        break (digits, dots, p)
+    }
+    if end != n || digits == 0u64 { return .None }
+    if dots == 0u64 {
+        let text = if first == '+' { s[start..n] } else { s }
+        let parsed = try { std.text.parse_i64(text)? } catch {
+            _ => return .Some(real_token(s))
+        }
+        return .Some(Token.Int(parsed))
+    }
+    .Some(real_token(s))
+}
+
+fn word_token(move word: str) -> Token {
+    if word == "true" { return Token.Bool(true) }
+    if word == "false" { return Token.Bool(false) }
+    if word == "null" { return Token.Null }
+    let first = word.byte(0)
+    if first == '+' || first == '-' || first == '.' || (first >= '0' && first <= '9') {
+        match parse_number(word) {
+            .Some(t) => return t,
+            .None => {}
+        }
+    }
+    Token.Op(word)
+}
+
+fn value_at(data: [u8], p0: u64) -> (Option<Token>, u64) {
+    let p = skip_ws(data, p0)
+    let n = data.len()
+    if p >= n { return (.None, p) }
+    let b = data[p]
+    if b == '(' {
+        let (bytes, q) = read_literal(data, p + 1u64)
+        return (.Some(Token.Str(bytes)), q)
+    }
+    if b == '<' {
+        if p + 1u64 < n && data[p + 1u64] == '<' {
+            let (entries, q) = read_dict(data, p + 2u64)
+            return (.Some(Token.Dict(entries)), q)
+        }
+        let (bytes, q) = read_hex(data, p + 1u64)
+        return (.Some(Token.Hex(bytes)), q)
+    }
+    if b == '[' {
+        let (items, q) = read_array(data, p + 1u64)
+        return (.Some(Token.Array(items)), q)
+    }
+    if b == '/' {
+        let (name, q) = read_name(data, p + 1u64)
+        return (.Some(Token.Name(name)), q)
+    }
+    if is_regular(b) {
+        let (word, q) = read_word(data, p)
+        return (.Some(word_token(move word)), q)
+    }
+    if b == '>' && p + 1u64 < n && data[p + 1u64] == '>' {
+        return (.None, p + 2u64)
+    }
+    (.None, p + 1u64)
+}
+
+fn read_array(data: [u8], p0: u64) -> (Vec<Token>, u64) {
+    let out = Vec.new<Token>()
+    let n = data.len()
+    let end = loop (p: u64 = p0) {
+        let q = skip_ws(data, p)
+        if q >= n { break q }
+        if data[q] == ']' { break q + 1u64 }
+        let (tok, next) = value_at(data, q)
+        if tok is .Some(t) { out.push(t) }
+        continue(next)
+    }
+    (out, end)
+}
+
+fn read_dict(data: [u8], p0: u64) -> (Vec<(Token, Token)>, u64) {
+    let entries = Vec.new<(Token, Token)>()
+    let n = data.len()
+    let end = loop (p: u64 = p0) {
+        let q = skip_ws(data, p)
+        if q >= n { break q }
+        if data[q] == '>' && q + 1u64 < n && data[q + 1u64] == '>' { break q + 2u64 }
+        let (key_opt, kp) = value_at(data, q)
+        let .Some(key) = key_opt else { continue(kp) }
+        let (val_opt, vp) = value_at(data, kp)
+        let .Some(val) = val_opt else { break vp }
+        entries.push((key, val))
+        continue(vp)
+    }
+    (entries, end)
+}
