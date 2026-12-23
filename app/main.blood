@@ -11,6 +11,7 @@ pub fn main() -> u8 {
 pub struct Doc {
     data: Vec<u8>
     pages: u64
+    labels: PageLabels
 }
 
 fn empty_event() -> ui.engine.HostEvent {
@@ -87,10 +88,12 @@ fn load_doc(mut s: Screen, path: str) -> Option<Doc> needs { std.sys.Fs } {
         s.error = .Some("O PDF não tem páginas.")
         return .None
     }
+    let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
     s.pages = pages
+    s.labels = PageLabels.from_labels(entries)
     s.error = .None
     s.dirty = true
-    .Some(Doc { data: bytes, pages })
+    .Some(Doc { data: bytes, pages, labels: PageLabels.empty() })
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.

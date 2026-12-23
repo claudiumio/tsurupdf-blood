@@ -1,0 +1,32 @@
+namespace sumi
+
+const LABELS_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /PageLabels 8 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 7 0 R /Resources << >> >>\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 7 0 R /Resources << >> >>\nendobj\n5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 7 0 R /Resources << >> >>\nendobj\n6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 7 0 R /Resources << >> >>\nendobj\n7 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n8 0 obj\n<< /Nums [0 << /S /r >> 2 << /S /D /St 5 /P (p-) >>] >>\nendobj\nxref\n0 9\n0000000000 65535 f \n0000000009 00000 n \n0000000076 00000 n \n0000000151 00000 n \n0000000253 00000 n \n0000000355 00000 n \n0000000457 00000 n \n0000000559 00000 n \n0000000608 00000 n \ntrailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n679\n%%EOF\n"
+
+test "page labels format roman and decimal ranges" {
+    let labels = page_labels(LABELS_PDF, 4u64)?
+    assert labels.len() == 4u64
+    match labels[0] {
+        .Some(v) => assert v == "i",
+        .None => assert false,
+    }
+    match labels[1] {
+        .Some(v) => assert v == "ii",
+        .None => assert false,
+    }
+    match labels[2] {
+        .Some(v) => assert v == "p-5",
+        .None => assert false,
+    }
+    match labels[3] {
+        .Some(v) => assert v == "p-6",
+        .None => assert false,
+    }
+}
+
+test "page labels reject malformed PDFs" {
+    let ok = try {
+        page_labels("not a pdf", 1u64)?
+        true
+    } catch { _ => false }
+    assert !ok
+}

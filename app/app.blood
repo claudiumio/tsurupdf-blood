@@ -58,6 +58,7 @@ pub struct Screen {
     filename: str
     error: Option<str>
     pages: u64
+    labels: PageLabels
     page: PageNo
     zoom: Zoom
     media: MediaBox
@@ -81,6 +82,7 @@ pub fn Screen.new(
         filename: "",
         error: .None,
         pages: 0u64,
+        labels: PageLabels.empty(),
         page: PageNo.first(),
         zoom: Zoom.Page,
         media: MediaBox { width: 612.0, height: 792.0 },
@@ -320,7 +322,7 @@ fn status_bar(mut v: ui.View<Msg>, s: Screen) {
         }))
         v.spacer("push", .Fill, .Fixed(1.0))
         if count > 0u64 {
-            v.text("page", "Página ${s.page.index() + 1u32} de ${count}", v.style(ui.Style {
+            v.text("page", "Página ${s.labels.titled(s.page)} de ${count}", v.style(ui.Style {
                 font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))

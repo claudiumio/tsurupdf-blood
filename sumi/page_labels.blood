@@ -1,0 +1,179 @@
+namespace sumi
+
+// Page labels (/PageLabels) as PDF defines them: a number tree mapping a
+// physical page index to a style, prefix and start number. The app keeps
+// physical PageNo; these strings are metadata for display and lookup.
+
+const PL_MAX_TREE_DEPTH: u64 = 16u64
+
+fn pl_empty_labels(page_count: u64) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for _ in 0..page_count { out.push(.None) }
+    out
+}
+
+fn pl_dict_int(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<i64> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
+    let .Some(id) = raw else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Int(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+fn pl_dict_str(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
+    let .Some(id) = raw else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Str(sp) => .Some(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp).clone()),
+        .Name(sp) => .Some(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp).clone()),
+        _ => .None,
+    }
+}
+
+fn pl_array_span(data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId) -> Option<(u64, u64)> fails { pdf.Error } {
+    let id = pdf.resolve_obj(data, mut doc, raw)?
+    match pdf.arena_get(doc.arena, id) {
+        .Array { start, len } => .Some((start.to_u64(), len.to_u64())),
+        _ => .None,
+    }
+}
+
+// Number tree nodes hold /Nums pairs and/or /Kids references, in page order.
+fn pl_walk_tree(data: [u8], mut doc: pdf.Doc, node: pdf.ObjId, depth: u64, mut out: Vec<(u64, pdf.ObjId)>) fails { pdf.Error } {
+    if depth > PL_MAX_TREE_DEPTH { return }
+    let rid = pdf.resolve_obj(data, mut doc, node)?
+    let nums = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "Nums")
+    if nums is .Some(raw) {
+        match pl_array_span(data, mut doc, raw)? {
+            .Some((s, n)) => {
+                let i = loop (at: u64 = 0u64) {
+                    if at + 1u64 >= n { break at }
+                    let key_item = doc.arena.items()[s + at]
+                    let krid = pdf.resolve_obj(data, mut doc, key_item)?
+                    let val_item = doc.arena.items()[s + at + 1u64]
+                    match pdf.arena_get(doc.arena, krid) {
+                        .Int(k) => out.push((k.to_u64(), val_item)),
+                        _ => {}
+                    }
+                    continue(at + 2u64)
+                }
+                let _ = i
+            },
+            .None => {}
+        }
+    }
+    let kids = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "Kids")
+    if kids is .Some(raw) {
+        match pl_array_span(data, mut doc, raw)? {
+            .Some((s, n)) => {
+                for k in 0..n {
+                    let kid_item = doc.arena.items()[s + k]
+                    pl_walk_tree(data, mut doc, kid_item, depth + 1u64, mut out)?
+                }
+            },
+            .None => {}
+        }
+    }
+}
+
+fn pl_ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 { b.push_byte(c + 32u8) } else { b.push_byte(c) }
+    }
+    b.into_str_lossy()
+}
+
+fn pl_roman(n: u64, upper: bool) -> str {
+    let left = n
+    let vals = [1000u64, 900u64, 500u64, 400u64, 100u64, 90u64, 50u64, 40u64, 10u64, 9u64, 5u64, 4u64, 1u64]
+    let syms = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    let b = std.bytes.Bytes.new()
+    for i in 0..13u64 {
+        let count = left / vals[i]
+        for _ in 0..count { b.push_str(syms[i]) }
+        left = left % vals[i]
+    }
+    let s = b.into_str_lossy()
+    if upper { s } else { pl_ascii_lower(s) }
+}
+
+fn pl_alpha(n: u64, upper: bool) -> str {
+    let b = std.bytes.Bytes.new()
+    let digits = Vec.new<u8>()
+    let start = if n == 0u64 { 1u64 } else { n }
+    let _ = loop (cur: u64 = start) {
+        if cur == 0u64 { break cur }
+        let d = (cur - 1u64) % 26u64
+        digits.push((d + 1u64).to_u8())
+        continue((cur - 1u64) / 26u64)
+    }
+    let base = if upper { 64u8 } else { 96u8 }
+    let _ = loop (i: u64 = digits.len()) {
+        if i == 0u64 { break i }
+        let at = i - 1u64
+        b.push_byte(base + digits[at])
+        continue(at)
+    }
+    b.into_str_lossy()
+}
+
+fn pl_format_number(n: u64, style: str) -> str {
+    if style == "D" { return std.text.show(n) }
+    if style == "R" { return pl_roman(n, true) }
+    if style == "r" { return pl_roman(n, false) }
+    if style == "A" { return pl_alpha(n, true) }
+    if style == "a" { return pl_alpha(n, false) }
+    ""
+}
+
+fn pl_entry_label(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, number: u64) -> Option<str> fails { pdf.Error } {
+    let prefix = pl_dict_str(data, mut doc, dict, "P")? ?? ""
+    let style = pl_dict_str(data, mut doc, dict, "S")? ?? ""
+    let digits = pl_format_number(number, style)
+    if digits.is_empty() {
+        if prefix.is_empty() { return .None }
+        return .Some(prefix)
+    }
+    .Some("${prefix}${digits}")
+}
+
+pub fn page_labels(data: [u8], page_count: u64) -> Vec<Option<str>> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let root_ref = doc.root_ref
+    let .Some((root_num, _gen)) = root_ref else { return pl_empty_labels(page_count) }
+    let root_id = pdf.get_obj(data, mut doc, root_num)?
+    let root = pdf.resolve_obj(data, mut doc, root_id)?
+    let tree_raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), root, "PageLabels")
+    let .Some(tree_id) = tree_raw else { return pl_empty_labels(page_count) }
+    let entries = Vec.new<(u64, pdf.ObjId)>()
+    pl_walk_tree(data, mut doc, tree_id, 0u64, mut entries)?
+    if entries.is_empty() { return pl_empty_labels(page_count) }
+    let out: Vec<Option<str>> = []
+    for p in 0..page_count {
+        let best: Option<(u64, pdf.ObjId)> = .None
+        for e in entries {
+            if e.0 <= p {
+                match best {
+                    .Some((k, _)) => { if e.0 >= k { best = .Some(e) } },
+                    .None => { best = .Some(e) },
+                }
+            }
+        }
+        match best {
+            .Some((key, dict_id)) => {
+                let rid = pdf.resolve_obj(data, mut doc, dict_id)?
+                let start = pl_dict_int(data, mut doc, rid, "St")? ?? 1i64
+                let base = if start < 1i64 { 1u64 } else { start.to_u64() }
+                let label = pl_entry_label(data, mut doc, rid, base + (p - key))? ?? ""
+                if label.is_empty() { out.push(.None) } else { out.push(.Some(label)) }
+            },
+            .None => out.push(.None),
+        }
+    }
+    out
+}
