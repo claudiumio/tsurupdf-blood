@@ -212,3 +212,71 @@ test "render skips ICCBased with unsupported N without failing" {
     let p = rp_pixel(c, 5u64, 5u64)
     assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
 }
+
+const GS_FILL_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 29 >>\nstream\n1 0 0 rg /GS1 gs 2 2 6 6 re f\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000324 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n370\n%%EOF\n"
+
+const GS_STROKE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 34 >>\nstream\n0 0 0 RG 2 w /GS1 gs 1 5 m 9 5 l S\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /CA 0.5 >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000329 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n375\n%%EOF\n"
+
+const GS_RESTORE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 57 >>\nstream\nq 1 0 0 rg /GS1 gs 0 0 5 10 re f Q 1 0 0 rg 5 0 5 10 re f\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000352 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n398\n%%EOF\n"
+
+const CS_DEVICERGB_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 62 >>\nstream\n/DeviceRGB cs 1 0 0 scn 0 0 5 10 re f 0.2 g 0 sc 5 0 5 10 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n329\n%%EOF\n"
+
+const CS_ICC_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ColorSpace << /CS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 32 >>\nstream\n/CS1 cs 0 1 0 scn 0 0 10 10 re f\nendstream\nendobj\n5 0 obj\n[/ICCBased 6 0 R]\nendobj\n6 0 obj\n<< /N 3 /Length 0 >>\nstream\n\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000246 00000 n \n0000000328 00000 n \n0000000361 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n415\n%%EOF\n"
+
+const CS_INDEXED_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ColorSpace << /CS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 47 >>\nstream\n/CS1 cs 0 scn 0 0 5 10 re f 1 scn 5 0 5 10 re f\nendstream\nendobj\n5 0 obj\n[/Indexed /DeviceRGB 1 <FF000000FF00>]\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000246 00000 n \n0000000343 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n397\n%%EOF\n"
+
+const GS_BLEND_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 56 >>\nstream\n0 0 0 rg /Missing gs 0 0 5 10 re f /GS1 gs 5 0 5 10 re f\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 /BM /Multiply >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000245 00000 n \n0000000351 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n411\n%%EOF\n"
+
+test "render applies ExtGState ca to fill" {
+    let c = render_page(GS_FILL_PDF, 0u64, 1.0)?
+    let inside = rp_pixel(c, 5u64, 5u64)
+    assert inside.r > 240u8 && inside.g > 110u8 && inside.g < 145u8 && inside.b > 110u8 && inside.b < 145u8
+    let outside = rp_pixel(c, 0u64, 0u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "render applies ExtGState CA to stroke" {
+    let c = render_page(GS_STROKE_PDF, 0u64, 1.0)?
+    let on = rp_pixel(c, 5u64, 5u64)
+    assert on.r > 110u8 && on.r < 145u8 && on.g > 110u8 && on.g < 145u8 && on.b > 110u8 && on.b < 145u8
+    let off = rp_pixel(c, 5u64, 1u64)
+    assert off.r == 255u8 && off.g == 255u8 && off.b == 255u8
+}
+
+test "render restores ExtGState alpha after Q" {
+    let c = render_page(GS_RESTORE_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r > 240u8 && left.g > 110u8 && left.g < 145u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r > 200u8 && right.g < 30u8 && right.b < 30u8
+}
+
+test "render sets fill color with cs scn DeviceRGB and g resets space" {
+    let c = render_page(CS_DEVICERGB_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r > 200u8 && left.g < 30u8 && left.b < 30u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r < 30u8 && right.g < 30u8 && right.b < 30u8
+}
+
+test "render sets fill color with cs scn ICCBased" {
+    let c = render_page(CS_ICC_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.g > 200u8 && p.r < 30u8 && p.b < 30u8
+}
+
+test "render sets fill color with cs scn Indexed palette" {
+    let c = render_page(CS_INDEXED_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r > 200u8 && left.g < 30u8 && left.b < 30u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.g > 200u8 && right.r < 30u8 && right.b < 30u8
+}
+
+test "render ignores missing ExtGState and unsupported blend mode" {
+    let c = render_page(GS_BLEND_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r < 30u8 && left.g < 30u8 && left.b < 30u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r > 110u8 && right.r < 145u8 && right.g > 110u8 && right.g < 145u8 && right.b > 110u8 && right.b < 145u8
+}

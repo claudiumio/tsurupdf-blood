@@ -11,6 +11,14 @@ const FLATTEN_TOLERANCE: f32 = 0.25
 const MAX_FORM_DEPTH: u64 = 8u64
 
 @derive(Copy)
+enum PaintSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+    Indexed { src: Option<pdf.ObjId> },
+}
+
+@derive(Copy)
 struct GfxState {
     ctm: Matrix,
     fill: Rgba,
@@ -18,6 +26,10 @@ struct GfxState {
     line_width: f32,
     text: TextState,
     font_idx: i64,
+    fill_alpha: f32 = 1.0,
+    stroke_alpha: f32 = 1.0,
+    fill_space: PaintSpace = .Gray,
+    stroke_space: PaintSpace = .Gray,
 }
 
 // Extracts a numeric object (int or real) from the pdf arena.
@@ -124,13 +136,27 @@ fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: 
     }
 }
 
-fn xobject_ref(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: str) -> Option<pdf.ObjId> fails { pdf.Error } {
+fn resource_entry(
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+    category: str,
+    name: str,
+) -> Option<pdf.ObjId> fails { pdf.Error } {
     let .Some(res_id) = resources else { return .None }
     let rid = pdf.resolve_obj(data, mut doc, res_id)?
-    let xobj = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "XObject")
-    let .Some(xobj_val) = xobj else { return .None }
-    let xid = pdf.resolve_obj(data, mut doc, xobj_val)?
-    pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), xid, name)
+    let .Some(cat_val) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, category) else { return .None }
+    let cid = pdf.resolve_obj(data, mut doc, cat_val)?
+    pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), cid, name)
+}
+
+fn xobject_ref(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: str) -> Option<pdf.ObjId> fails { pdf.Error } {
+    resource_entry(data, mut doc, resources, "XObject", name)?
+}
+
+fn with_alpha(c: Rgba, alpha: f32) -> Rgba {
+    let a = (c.a.to_f32() * alpha.clamp(0.0, 1.0)).round().clamp(0.0, 255.0).to_u8()
+    Rgba.with_alpha(c, a)
 }
 
 fn gray(v: f32) -> Rgba {
@@ -169,13 +195,13 @@ fn paint_path(
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
     if do_fill {
-        fill(mut canvas, subs, gs.fill, rule)
+        fill(mut canvas, subs, with_alpha(gs.fill, gs.fill_alpha), rule)
     }
     if do_stroke {
         let m = Matrix.multiply(gs.ctm, page_matrix)
         let det = (m.a * m.d - m.b * m.c).abs()
         let width = gs.line_width * det.sqrt()
-        stroke(mut canvas, subs, gs.stroke, width)
+        stroke(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width)
     }
 }
 
@@ -258,11 +284,16 @@ fn draw_text(
     page_matrix: Matrix,
     bytes: [u8],
 ) -> Matrix {
+    let paint = if gs.text.render_mode == 1i64 || gs.text.render_mode == 5i64 {
+        GfxState { fill: with_alpha(gs.stroke, gs.stroke_alpha), ..gs }
+    } else {
+        GfxState { fill: with_alpha(gs.fill, gs.fill_alpha), ..gs }
+    }
     if clip.is_empty() {
-        return show_text(mut canvas, bank, font_idx, gs, tm, page_matrix, bytes)
+        return show_text(mut canvas, bank, font_idx, paint, tm, page_matrix, bytes)
     }
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-    let next = show_text(mut layer, bank, font_idx, gs, tm, page_matrix, bytes)
+    let next = show_text(mut layer, bank, font_idx, paint, tm, page_matrix, bytes)
     composite(mut canvas, layer, clip)
     next
 }
@@ -422,6 +453,77 @@ fn space_of_obj(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<ImageSpac
     }
 }
 
+fn alpha_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<f32> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let v_opt = num_of(data, mut doc, id)?
+    match v_opt {
+        .Some(v) => .Some(v.clamp(0.0, 1.0)),
+        .None => .None,
+    }
+}
+
+fn paint_space_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<PaintSpace> fails { pdf.Error } {
+    let .Some(space) = space_of_obj(data, mut doc, id)? else { return .None }
+    match space.format {
+        .Gray => .Some(.Gray),
+        .Rgb => .Some(.Rgb),
+        .Cmyk => .Some(.Cmyk),
+        .Indexed => .Some(.Indexed { src: Option.Some(id) }),
+        .Mask => .None,
+    }
+}
+
+fn named_paint_space(name: str) -> Option<PaintSpace> {
+    if name == "DeviceGray" || name == "G" { return .Some(.Gray) }
+    if name == "DeviceRGB" || name == "RGB" { return .Some(.Rgb) }
+    if name == "DeviceCMYK" || name == "CMYK" { return .Some(.Cmyk) }
+    .None
+}
+
+fn resolve_paint_space(
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+    name: str,
+) -> Option<PaintSpace> fails { pdf.Error } {
+    let res = resource_entry(data, mut doc, resources, "ColorSpace", name)?
+    if res is .Some(id) {
+        let space = paint_space_of(data, mut doc, id)?
+        if space is .Some(_) { return space }
+    }
+    named_paint_space(name)
+}
+
+fn space_components(space: PaintSpace) -> u64 {
+    match space {
+        .Gray => 1u64,
+        .Rgb => 3u64,
+        .Cmyk => 4u64,
+        .Indexed { src: _ } => 1u64,
+    }
+}
+
+fn apply_space_color(data: [u8], mut doc: pdf.Doc, space: PaintSpace, nums: [f64]) -> Option<Rgba> fails { pdf.Error } {
+    let n = nums.len()
+    let need = space_components(space)
+    if n < need { return .None }
+    match space {
+        .Gray => .Some(gray(v(nums, 1u64))),
+        .Rgb => .Some(rgb(v(nums, 3u64), v(nums, 2u64), v(nums, 1u64))),
+        .Cmyk => .Some(cmyk(v(nums, 4u64), v(nums, 3u64), v(nums, 2u64), v(nums, 1u64))),
+        .Indexed { src } => {
+            let .Some(id) = src else { return .None }
+            let raw = v(nums, 1u64)
+            if raw < 0.0 { return .None }
+            let .Some(resolved) = space_of_obj(data, mut doc, id)? else { return .None }
+            let palette = resolved.palette
+            let base = raw.floor().to_u64() * 3u64
+            if base + 2u64 >= palette.len() { return .None }
+            .Some(Rgba.rgb(palette[base], palette[base + 1u64], palette[base + 2u64]))
+        },
+    }
+}
+
 fn color_space_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<ImageSpace> fails { pdf.Error } {
     let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "ColorSpace") else { return .None }
     space_of_obj(data, mut doc, id)?
@@ -541,7 +643,7 @@ fn draw_image(mut canvas: Canvas, clip: [u8], img: ImageData, gs: GfxState, page
         for x in x0..x1 {
             let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
             if q.x >= 0.0 && q.x < 1.0 && q.y >= 0.0 && q.y < 1.0 {
-                let px = img.pixel_at(q.x, q.y, gs.fill)
+                let px = with_alpha(img.pixel_at(q.x, q.y, gs.fill), gs.fill_alpha)
                 if px.a != 0u8 {
                     let cov = if clip.is_empty() {
                         1.0
@@ -600,6 +702,27 @@ fn run_stream(
                     gs = saved.pop() ?? gs
                     let prev_clip = saved_clips.pop() ?? clip.clone()
                     clip = prev_clip
+                } else if op == "gs" {
+                    let gs_ref = resource_entry(data, mut doc, resources, "ExtGState", name)?
+                    if gs_ref is .Some(gid_ref) {
+                        let esid = pdf.resolve_obj(data, mut doc, gid_ref)?
+                        let fill_a = alpha_field(data, mut doc, esid, "ca")?
+                        if fill_a is .Some(a) { gs.fill_alpha = a }
+                        let stroke_a = alpha_field(data, mut doc, esid, "CA")?
+                        if stroke_a is .Some(a) { gs.stroke_alpha = a }
+                    }
+                } else if op == "cs" {
+                    let space = resolve_paint_space(data, mut doc, resources, name)?
+                    if space is .Some(s) { gs.fill_space = s }
+                } else if op == "CS" {
+                    let space = resolve_paint_space(data, mut doc, resources, name)?
+                    if space is .Some(s) { gs.stroke_space = s }
+                } else if op == "sc" || op == "scn" {
+                    let color = apply_space_color(data, mut doc, gs.fill_space, nums.view_of())?
+                    if color is .Some(c) { gs.fill = c }
+                } else if op == "SC" || op == "SCN" {
+                    let color = apply_space_color(data, mut doc, gs.stroke_space, nums.view_of())?
+                    if color is .Some(c) { gs.stroke = c }
                 } else if op == "cm" {
                     if nums.len() >= 6u64 {
                         let m = Matrix {
@@ -716,18 +839,22 @@ fn run_stream(
                 } else if op == "g" {
                     if nums.len() >= 1u64 {
                         gs.fill = gray(v(nums.view_of(), 1u64))
+                        gs.fill_space = .Gray
                     }
                 } else if op == "G" {
                     if nums.len() >= 1u64 {
                         gs.stroke = gray(v(nums.view_of(), 1u64))
+                        gs.stroke_space = .Gray
                     }
                 } else if op == "rg" {
                     if nums.len() >= 3u64 {
                         gs.fill = rgb(v(nums.view_of(), 3u64), v(nums.view_of(), 2u64), v(nums.view_of(), 1u64))
+                        gs.fill_space = .Rgb
                     }
                 } else if op == "RG" {
                     if nums.len() >= 3u64 {
                         gs.stroke = rgb(v(nums.view_of(), 3u64), v(nums.view_of(), 2u64), v(nums.view_of(), 1u64))
+                        gs.stroke_space = .Rgb
                     }
                 } else if op == "k" {
                     if nums.len() >= 4u64 {
@@ -737,6 +864,7 @@ fn run_stream(
                             v(nums.view_of(), 2u64),
                             v(nums.view_of(), 1u64),
                         )
+                        gs.fill_space = .Cmyk
                     }
                 } else if op == "K" {
                     if nums.len() >= 4u64 {
@@ -746,6 +874,7 @@ fn run_stream(
                             v(nums.view_of(), 2u64),
                             v(nums.view_of(), 1u64),
                         )
+                        gs.stroke_space = .Cmyk
                     }
                 } else if op == "BT" {
                     tm = Matrix.identity()
