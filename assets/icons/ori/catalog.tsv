@@ -1,24 +1,25 @@
-# Ori — catálogo. Fonte única da taxonomia: nome (kebab-case, igual ao arquivo),
-# categoria, estado. O gerador (scripts/icons/gen.ts) recusa SVG fora daqui e
-# nome `drawn` sem desenho; o teste (crates/tsuro/tests/ori_language.rs) cobra o
-# mesmo do outro lado. `pending` é nome reservado, ainda sem traço.
+# Ori — catalog. Single source of truth for the taxonomy: name (kebab-case,
+# same as the file), category, state. The generator (scripts/icons/gen.ts)
+# rejects SVGs not listed here and a `drawn` name without artwork; the test
+# (crates/tsuro/tests/ori_language.rs) enforces the same on the other side.
+# `pending` is a reserved name, not drawn yet.
 #
-# nav-directional  navegação de traço: chevron e seta, painel, tela cheia, alça, link
-# nav-command      navegação de comando; sem faixa até a cobertura trazer mais nomes
-# overflow         três pontos; sem faixa até o balde ter amostra
-# file       arquivo e biblioteca
-# page       páginas e documento
-# view       visualização e zoom
-# annotate   anotação e marcação
-# edit       edição e histórico
-# search     busca e filtro
-#                  print           pending
-# sign       assinatura e segurança
-# status     estado e aviso
-# shape      objetos e formas
-# action     ações genéricas
+# nav-directional  stroke navigation: chevron and arrow, panel, fullscreen, handle, link
+# nav-command      command navigation; no range until coverage brings more names
+# overflow         three dots; no range until the bucket has samples
+# file       file and library
+# page       pages and document
+# view       view and zoom
+# annotate   annotation and marking
+# edit       editing and history
+# search     search and filter
+# print      pending
+# sign       signature and security
+# status     state and warning
+# shape      objects and shapes
+# action     generic actions
 #
-# nome             categoria       estado
+# name             category       state
 home               nav-command     drawn
 chevron-left       nav-directional drawn
 chevron-right      nav-directional drawn
