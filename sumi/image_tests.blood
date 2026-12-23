@@ -1,0 +1,109 @@
+namespace sumi
+
+test "image rgb samples rows top-down and columns left-right" {
+    let samples = Vec.new<u8>()
+    samples.push(255u8); samples.push(0u8); samples.push(0u8)
+    samples.push(0u8); samples.push(255u8); samples.push(0u8)
+    samples.push(0u8); samples.push(0u8); samples.push(255u8)
+    samples.push(255u8); samples.push(255u8); samples.push(255u8)
+    let img = ImageData {
+        width: 2u64,
+        height: 2u64,
+        format: .Rgb,
+        decode: default_decode(3u64),
+        samples,
+    }
+    assert img.valid()
+    let fill = Rgba.rgb(0u8, 0u8, 0u8)
+    let top_left = img.pixel_at(0.25f32, 0.75f32, fill)
+    assert top_left.r == 255u8 && top_left.g == 0u8 && top_left.b == 0u8
+    let bottom_left = img.pixel_at(0.25f32, 0.25f32, fill)
+    assert bottom_left.b == 255u8 && bottom_left.r == 0u8
+    let top_right = img.pixel_at(0.75f32, 0.75f32, fill)
+    assert top_right.g == 255u8 && top_right.r == 0u8
+    let bottom_right = img.pixel_at(0.75f32, 0.25f32, fill)
+    assert bottom_right.r == 255u8 && bottom_right.g == 255u8 && bottom_right.b == 255u8
+}
+
+test "image decode array maps and inverts component values" {
+    let samples = Vec.new<u8>()
+    samples.push(0u8)
+    samples.push(255u8)
+    let decode = Vec.new<f32>()
+    decode.push(1.0f32)
+    decode.push(0.0f32)
+    let img = ImageData { width: 2u64, height: 1u64, format: .Gray, decode, samples }
+    let fill = Rgba.rgb(0u8, 0u8, 0u8)
+    let left = img.pixel_at(0.25f32, 0.5f32, fill)
+    assert left.r == 255u8
+    let right = img.pixel_at(0.75f32, 0.5f32, fill)
+    assert right.r == 0u8
+}
+
+test "image mask reads MSB-first bits and paints fill alpha" {
+    let samples = Vec.new<u8>()
+    samples.push(160u8)
+    samples.push(192u8)
+    let img = ImageData {
+        width: 10u64,
+        height: 1u64,
+        format: .Mask,
+        decode: default_decode(1u64),
+        samples,
+    }
+    assert img.valid()
+    let fill = Rgba.rgb(255u8, 0u8, 0u8)
+    let c0 = img.pixel_at(0.05f32, 0.5f32, fill)
+    assert c0.a == 255u8 && c0.r == 255u8
+    let c1 = img.pixel_at(0.15f32, 0.5f32, fill)
+    assert c1.a == 0u8
+    let c2 = img.pixel_at(0.25f32, 0.5f32, fill)
+    assert c2.a == 255u8
+    let c8 = img.pixel_at(0.85f32, 0.5f32, fill)
+    assert c8.a == 255u8
+    let c9 = img.pixel_at(0.95f32, 0.5f32, fill)
+    assert c9.a == 255u8
+}
+
+test "image cmyk converts samples to rgb" {
+    let samples = Vec.new<u8>()
+    samples.push(0u8)
+    samples.push(255u8)
+    samples.push(255u8)
+    samples.push(0u8)
+    let img = ImageData {
+        width: 1u64,
+        height: 1u64,
+        format: .Cmyk,
+        decode: default_decode(4u64),
+        samples,
+    }
+    let p = img.pixel_at(0.5f32, 0.5f32, Rgba.rgb(0u8, 0u8, 0u8))
+    assert p.r == 255u8 && p.g == 0u8 && p.b == 0u8 && p.a == 255u8
+}
+
+test "image valid requires complete sample rows" {
+    let first = Vec.new<u8>()
+    first.push(0u8)
+    let short = ImageData {
+        width: 9u64,
+        height: 2u64,
+        format: .Mask,
+        decode: default_decode(1u64),
+        samples: first,
+    }
+    assert !short.valid()
+    let second = Vec.new<u8>()
+    second.push(0u8)
+    second.push(0u8)
+    second.push(0u8)
+    second.push(0u8)
+    let ok = ImageData {
+        width: 9u64,
+        height: 2u64,
+        format: .Mask,
+        decode: default_decode(1u64),
+        samples: second,
+    }
+    assert ok.valid()
+}

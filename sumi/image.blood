@@ -1,0 +1,109 @@
+namespace sumi
+
+// Decoded image XObject samples in PDF image space: row 0 is the top row,
+// columns run left to right. Samples are 8-bit components, or 1-bit packed
+// rows (MSB first) for stencil masks.
+
+@derive(Copy, Eq)
+pub enum ImageFormat { Gray, Rgb, Cmyk, Mask }
+
+pub struct ImageData {
+    pub width: u64,
+    pub height: u64,
+    pub format: ImageFormat,
+    pub decode: Vec<f32>,
+    pub samples: Vec<u8>
+}
+
+pub fn ImageData.components(img: ImageData) -> u64 {
+    match img.format {
+        .Gray | .Mask => 1u64,
+        .Rgb => 3u64,
+        .Cmyk => 4u64,
+    }
+}
+
+// Default /Decode array: identity [0 1] per component.
+pub fn default_decode(components: u64) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for _ in 0..components {
+        out.push(0.0)
+        out.push(1.0)
+    }
+    out
+}
+
+fn row_bytes(img: ImageData) -> u64 {
+    match img.format {
+        .Mask => (img.width + 7u64) / 8u64,
+        _ => img.width * img.components(),
+    }
+}
+
+pub fn ImageData.valid(img: ImageData) -> bool {
+    if img.width == 0u64 || img.height == 0u64 { return false }
+    img.samples.len() >= row_bytes(img) * img.height
+}
+
+pub fn unit_byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round().to_u8()
+}
+
+pub fn cmyk_rgba(c: f32, m: f32, y: f32, k: f32) -> Rgba {
+    let kk = 1.0 - k.clamp(0.0, 1.0)
+    Rgba.rgb(
+        unit_byte((1.0 - c.clamp(0.0, 1.0)) * kk),
+        unit_byte((1.0 - m.clamp(0.0, 1.0)) * kk),
+        unit_byte((1.0 - y.clamp(0.0, 1.0)) * kk),
+    )
+}
+
+fn component_unit(img: ImageData, raw: f32, comp: u64) -> f32 {
+    let base = comp * 2u64
+    let lo = 0.0f32
+    let hi = 1.0f32
+    if img.decode.len() > base + 1u64 {
+        lo = img.decode[base]
+        hi = img.decode[base + 1u64]
+    }
+    (lo + raw * (hi - lo)).clamp(0.0, 1.0)
+}
+
+// Nearest-neighbor sample at unit-square coordinates (u right, v up).
+pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
+    let col_raw = (u * img.width.to_f32()).floor().to_u64()
+    let row_raw = ((1.0 - v) * img.height.to_f32()).floor().to_u64()
+    let col = if col_raw >= img.width { img.width - 1u64 } else { col_raw }
+    let row = if row_raw >= img.height { img.height - 1u64 } else { row_raw }
+    let stride = row_bytes(img)
+    match img.format {
+        .Mask => {
+            let byte = img.samples[row * stride + (col / 8u64)]
+            let bit = (byte >> ((7u64 - (col % 8u64)).to_u8())) & 1u8
+            let alpha = unit_byte(component_unit(img, bit.to_f32(), 0u64))
+            Rgba.with_alpha(fill, ((fill.a.to_f32() * alpha.to_f32()) / 255.0).round().to_u8())
+        },
+        .Gray => {
+            let raw = img.samples[row * stride + col].to_f32() / 255.0
+            let c = unit_byte(component_unit(img, raw, 0u64))
+            Rgba.rgb(c, c, c)
+        },
+        .Rgb => {
+            let base = row * stride + col * 3u64
+            Rgba.rgb(
+                unit_byte(component_unit(img, img.samples[base].to_f32() / 255.0, 0u64)),
+                unit_byte(component_unit(img, img.samples[base + 1u64].to_f32() / 255.0, 1u64)),
+                unit_byte(component_unit(img, img.samples[base + 2u64].to_f32() / 255.0, 2u64)),
+            )
+        },
+        .Cmyk => {
+            let base = row * stride + col * 4u64
+            cmyk_rgba(
+                component_unit(img, img.samples[base].to_f32() / 255.0, 0u64),
+                component_unit(img, img.samples[base + 1u64].to_f32() / 255.0, 1u64),
+                component_unit(img, img.samples[base + 2u64].to_f32() / 255.0, 2u64),
+                component_unit(img, img.samples[base + 3u64].to_f32() / 255.0, 3u64),
+            )
+        },
+    }
+}

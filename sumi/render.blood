@@ -134,21 +134,16 @@ fn xobject_ref(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name:
 }
 
 fn gray(v: f32) -> Rgba {
-    let c = (v.clamp(0.0, 1.0) * 255.0).round().to_u8()
+    let c = unit_byte(v)
     Rgba.rgb(c, c, c)
 }
 
-fn unit_to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round().to_u8()
-}
-
 fn rgb(r: f32, g: f32, b: f32) -> Rgba {
-    Rgba.rgb(unit_to_u8(r), unit_to_u8(g), unit_to_u8(b))
+    Rgba.rgb(unit_byte(r), unit_byte(g), unit_byte(b))
 }
 
 fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgba {
-    let kk = 1.0 - k.clamp(0.0, 1.0)
-    rgb((1.0 - c) * kk, (1.0 - m) * kk, (1.0 - y) * kk)
+    cmyk_rgba(c, m, y, k)
 }
 
 fn v(nums: [f64], back: u64) -> f32 {
@@ -184,6 +179,214 @@ fn paint_path(
     }
 }
 
+const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+
+// Source-over blend of a straight-alpha paint pixel with extra coverage.
+fn blend_at(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
+    if x >= canvas.width || y >= canvas.height { return }
+    let cov = coverage.clamp(0.0, 1.0)
+    let sa = (paint.a.to_f32() / 255.0) * cov
+    if sa <= 0.0 { return }
+    let i = (y * canvas.width + x) * 4u64
+    let keep = 1.0 - sa
+    canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 2u64] = ((paint.b.to_f32() * sa + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
+    let oa = sa + da * keep
+    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
+}
+
+// Coverage mask for the intersection of the current clip and path.
+fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> {
+    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+    let subs = flatten(path, FLATTEN_TOLERANCE)
+    fill(mut layer, subs, Rgba.rgb(255u8, 255u8, 255u8), rule)
+    let count = canvas.width * canvas.height
+    let out = Vec.new<u8>()
+    for i in 0..count {
+        let a = layer.rgba[i * 4u64 + 3u64]
+        if prev.is_empty() {
+            out.push(a)
+        } else {
+            let p = prev[i]
+            out.push(((a.to_u32() * p.to_u32() + 127u32) / 255u32).to_u8())
+        }
+    }
+    out
+}
+
+fn composite(mut canvas: Canvas, layer: Canvas, clip: [u8]) {
+    let count = canvas.width * canvas.height
+    for i in 0..count {
+        let base = i * 4u64
+        let a = layer.rgba[base + 3u64]
+        let c = clip[i]
+        if a != 0u8 && c != 0u8 {
+            let px = Rgba { r: layer.rgba[base], g: layer.rgba[base + 1u64], b: layer.rgba[base + 2u64], a }
+            blend_at(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
+        }
+    }
+}
+
+fn paint_clipped(
+    mut canvas: Canvas,
+    clip: [u8],
+    path: Path,
+    gs: GfxState,
+    page_matrix: Matrix,
+    do_fill: bool,
+    do_stroke: bool,
+    rule: FillRule,
+) {
+    if clip.is_empty() {
+        paint_path(mut canvas, path, gs, page_matrix, do_fill, do_stroke, rule)
+        return
+    }
+    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+    paint_path(mut layer, path, gs, page_matrix, do_fill, do_stroke, rule)
+    composite(mut canvas, layer, clip)
+}
+
+fn draw_text(
+    mut canvas: Canvas,
+    clip: [u8],
+    bank: FontBank,
+    font_idx: i64,
+    gs: GfxState,
+    tm: Matrix,
+    page_matrix: Matrix,
+    bytes: [u8],
+) -> Matrix {
+    if clip.is_empty() {
+        return show_text(mut canvas, bank, font_idx, gs, tm, page_matrix, bytes)
+    }
+    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+    let next = show_text(mut layer, bank, font_idx, gs, tm, page_matrix, bytes)
+    composite(mut canvas, layer, clip)
+    next
+}
+
+fn int_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64) -> i64 fails { pdf.Error } {
+    let id_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
+    if id_opt is .Some(id) {
+        let rid = pdf.resolve_obj(data, mut doc, id)?
+        match pdf.arena_get(doc.arena, rid) {
+            .Int(v) => return v,
+            _ => {}
+        }
+    }
+    def
+}
+
+fn bool_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> bool fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return false }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Bool(v) => v,
+        _ => false,
+    }
+}
+
+fn color_space_format(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<ImageFormat> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "ColorSpace") else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let cs_id = match pdf.arena_get(doc.arena, rid) {
+        .Name(_) => rid,
+        .Array { start, len } => {
+            if len.to_u64() == 0u64 { return .None }
+            let item = doc.arena.items()[start.to_u64()]
+            pdf.resolve_obj(data, mut doc, item)?
+        },
+        _ => return .None,
+    }
+    let objstm = doc.objstm_pool.view_of()
+    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceGray") { return .Some(.Gray) }
+    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceRGB") { return .Some(.Rgb) }
+    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceCMYK") { return .Some(.Cmyk) }
+    .None
+}
+
+fn decode_array(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, components: u64) -> Vec<f32> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Decode") else {
+        return default_decode(components)
+    }
+    let nums = read_numbers(data, mut doc, id, components * 2u64)?
+    match nums {
+        .Some(v) => v,
+        .None => default_decode(components),
+    }
+}
+
+fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Option<ImageData> fails { pdf.Error } {
+    let w = int_field(data, mut doc, dict, "Width", 0i64)?
+    let h = int_field(data, mut doc, dict, "Height", 0i64)?
+    if w <= 0i64 || h <= 0i64 { return .None }
+    let mask = bool_field(data, mut doc, dict, "ImageMask")?
+    let format: ImageFormat = if mask {
+        let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 1i64)?
+        if bpc != 1i64 { return .None }
+        .Mask
+    } else {
+        let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 8i64)?
+        if bpc != 8i64 { return .None }
+        let .Some(f) = color_space_format(data, mut doc, dict)? else { return .None }
+        f
+    }
+    let components = match format {
+        .Gray | .Mask => 1u64,
+        .Rgb => 3u64,
+        .Cmyk => 4u64,
+    }
+    let decode = decode_array(data, mut doc, dict, components)?
+    let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+    let img = ImageData {
+        width: w.to_u64(),
+        height: h.to_u64(),
+        format,
+        decode,
+        samples: decoded,
+    }
+    if !img.valid() { return .None }
+    .Some(img)
+}
+
+fn draw_image(mut canvas: Canvas, clip: [u8], img: ImageData, gs: GfxState, page_matrix: Matrix) {
+    if !img.valid() { return }
+    let m = Matrix.multiply(gs.ctm, page_matrix)
+    let .Some(inv) = Matrix.inverse(m) else { return }
+    let p0 = dev(m, 0.0, 0.0)
+    let p1 = dev(m, 1.0, 0.0)
+    let p2 = dev(m, 1.0, 1.0)
+    let p3 = dev(m, 0.0, 1.0)
+    let min_x = p0.x.min(p1.x).min(p2.x).min(p3.x)
+    let max_x = p0.x.max(p1.x).max(p2.x).max(p3.x)
+    let min_y = p0.y.min(p1.y).min(p2.y).min(p3.y)
+    let max_y = p0.y.max(p1.y).max(p2.y).max(p3.y)
+    let wf = canvas.width.to_f32()
+    let hf = canvas.height.to_f32()
+    let x0 = min_x.max(0.0).min(wf).floor().to_u64()
+    let x1 = max_x.max(0.0).min(wf).ceil().to_u64()
+    let y0 = min_y.max(0.0).min(hf).floor().to_u64()
+    let y1 = max_y.max(0.0).min(hf).ceil().to_u64()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            if q.x >= 0.0 && q.x < 1.0 && q.y >= 0.0 && q.y < 1.0 {
+                let px = img.pixel_at(q.x, q.y, gs.fill)
+                if px.a != 0u8 {
+                    let cov = if clip.is_empty() {
+                        1.0
+                    } else {
+                        clip[(y * canvas.width + x)].to_f32() / 255.0
+                    }
+                    blend_at(mut canvas, x, y, px, cov)
+                }
+            }
+        }
+    }
+}
+
 fn run_stream(
     stream: [u8],
     mut canvas: Canvas,
@@ -194,9 +397,12 @@ fn run_stream(
     resources: Option<pdf.ObjId>,
     mut bank: FontBank,
     depth: u64,
+    init_clip: Vec<u8>,
 ) fails { pdf.Error } {
     let gs = init
+    let clip = init_clip.clone()
     let saved = Vec.new<GfxState>()
+    let saved_clips = Vec.new<Vec<u8>>()
     let toks = parse_tokens(stream)
     let nums = Vec.new<f64>()
     let name = ""
@@ -221,8 +427,11 @@ fn run_stream(
                 let eff = Matrix.multiply(gs.ctm, page_matrix)
                 if op == "q" {
                     saved.push(gs)
+                    saved_clips.push(clip.clone())
                 } else if op == "Q" {
                     gs = saved.pop() ?? gs
+                    let prev_clip = saved_clips.pop() ?? clip.clone()
+                    clip = prev_clip
                 } else if op == "cm" {
                     if nums.len() >= 6u64 {
                         let m = Matrix {
@@ -316,39 +525,17 @@ fn run_stream(
                         sub_start = p0
                         has_cur = true
                     }
-                } else if op == "f" || op == "F" {
-                    paint_path(mut canvas, path, gs, page_matrix, true, false, .NonZero)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "f*" {
-                    paint_path(mut canvas, path, gs, page_matrix, true, false, .EvenOdd)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "S" {
-                    paint_path(mut canvas, path, gs, page_matrix, false, true, .NonZero)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "s" {
-                    if has_cur { path.close() }
-                    paint_path(mut canvas, path, gs, page_matrix, false, true, .NonZero)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "B" {
-                    paint_path(mut canvas, path, gs, page_matrix, true, true, .NonZero)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "B*" {
-                    paint_path(mut canvas, path, gs, page_matrix, true, true, .EvenOdd)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "b" {
-                    if has_cur { path.close() }
-                    paint_path(mut canvas, path, gs, page_matrix, true, true, .NonZero)
-                    path = Path.new()
-                    has_cur = false
-                } else if op == "b*" {
-                    if has_cur { path.close() }
-                    paint_path(mut canvas, path, gs, page_matrix, true, true, .EvenOdd)
+                } else if op == "W" || op == "W*" {
+                    let rule: FillRule = if op == "W*" { .EvenOdd } else { .NonZero }
+                    let next_clip = clip_mask(canvas, path, rule, clip.view_of())
+                    clip = next_clip
+                } else if op == "f" || op == "F" || op == "f*" || op == "S" || op == "s"
+                    || op == "B" || op == "B*" || op == "b" || op == "b*" {
+                    if (op == "s" || op == "b" || op == "b*") && has_cur { path.close() }
+                    let do_fill = op != "S" && op != "s"
+                    let do_stroke = op != "f" && op != "F" && op != "f*"
+                    let rule: FillRule = if op == "f*" || op == "B*" || op == "b*" { .EvenOdd } else { .NonZero }
+                    paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
                     path = Path.new()
                     has_cur = false
                 } else if op == "n" {
@@ -439,13 +626,13 @@ fn run_stream(
                     if nums.len() >= 1u64 { gs.text.render_mode = v(nums.view_of(), 1u64).to_i64() }
                 } else if op == "Tj" {
                     if !last_str.is_empty() {
-                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "'" {
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "\"" {
                     if nums.len() >= 2u64 {
@@ -455,14 +642,14 @@ fn run_stream(
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "TJ" {
                     let items = std.mem.replace<Vec<Token>>(mut arr, [])
                     for item in move items {
                         match item {
-                            .Str(bytes) => { tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
-                            .Hex(bytes) => { tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Str(bytes) => { tm = draw_text(mut canvas, clip.view_of(), bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Hex(bytes) => { tm = draw_text(mut canvas, clip.view_of(), bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
                             .Int(n) => { tm = kern_text(tm, n.to_f64(), gs.text) },
                             .Real(x) => { tm = kern_text(tm, x, gs.text) },
                             _ => {}
@@ -475,22 +662,32 @@ fn run_stream(
                             let sid = pdf.resolve_obj(data, mut doc, xid_ref)?
                             match pdf.arena_get(doc.arena, sid) {
                                 .Stream { dict, data_src: .Main, data_start, data_len } => {
-                                    let is_form = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Subtype") {
-                                        .Some(sub) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), sub, "Form"),
+                                    let sub = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Subtype")
+                                    let is_form = match sub {
+                                        .Some(id) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), id, "Form"),
                                         .None => false,
                                     }
+                                    let is_image = match sub {
+                                        .Some(id) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), id, "Image"),
+                                        .None => false,
+                                    }
+                                    let raw = data[data_start..(data_start + data_len)]
                                     if is_form {
                                         let fm = form_matrix(data, mut doc, dict)?
                                         let fres: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources") {
                                             .Some(r) => Option.Some(r),
                                             .None => resources,
                                         }
-                                        let raw = data[data_start..(data_start + data_len)]
                                         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
                                         let saved_gs = gs
                                         gs.ctm = Matrix.multiply(fm, gs.ctm)
-                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64)?
+                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64, clip)?
                                         gs = saved_gs
+                                    } else if is_image {
+                                        let img_opt = load_image(data, mut doc, dict, raw)?
+                                        if img_opt is .Some(img) {
+                                            draw_image(mut canvas, clip.view_of(), img, gs, page_matrix)
+                                        }
                                     }
                                 },
                                 _ => {}
@@ -541,7 +738,8 @@ fn render_page_impl(
         font_idx: -1i64,
     }
     let bank = FontBank.new(fallback_regular, fallback_bold)
-    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64)?
+    let no_clip = Vec.new<u8>()
+    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip)?
     canvas
 }
 
