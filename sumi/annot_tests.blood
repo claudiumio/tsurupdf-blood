@@ -1,0 +1,183 @@
+namespace sumi
+
+// Minimal PDF builder for annotation tests: objects are plain dictionaries.
+
+fn an_test_pdf(objs: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs: Vec<u64> = []
+    offs.push(0)
+    for i in 0..objs.len() {
+        offs.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_str(objs[i])
+        out.push_str("\nendobj\n")
+    }
+    let xref_off = out.len()
+    let sz = offs.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(sz)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..sz {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(sz)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_off)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn an_test_highlight_pdf() -> Vec<u8> {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 20 30 40] /QuadPoints [10 50 20 50 10 40 20 40] /C [1 0 0] /Contents (note text) /T (Alice) /CA 0.5 >>",
+    ]
+    an_test_pdf(objs)
+}
+
+test "page annotations parses highlight markup" {
+    let anns = page_annotations(an_test_highlight_pdf(), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Highlight => {},
+        _ => assert false,
+    }
+    assert (anns[0].rect.x - 10.0).abs() < 0.001
+    assert (anns[0].rect.y - 20.0).abs() < 0.001
+    assert (anns[0].rect.w - 20.0).abs() < 0.001
+    assert (anns[0].rect.h - 20.0).abs() < 0.001
+    assert anns[0].contents == "note text"
+    assert anns[0].author == "Alice"
+    assert anns[0].color.r == 255u8 && anns[0].color.g == 0u8 && anns[0].color.b == 0u8
+    assert anns[0].color.a == 255u8
+    assert (anns[0].opacity - 0.5).abs() < 0.001
+    assert anns[0].quads.len() == 4u64
+    assert anns[0].quads[0].x == 10.0 && anns[0].quads[0].y == 50.0
+    assert anns[0].quads[1].x == 20.0 && anns[0].quads[1].y == 50.0
+    assert anns[0].quads[2].x == 10.0 && anns[0].quads[2].y == 40.0
+    assert anns[0].quads[3].x == 20.0 && anns[0].quads[3].y == 40.0
+    assert anns[0].ink.len() == 0u64
+}
+
+test "page annotations parses ink paths and defaults" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Ink /Rect [1 2 10 10] /InkList [[1 2 3 4] [5 6 7 8 9 10]] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Ink => {},
+        _ => assert false,
+    }
+    assert anns[0].contents == ""
+    assert anns[0].author == ""
+    assert anns[0].color.r == 0u8 && anns[0].color.g == 0u8 && anns[0].color.b == 0u8
+    assert anns[0].color.a == 255u8
+    assert anns[0].opacity == 1.0
+    assert anns[0].quads.len() == 0u64
+    assert anns[0].ink.len() == 2u64
+    assert anns[0].ink[0].len() == 2u64
+    assert anns[0].ink[0][0].x == 1.0 && anns[0].ink[0][0].y == 2.0
+    assert anns[0].ink[0][1].x == 3.0 && anns[0].ink[0][1].y == 4.0
+    assert anns[0].ink[1].len() == 3u64
+    assert anns[0].ink[1][0].x == 5.0 && anns[0].ink[1][0].y == 6.0
+    assert anns[0].ink[1][1].x == 7.0 && anns[0].ink[1][1].y == 8.0
+    assert anns[0].ink[1][2].x == 9.0 && anns[0].ink[1][2].y == 10.0
+}
+
+test "page annotations parses text annotation" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [5 6 15 26] /Contents (sticky) /T (Bob) /C [0 0 1] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Text => {},
+        _ => assert false,
+    }
+    assert (anns[0].rect.x - 5.0).abs() < 0.001
+    assert (anns[0].rect.y - 6.0).abs() < 0.001
+    assert (anns[0].rect.w - 10.0).abs() < 0.001
+    assert (anns[0].rect.h - 20.0).abs() < 0.001
+    assert anns[0].contents == "sticky"
+    assert anns[0].author == "Bob"
+    assert anns[0].color.r == 0u8 && anns[0].color.g == 0u8 && anns[0].color.b == 255u8
+    assert anns[0].opacity == 1.0
+    assert anns[0].quads.len() == 0u64
+    assert anns[0].ink.len() == 0u64
+}
+
+test "page annotations without annots is empty" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 0u64
+}
+
+test "page annotations reads inherited annots with markup default color" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Annots [4 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [0 0 4 4] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Highlight => {},
+        _ => assert false,
+    }
+    assert anns[0].color.r == 255u8 && anns[0].color.g == 255u8 && anns[0].color.b == 0u8
+    assert anns[0].opacity == 1.0
+    assert anns[0].contents == ""
+    assert anns[0].author == ""
+}
+
+test "page annotations skips malformed annotations" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (kept) >>",
+        "42",
+        "<< /Type /Annot /Subtype /Highlight >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Text => {},
+        _ => assert false,
+    }
+    assert anns[0].contents == "kept"
+}
+
+test "page annotations rejects invalid pages and pdfs" {
+    let bad_page = try {
+        page_annotations(an_test_highlight_pdf(), 1u64)?
+        true
+    } catch { _ => false }
+    assert !bad_page
+    let bad_pdf = try {
+        page_annotations("not a pdf", 0u64)?
+        true
+    } catch { _ => false }
+    assert !bad_pdf
+}

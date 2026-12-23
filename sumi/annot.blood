@@ -1,0 +1,260 @@
+namespace sumi
+
+// PDF page annotations (/Annots) as plain values in PDF user space.
+// Coordinates stay in PDF bottom-left space; callers map them through page_matrix.
+
+@derive(Copy, Eq)
+pub enum AnnotKind {
+    Text,
+    Highlight,
+    Underline,
+    StrikeOut,
+    FreeText,
+    Ink,
+    Stamp,
+    Square,
+    Circle,
+    Line,
+    Other,
+}
+
+pub struct Annotation {
+    pub kind: AnnotKind,
+    pub rect: Rect,
+    pub contents: str,
+    pub author: str,
+    pub color: Rgba,
+    pub opacity: f32,
+    pub quads: Vec<Pt>,
+    pub ink: Vec<Vec<Pt>>,
+}
+
+const AN_DEFAULT_OPACITY: f32 = 1.0
+const AN_MAX_ANCESTORS: u64 = 64u64
+const AN_YELLOW: Rgba = Rgba { r: 255u8, g: 255u8, b: 0u8, a: 255u8 }
+const AN_BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+
+fn an_num_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<f32> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Int(v) => .Some(v.to_f32()),
+        .Real(sp) => {
+            let s = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+            let v = try { std.num.parse_f64(s)? } catch { _ => return .None }
+            .Some(v.to_f32())
+        },
+        _ => .None,
+    }
+}
+
+// Arena strings already have literal/hex escapes decoded; keep valid UTF-8.
+fn an_span_text(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> str {
+    let b = std.bytes.Bytes.new()
+    pdf.push_span(mut b, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    b.into_str_lossy()
+}
+
+fn an_dict_text(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
+    let .Some(vid) = raw else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, vid)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Str(sp) | .Name(sp) => .Some(an_span_text(data, doc, sp)),
+        _ => .None,
+    }
+}
+
+// Reads every entry of a resolved numeric array, rejecting non-numeric elements.
+fn an_array_numbers(data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId) -> Option<Vec<f32>> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, raw)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return .None }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let total = doc.arena.items().len()
+    if s > total || n > total - s { return .None }
+    let out = Vec.new<f32>()
+    for i in 0..n {
+        let item = doc.arena.items()[s + i]
+        let v = an_num_of(data, mut doc, item)?
+        let .Some(x) = v else { return .None }
+        out.push(x)
+    }
+    .Some(out)
+}
+
+fn an_dict_rect(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<Rect> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
+    let .Some(id) = raw else { return .None }
+    let vals = an_array_numbers(data, mut doc, id)?
+    let .Some(v) = vals else { return .None }
+    if v.len() < 4u64 { return .None }
+    .Some(Rect.from_corners(v[0], v[1], v[2], v[3]))
+}
+
+fn an_pts_pair(coords: Vec<f32>) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    for i in 0..(coords.len() / 2u64) {
+        out.push(Pt { x: coords[i * 2u64], y: coords[i * 2u64 + 1u64] })
+    }
+    out
+}
+
+fn an_quads(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Pt> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "QuadPoints")
+    let .Some(id) = raw else { return Vec.new<Pt>() }
+    let coords = an_array_numbers(data, mut doc, id)? ?? Vec.new<f32>()
+    an_pts_pair(coords)
+}
+
+fn an_ink(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Vec<Pt>> fails { pdf.Error } {
+    let out = Vec.new<Vec<Pt>>()
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "InkList")
+    let .Some(id) = raw else { return out }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return out }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let total = doc.arena.items().len()
+    if s > total || n > total - s { return out }
+    for i in 0..n {
+        let item = doc.arena.items()[s + i]
+        let coords = an_array_numbers(data, mut doc, item)? ?? Vec.new<f32>()
+        let pts = an_pts_pair(coords)
+        if !pts.is_empty() { out.push(pts) }
+    }
+    out
+}
+
+fn an_unit_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round().to_u8()
+}
+
+fn an_cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgba {
+    let kk = 1.0 - k.clamp(0.0, 1.0)
+    Rgba.rgb(an_unit_u8((1.0 - c) * kk), an_unit_u8((1.0 - m) * kk), an_unit_u8((1.0 - y) * kk))
+}
+
+fn an_kind_of(name: str) -> AnnotKind {
+    if name == "Text" { return .Text }
+    if name == "Highlight" { return .Highlight }
+    if name == "Underline" { return .Underline }
+    if name == "StrikeOut" { return .StrikeOut }
+    if name == "FreeText" { return .FreeText }
+    if name == "Ink" { return .Ink }
+    if name == "Stamp" { return .Stamp }
+    if name == "Square" { return .Square }
+    if name == "Circle" { return .Circle }
+    if name == "Line" { return .Line }
+    .Other
+}
+
+fn an_default_color(kind: AnnotKind) -> Rgba {
+    match kind {
+        // Text markup annotations use yellow when /C is absent.
+        .Highlight | .Underline | .StrikeOut => AN_YELLOW,
+        _ => AN_BLACK,
+    }
+}
+
+fn an_color(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, kind: AnnotKind) -> Rgba fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "C")
+    if raw is .Some(id) {
+        let vals = an_array_numbers(data, mut doc, id)?
+        if vals is .Some(v) {
+            match v.len() {
+                1u64 => {
+                    let c = an_unit_u8(v[0])
+                    return Rgba.rgb(c, c, c)
+                },
+                3u64 => return Rgba.rgb(an_unit_u8(v[0]), an_unit_u8(v[1]), an_unit_u8(v[2])),
+                4u64 => return an_cmyk(v[0], v[1], v[2], v[3]),
+                _ => {}
+            }
+        }
+    }
+    an_default_color(kind)
+}
+
+fn an_opacity(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> f32 fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "CA")
+    let .Some(id) = raw else { return AN_DEFAULT_OPACITY }
+    let v = an_num_of(data, mut doc, id)?
+    match v {
+        .Some(x) => x.clamp(0.0, 1.0),
+        .None => AN_DEFAULT_OPACITY,
+    }
+}
+
+fn an_find_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> pdf.PageInfo fails { pdf.Error } {
+    let pages = pdf.collect_pages(data, mut doc)?
+    if page_index >= pages.len() {
+        fail .InvalidPageRange { msg: "page index out of range" }
+    }
+    pages[page_index]
+}
+
+// /Annots is page-level in ISO 32000, but some producers put it on an ancestor
+// /Pages node; walk /Parent until found or the depth guard stops.
+fn an_find_annots(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let found: Option<pdf.ObjId> = .None
+    let result = loop (node: pdf.ObjId = page_dict, depth: u64 = 0u64) {
+        if depth >= AN_MAX_ANCESTORS { break found }
+        let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), node, "Annots")
+        if raw is .Some(id) {
+            found = .Some(id)
+            break found
+        }
+        let parent = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), node, "Parent")
+        let .Some(pid) = parent else { break found }
+        let rid = pdf.resolve_obj(data, mut doc, pid)?
+        if rid == node { break found }
+        let is_dict = match pdf.arena_get(doc.arena, rid) {
+            .Dict { .. } => true,
+            _ => false,
+        }
+        if !is_dict { break found }
+        continue(rid, depth + 1u64)
+    }
+    result
+}
+
+fn an_parse_annotation(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<Annotation> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, item)?
+    let is_dict = match pdf.arena_get(doc.arena, rid) {
+        .Dict { .. } => true,
+        _ => false,
+    }
+    if !is_dict { return .None }
+    let kind_name = an_dict_text(data, mut doc, rid, "Subtype")? ?? ""
+    let kind = an_kind_of(kind_name)
+    let rect = an_dict_rect(data, mut doc, rid, "Rect")?
+    let .Some(rect) = rect else { return .None }
+    let contents = an_dict_text(data, mut doc, rid, "Contents")? ?? ""
+    let author = an_dict_text(data, mut doc, rid, "T")? ?? ""
+    let color = an_color(data, mut doc, rid, kind)?
+    let opacity = an_opacity(data, mut doc, rid)?
+    let quads = an_quads(data, mut doc, rid)?
+    let ink = an_ink(data, mut doc, rid)?
+    .Some(Annotation { kind, rect, contents, author, color, opacity, quads, ink })
+}
+
+pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let page = an_find_page(data, mut doc, page_index)?
+    let page_id = pdf.get_obj(data, mut doc, page.obj_num)?
+    let out = Vec.new<Annotation>()
+    let annots_raw = an_find_annots(data, mut doc, page_id)?
+    let .Some(annots_id) = annots_raw else { return out }
+    let rid = pdf.resolve_obj(data, mut doc, annots_id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return out }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let total = doc.arena.items().len()
+    if s > total || n > total - s { return out }
+    for i in 0..n {
+        let item = doc.arena.items()[s + i]
+        let parsed = try { an_parse_annotation(data, mut doc, item)? } catch { _ => .None }
+        if parsed is .Some(a) { out.push(a) }
+    }
+    out
+}
