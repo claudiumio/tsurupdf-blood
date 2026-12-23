@@ -1,0 +1,15 @@
+namespace tsuro
+
+test "thumbnail scale fits a4 inside the sheet and clamps extremes" {
+    let s = thumb_scale(595.2756, 841.8898)
+    assert (s - 150.0 / 841.8898).abs() < 0.0001
+    let (w, h) = thumb_display_size(595.2756, 841.8898)
+    assert (h - 150.0).abs() < 0.001
+    assert w > 100.0 && w < 112.0
+    assert thumb_scale(0.0, 0.0) == 0.2
+    assert thumb_scale(10.0, 10.0) == 8.0
+    let huge = thumb_scale(100000.0, 100000.0)
+    assert (huge - 112.0 / 100000.0).abs() < 0.000001
+    let (hw, hh) = thumb_display_size(100000.0, 100000.0)
+    assert (hw - 112.0).abs() < 0.01 && (hh - 112.0).abs() < 0.01
+}

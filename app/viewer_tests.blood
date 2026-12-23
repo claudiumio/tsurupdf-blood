@@ -5,31 +5,32 @@ fn vp2(width: f32, height: f32) -> Viewport { Viewport { width, height } }
 fn a4() -> MediaBox { MediaBox { width: 595.2756, height: 841.8898 } }
 
 test "stage subtracts chrome and keeps a visible floor" {
-    let s = stage_size(vp2(960.0, 600.0), false)
-    assert s.width == 960.0
-    assert (s.height - 531.0).abs() < 0.001
+    let s = stage_size(vp2(1120.0, 720.0), false)
+    assert s.width == 1104.0
+    assert (s.height - 600.0).abs() < 0.001
     let tiny = stage_size(vp2(10.0, 10.0), false)
-    assert tiny.width == 10.0 && tiny.height == 1.0
-    let with_find = stage_size(vp2(960.0, 600.0), true)
-    assert (with_find.height - (531.0 - FIND_BAR_H)).abs() < 0.001
+    assert tiny.width == 1.0 && tiny.height == 1.0
+    let with_side = stage_size(vp2(1120.0, 720.0), true)
+    assert (with_side.width - (1104.0 - SIDEBAR_W - SIDEBAR_GAP)).abs() < 0.001
+    assert with_side.height == s.height
 }
 
 test "fit page factors the taller axis and rounds to percent" {
-    let window = vp2(960.0, 600.0)
+    let window = vp2(1120.0, 720.0)
     let factor = viewer_factor(Zoom.Page, window, a4(), false)
-    assert (factor - 483.0 / 841.8898).abs() < 0.002
-    assert zoom_percent(factor) == 57
+    assert (factor - 552.0 / 841.8898).abs() < 0.002
+    assert zoom_percent(factor) == 66
 }
 
 test "fit width factors the wider axis without clamping to 100 percent" {
-    let window = vp2(960.0, 600.0)
+    let window = vp2(1120.0, 720.0)
     let factor = viewer_factor(Zoom.Width, window, a4(), false)
-    assert (factor - 912.0 / 595.2756).abs() < 0.002
-    assert zoom_percent(factor) == 153
+    assert (factor - 1056.0 / 595.2756).abs() < 0.002
+    assert zoom_percent(factor) == 177
 }
 
 test "viewer factor clamps manual zoom to the zoom range" {
-    let window = vp2(960.0, 600.0)
+    let window = vp2(1120.0, 720.0)
     assert viewer_factor(Zoom.Manual(ZoomFactor.new(99.0)), window, a4(), false) == ZOOM_MAX
     assert viewer_factor(Zoom.Manual(ZoomFactor.new(0.01)), window, a4(), false) == ZOOM_MIN
 }
@@ -52,8 +53,8 @@ test "page navigation clamps at both ends and survives an empty document" {
 }
 
 test "stage padding centers a small page and keeps the margin when large" {
-    assert page_pad_y(531.0, 400.0) == 65.5
-    assert page_pad_y(531.0, 900.0) == STAGE_PAD
-    assert page_content_w(960.0, 400.0) == 960.0
-    assert page_content_w(960.0, 1200.0) == 1248.0
+    assert page_pad_y(600.0, 400.0) == 100.0
+    assert page_pad_y(600.0, 900.0) == STAGE_PAD
+    assert page_content_w(858.0, 400.0) == 858.0
+    assert page_content_w(858.0, 1200.0) == 1248.0
 }

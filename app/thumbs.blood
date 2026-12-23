@@ -1,0 +1,31 @@
+namespace tsuro
+
+// Page thumbnail geometry for the navigation sidebar: each page is rasterized
+// to fit a small white sheet and displayed at its rendered size.
+
+@derive(Copy)
+pub struct Thumb {
+    pub image: ui.ImageId,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub const THUMB_FIT_W: f32 = 112.0
+pub const THUMB_FIT_H: f32 = 150.0
+
+pub fn Thumb.empty() -> Thumb {
+    Thumb { image: ui.ImageId.none(), w: 0.0, h: 0.0 }
+}
+
+/// Render scale that fits a page of `page_w` × `page_h` points inside the
+/// thumbnail box; the raster stays near the box size even for huge pages.
+pub fn thumb_scale(page_w: f32, page_h: f32) -> f32 {
+    if page_w <= 0.0 || page_h <= 0.0 { return 0.2 }
+    let fit = std.num.min(THUMB_FIT_W / page_w, THUMB_FIT_H / page_h)
+    fit.clamp(0.0001, 8.0)
+}
+
+pub fn thumb_display_size(page_w: f32, page_h: f32) -> (f32, f32) {
+    let scale = thumb_scale(page_w, page_h)
+    (page_w * scale, page_h * scale)
+}

@@ -8,18 +8,19 @@ pub const ZOOM_STEP: f32 = 1.25
 pub const ZOOM_MIN: f32 = 0.25
 pub const ZOOM_MAX: f32 = 8.0
 
-/// Full stage area: the window minus toolbar, optional find bar, rule and status bar.
-pub fn stage_size(window: Viewport, find_open: bool) -> Viewport {
-    let find_h = if find_open { FIND_BAR_H } else { 0.0 }
+/// Reading area after topbar, command row, status bar and body padding;
+/// the sidebar column narrows it when open. No UI math lives outside here.
+pub fn stage_size(window: Viewport, sidebar_open: bool) -> Viewport {
+    let side = if sidebar_open { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
     Viewport {
-        width: window.width.max(1.0),
-        height: (window.height - TOOLBAR_H - find_h - RULE_H - STATUS_H).max(1.0),
+        width: (window.width - side - 2.0 * BODY_PAD_X).max(1.0),
+        height: (window.height - TOPBAR_H - COMMAND_H - 2.0 * RULE_H - STATUS_H - BODY_PAD_TOP - BODY_PAD_BOTTOM).max(1.0),
     }
 }
 
 /// Room available to the page inside the stage padding; fit zooms divide by it.
-pub fn fit_viewport(window: Viewport, find_open: bool) -> Viewport {
-    let s = stage_size(window, find_open)
+pub fn fit_viewport(window: Viewport, sidebar_open: bool) -> Viewport {
+    let s = stage_size(window, sidebar_open)
     Viewport {
         width: (s.width - 2.0 * STAGE_PAD).max(1.0),
         height: (s.height - 2.0 * STAGE_PAD).max(1.0),
@@ -27,13 +28,13 @@ pub fn fit_viewport(window: Viewport, find_open: bool) -> Viewport {
 }
 
 /// Effective zoom factor for render, draw and label, clamped to the manual range.
-pub fn viewer_factor(zoom: Zoom, window: Viewport, media: MediaBox, find_open: bool) -> f32 {
-    ZoomFactor.new(zoom.factor(fit_viewport(window, find_open), media)).get()
+pub fn viewer_factor(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool) -> f32 {
+    ZoomFactor.new(zoom.factor(fit_viewport(window, sidebar_open), media)).get()
 }
 
 /// Discrete scale for the render cache key.
-pub fn viewer_scale(zoom: Zoom, window: Viewport, media: MediaBox, find_open: bool) -> Scale {
-    Scale.from_factor(viewer_factor(zoom, window, media, find_open))
+pub fn viewer_scale(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool) -> Scale {
+    Scale.from_factor(viewer_factor(zoom, window, media, sidebar_open))
 }
 
 pub fn zoom_percent(factor: f32) -> i32 { (factor * 100.0).round().to_i32() }

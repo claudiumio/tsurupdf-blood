@@ -71,6 +71,8 @@ pub struct Tokens {
     pub ink: ui.Color
     pub muted: ui.Color
     pub faint: ui.Color
+    pub fill_1: ui.Color
+    pub fill_3: ui.Color
     pub line: ui.Color
     pub line_elevated: ui.Color
     pub accent: ui.Color
@@ -101,6 +103,8 @@ pub fn Tokens.from_roles(r: Roles) -> Tokens {
         ink: rgb(r.label),
         muted: rgb(r.label_2),
         faint: rgb(r.label_3),
+        fill_1: rgb(r.fill_1),
+        fill_3: rgb(r.fill_3),
         line: rgb(r.separator),
         line_elevated: rgb(r.separator_elevated),
         accent: rgb(r.accent),

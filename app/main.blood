@@ -19,17 +19,22 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     register_fonts(mut sh)
     let roles = Roles.dark()
     let icons = Icons {
-        open: upload_icon(mut sh, "folder-open", roles.label, ICON_PX),
-        find: upload_icon(mut sh, "search", roles.label, ICON_PX),
-        print: upload_icon(mut sh, "print", roles.label, ICON_PX),
-        sign: upload_icon(mut sh, "signature", roles.label, ICON_PX),
-        more: upload_icon(mut sh, "more-vertical", roles.label, ICON_PX),
-        prev: upload_icon(mut sh, "chevron-left", roles.label, ICON_PX),
-        next: upload_icon(mut sh, "chevron-right", roles.label, ICON_PX),
-        zoom_out: upload_icon(mut sh, "zoom-out", roles.label, ICON_PX),
-        zoom_in: upload_icon(mut sh, "zoom-in", roles.label, ICON_PX),
-        fit_page: upload_icon(mut sh, "fit-page", roles.label, ICON_PX),
-        fit_width: upload_icon(mut sh, "fit-width", roles.label, ICON_PX),
+        open: upload_icon(mut sh, "folder-open", roles.accent, ICON_PX),
+        find: upload_icon(mut sh, "search", roles.label_2, ICON_PX),
+        print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
+        sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
+        more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
+        prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
+        next: upload_icon(mut sh, "chevron-right", roles.accent, ICON_PX),
+        zoom_out: upload_icon(mut sh, "zoom-out", roles.accent, ICON_PX),
+        zoom_in: upload_icon(mut sh, "zoom-in", roles.accent, ICON_PX),
+        fit_page: upload_icon(mut sh, "fit-page", roles.label_2, ICON_PX),
+        fit_width: upload_icon(mut sh, "fit-width", roles.label_2, ICON_PX),
+        pages: upload_icon(mut sh, "pages", roles.label_2, ICON_PX),
+        pages_active: upload_icon(mut sh, "pages", roles.accent, ICON_PX),
+        highlighter: upload_icon(mut sh, "highlighter", roles.label, ICON_PX),
+        underline: upload_icon(mut sh, "underline", roles.label, ICON_PX),
+        strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
     }
     let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
     let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
@@ -44,6 +49,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
             let _ = sh.clipboard_write(text)
         }
         service_open_requests(mut screen)
+        service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
         let dirty = screen.take_dirty()
@@ -90,6 +96,33 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     }
 }
 
+/// Renders one missing page thumbnail per loop while the sidebar is open.
+fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
+    if !s.sidebar_visible() || s.thumbs.len() >= s.pages { return }
+    let idx = s.thumbs.len()
+    let size = try { sumi.page_size(s.data.view_of(), idx, 1.0)? } catch { _ => {
+        s.thumbs.push(Thumb.empty())
+        s.dirty = true
+        return
+    } }
+    let scale = thumb_scale(size.0, size.1)
+    let canvas = try { sumi.render_page_with_fonts(
+        s.data.view_of(), idx, scale, s.fonts_regular.view_of(), s.fonts_bold.view_of(),
+    )? } catch { _ => {
+        s.thumbs.push(Thumb.empty())
+        s.dirty = true
+        return
+    } }
+    if canvas.width == 0u64 || canvas.height == 0u64 {
+        s.thumbs.push(Thumb.empty())
+        s.dirty = true
+        return
+    }
+    let image = sh.upload_image(canvas.rgba.view_of(), canvas.width, canvas.height)
+    s.thumbs.push(Thumb { image, w: canvas.width.to_f32(), h: canvas.height.to_f32() })
+    s.dirty = true
+}
+
 /// Reads and validates the PDF; returns an error message without touching the screen on failure.
 fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
@@ -115,7 +148,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
         return
     } }
     s.media = MediaBox { width: size.0, height: size.1 }
-    let scale = viewer_scale(s.zoom, window, s.media, s.find_open)
+    let scale = viewer_scale(s.zoom, window, s.media, s.sidebar_visible())
     s.factor = scale.factor()
     let unchanged = match s.rendered_page {
         .Some(p) => p == s.page && s.rendered_scale == scale && !s.image.is_none(),

@@ -97,7 +97,7 @@ fn sel_step(mut w: ui.Scene<Msg>, s: Screen) {
 }
 
 fn sel_page_rect(w: ui.Scene<Msg>) -> ui.Rect {
-    let id = ui.key("window").child("content").child("stage").child("page_area").child("page_frame").child("page")
+    let id = ui.key("window").child("content").child("body").child("stage").child("page_area").child("page_frame").child("page")
     let .Some(rect) = w.rect_of(id) else {
         assert false
         return ui.Rect.zero()

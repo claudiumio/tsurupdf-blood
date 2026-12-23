@@ -13,6 +13,11 @@ fn empty_icons() -> Icons {
         zoom_in: ui.ImageId.none(),
         fit_page: ui.ImageId.none(),
         fit_width: ui.ImageId.none(),
+        pages: ui.ImageId.none(),
+        pages_active: ui.ImageId.none(),
+        highlighter: ui.ImageId.none(),
+        underline: ui.ImageId.none(),
+        strike: ui.ImageId.none(),
     }
 }
 
@@ -58,4 +63,81 @@ test "zoom requests switch mode and dirty the screen" {
     assert s.zoom is Zoom.Width && s.dirty
     s.go_zoom(Zoom.Page)
     assert s.zoom is Zoom.Page && s.dirty
+}
+
+test "filename fits the topbar pill without losing the extension" {
+    assert fit_filename("") == "Nenhum PDF aberto"
+    assert fit_filename("guia-folio.pdf") == "guia-folio.pdf"
+    let long = "um-nome-de-arquivo-muito-comprido-demais-para-o-pill.pdf"
+    let out = fit_filename(long)
+    let chars = 0u64
+    let dots = 0u64
+    for c in out.chars() {
+        chars = chars + 1u64
+        if c == 0x2026u32 { dots = dots + 1u64 }
+    }
+    assert chars == 25u64 && dots == 1u64 && out != long
+}
+
+test "sidebar visibility follows document and pages toggle" {
+    let s = bare_screen()
+    assert !s.sidebar_visible()
+    s.pages = 1u64
+    assert s.sidebar_visible()
+    s.pages_open = false
+    assert !s.sidebar_visible()
+}
+
+fn app_paint(st: Screen, mut v: ui.View<Msg>) {
+    Screen.paint(st, mut v)
+}
+
+fn app_step(mut w: ui.Scene<Msg>, s: Screen) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, app_paint)
+}
+
+fn app_click(mut w: ui.Scene<Msg>, mut s: Screen, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else {
+        assert false
+        return
+    }
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    w.input(mut s, ui.Input.Move { x, y })
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Up { x, y })
+}
+
+test "sidebar toggles, tabs switch and thumbnail rows open pages" {
+    let s = bare_screen()
+    s.filename = "doc.pdf"
+    s.pages = 2u64
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let base = ui.key("window").child("content").child("body")
+    let sidebar = base.child("sidebar")
+    let .Some(_) = w.rect_of(sidebar) else {
+        assert false
+        return
+    }
+
+    app_click(mut w, mut s, ui.key("window").child("content").child("command").child("pages"))
+    assert !s.pages_open
+    app_step(mut w, s)
+    assert w.rect_of(sidebar) is .None
+
+    app_click(mut w, mut s, ui.key("window").child("content").child("command").child("pages"))
+    assert s.pages_open
+    app_step(mut w, s)
+
+    app_click(mut w, mut s, sidebar.child("side_tabs").child("marks_tab"))
+    assert s.side_tab == 1u64
+    app_step(mut w, s)
+    app_click(mut w, mut s, sidebar.child("side_tabs").child("pages_tab"))
+    assert s.side_tab == 0u64
+    app_step(mut w, s)
+
+    app_click(mut w, mut s, sidebar.child("thumb_list").index(1u64))
+    assert s.page.index() == 1u32
 }
