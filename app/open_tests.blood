@@ -181,6 +181,7 @@ test "adopting a document resets pages, find, selection and dialog state" {
     s.open_entries.push(OpenEntry { name: "x", path: "/old/x", kind: OpenKind.File })
     s.open_list_request = .Some("/old")
     s.open_file_request = .Some("/old/x.pdf")
+    s.pending_open = .Some("/old/y.pdf")
 
     let doc = Vec.new<u8>()
     doc.push(42u8)
@@ -194,5 +195,73 @@ test "adopting a document resets pages, find, selection and dialog state" {
     assert s.error is .None
     assert !s.open_dialog && s.open_dir == "" && s.open_entries.is_empty() && s.open_error is .None
     assert s.open_list_request is .None && s.open_file_request is .None
+    assert s.pending_open is .None
     assert s.dirty
+}
+
+fn ot_marked_screen() -> Screen {
+    let s = bare_screen()
+    s.pages = 1u64
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    match make_mark(0u32, MarkKind.Highlight, 0u64, "trecho", move rects) {
+        .Some(mark) => s.marks.push(move mark),
+        .None => assert false,
+    }
+    s
+}
+
+test "opening another file with session marks asks before discarding them" {
+    let s = ot_marked_screen()
+    let entries = Vec.new<OpenEntry>()
+    entries.push(OpenEntry { name: "a.pdf", path: "/a.pdf", kind: OpenKind.File })
+    s.open_entries = move entries
+    s.open_dialog = true
+
+    s.choose_open_entry(0u64)
+    assert !s.open_dialog && s.open_file_request is .None
+    assert s.marks.len() == 1u64
+    match s.pending_open {
+        .Some(path) => assert path == "/a.pdf",
+        .None => assert false,
+    }
+
+    s.cancel_pending_open()
+    assert s.pending_open is .None && s.open_file_request is .None && s.marks.len() == 1u64
+
+    s.open_dialog = true
+    let entries2 = Vec.new<OpenEntry>()
+    entries2.push(OpenEntry { name: "a.pdf", path: "/a.pdf", kind: OpenKind.File })
+    s.open_entries = move entries2
+    s.choose_open_entry(0u64)
+    s.confirm_pending_open()
+    assert s.pending_open is .None && s.marks.len() == 1u64
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/a.pdf",
+        .None => assert false,
+    }
+}
+
+test "discard confirmation modal cancels with escape and opens with enter" {
+    let s = ot_marked_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    s.pending_open = .Some("/a.pdf")
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert s.pending_open is .None && s.open_file_request is .None && s.marks.len() == 1u64
+
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    s.pending_open = .Some("/a.pdf")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/a.pdf",
+        .None => assert false,
+    }
+    assert s.pending_open is .None && s.marks.len() == 1u64
 }

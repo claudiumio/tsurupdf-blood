@@ -34,6 +34,7 @@ const OUTLINE_INDENT: f32 = 12.0
 const MARK_TEXT_CAP: u64 = 240u64
 const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
+const CONFIRM_W: f32 = 440.0
 
 pub enum Msg {
     Open
@@ -42,6 +43,8 @@ pub enum Msg {
     OpenDown
     OpenEnter
     OpenCancel
+    ConfirmOpen
+    CancelOpen
     Find
     FindClose
     FindNext
@@ -126,6 +129,7 @@ pub struct Screen {
     open_error: Option<str>
     open_list_request: Option<str>
     open_file_request: Option<str>
+    pending_open: Option<str>
     find_open: bool
     find_field: ui.TextField
     find_hits: Vec<FindHit>
@@ -185,6 +189,7 @@ pub fn Screen.new(
         open_error: .None,
         open_list_request: .None,
         open_file_request: .None,
+        pending_open: .None,
         find_open: false,
         find_field: ui.TextField {},
         find_hits: Vec.new<FindHit>(),
@@ -289,6 +294,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenDown => s.move_open(1i64),
         .OpenEnter => s.enter_open_selected(),
         .OpenCancel => s.close_picker(),
+        .ConfirmOpen => s.confirm_pending_open(),
+        .CancelOpen => s.cancel_pending_open(),
         .Find => s.open_find(mut cmds),
         .FindClose => s.close_find(mut cmds),
         .FindNext => s.step_find(true),
@@ -613,15 +620,17 @@ pub fn Screen.adopt_document(
     s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
     s.error = .None
     if s.open_dialog { s.close_picker() }
+    s.pending_open = .None
     s.dirty = true
 }
 
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
+    let confirm_open = s.pending_open is .Some(_)
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
-            bind_keys(mut v, s.find_open, s.open_dialog)
+            bind_keys(mut v, s.find_open, s.open_dialog || confirm_open)
             topbar(mut v, s)
             command_row(mut v, s)
             v.rect("rule", ui.Box {
@@ -638,6 +647,7 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
             status_bar(mut v, s)
         }
         if s.open_dialog { open_modal(mut v, s) }
+        if confirm_open { confirm_modal(mut v, s) }
     }
 }
 
@@ -1244,6 +1254,112 @@ fn bind_open_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Up, plain, Msg.OpenUp)
     v.key(ui.KeyIn.Down, plain, Msg.OpenDown)
     v.key(ui.KeyIn.Enter, plain, Msg.OpenEnter)
+}
+
+fn bind_confirm_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.CancelOpen)
+    v.key(ui.KeyIn.Enter, plain, Msg.ConfirmOpen)
+}
+
+fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let count = s.marks.len()
+    let (what, them) = if count == 1u64 {
+        ("1 marcação".clone(), "mantê-la".clone())
+    } else {
+        ("${count} marcações", "mantê-las")
+    }
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("confirm_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("confirm_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.CancelOpen)
+        v.decorative()
+        v.col("confirm_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(20.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("confirm_panel", ui.Box {
+                style: panel,
+                w: .Fixed(CONFIRM_W),
+                h: .Hug,
+                gap: 12.0,
+            }) { mut v =>
+                bind_confirm_keys(mut v)
+                v.describe_dialog()
+                v.text("confirm_title", "Descartar marcações?", v.style(ui.Style {
+                    font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+                v.text("confirm_detail", "Abrir outro PDF descarta ${what} desta sessão. Salve uma cópia antes se quiser ${them}.", v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                    color: .Some(t.muted),
+                }))
+                v.row("confirm_actions", ui.Box {
+                    w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                }) { mut v =>
+                    v.spacer("confirm_push", .Fill, .Fixed(1.0))
+                    let cancel_style = v.style(ui.Style {
+                        bg: .Some(t.fill_3),
+                        hover_bg: .Some(t.hover),
+                        pressed_bg: .Some(t.line),
+                        radius: 6.0,
+                    })
+                    v.row("confirm_cancel", ui.Box {
+                        style: cancel_style,
+                        w: .Hug,
+                        h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center,
+                        justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.CancelOpen)
+                        v.describe(0u8, "Cancelar")
+                        v.text("confirm_cancel_label", "Cancelar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                    }
+                    let discard_style = v.style(ui.Style {
+                        bg: .Some(t.danger),
+                        hover_bg: .Some(t.danger_ink),
+                        pressed_bg: .Some(t.danger),
+                        radius: 6.0,
+                    })
+                    v.row("confirm_discard", ui.Box {
+                        style: discard_style,
+                        w: .Hug,
+                        h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center,
+                        justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.ConfirmOpen)
+                        v.describe(0u8, "Descartar e abrir")
+                        v.text("confirm_discard_label", "Descartar e abrir", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                            color: .Some(t.page),
+                        }))
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn open_path(mut v: ui.View<Msg>, s: Screen) {

@@ -154,7 +154,8 @@ pub fn Screen.enter_open_selected(mut s: Screen) {
     s.choose_open_entry(index)
 }
 
-/// Requests a directory listing for parent/directory rows, or a document load for a file row.
+/// Requests a directory listing for parent/directory rows, a document load for a file row,
+/// or a discard confirmation when the session already holds marks.
 pub fn Screen.choose_open_entry(mut s: Screen, index: u64) {
     if !s.open_dialog || index >= s.open_entries.len() { return }
     let kind = s.open_entries[index].kind
@@ -164,8 +165,13 @@ pub fn Screen.choose_open_entry(mut s: Screen, index: u64) {
         OpenKind.Dir => s.request_open_dir(move path),
         OpenKind.File => {
             s.open_list_request = .None
-            s.open_file_request = .Some(move path)
             s.open_error = .None
+            if s.marks.len() > 0u64 {
+                s.close_picker()
+                s.pending_open = .Some(move path)
+            } else {
+                s.open_file_request = .Some(move path)
+            }
             s.dirty = true
         }
     }
@@ -184,4 +190,19 @@ pub fn Screen.take_open_list_request(mut s: Screen) -> Option<str> {
 
 pub fn Screen.take_open_file_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.open_file_request, .None)
+}
+
+/// Confirms the pending document switch; marks are dropped only when the new document loads.
+pub fn Screen.confirm_pending_open(mut s: Screen) {
+    let .Some(path) = std.mem.replace(mut s.pending_open, .None) else { return }
+    s.open_file_request = .Some(path)
+    s.dirty = true
+}
+
+/// Cancels the pending document switch and keeps the current document and marks.
+pub fn Screen.cancel_pending_open(mut s: Screen) {
+    if s.pending_open is .Some(_) {
+        s.pending_open = .None
+        s.dirty = true
+    }
 }
