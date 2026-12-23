@@ -6,7 +6,7 @@ test "ascii85 decodes full and final partial groups" {
     let zeros = ascii85_decode("z~>", 100u64)?
     assert zeros.len() == 4u64
     let partial = ascii85_decode("87cURD]j~>", 100u64)?
-    assert partial.len() == 5u64
+    assert std.text.from_utf8_lossy(partial.view_of()) == "Hello "
 }
 
 test "ascii85 rejects bad input and respects the limit" {
