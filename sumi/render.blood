@@ -448,3 +448,13 @@ pub fn render_page(data: [u8], page_index: u64, zoom: f32) -> Canvas fails { pdf
     run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, 0u64)?
     canvas
 }
+
+pub fn render_page_with_fonts(
+    data: [u8],
+    page_index: u64,
+    zoom: f32,
+    _fallback_regular: [u8],
+    _fallback_bold: [u8],
+) -> Canvas fails { pdf.Error } {
+    render_page(data, page_index, zoom)?
+}
