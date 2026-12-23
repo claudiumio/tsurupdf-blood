@@ -1,3 +1,33 @@
-This is a Blood package (`package.blood` + `.blood` files).
-Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
+# sumi/AGENTS.md — sumi (墨, ink)
+
+Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pdf` package and owns PDF parsing, geometry, paths, content tokens and rasterization. Read the root `AGENTS.md` first.
+
+## Rules
+
+- **Pure functions, no I/O.** `sumi` never reads files, touches the environment, logs, opens a window or declares `needs`. Inputs are `[u8]` and plain values; outputs are plain values. Side effects live in `app/`.
+- **No UI or renderer plumbing.** This package does not depend on `ui` or `svg`; it returns geometry, tokens, pixels and data for `app/` to draw.
+- **One shared namespace.** Every file starts with `namespace sumi`; there are no imports. Other packages are called by full path (`pdf.parse_doc`, `pdf.collect_pages`, `std.bytes.Bytes`).
+- **Tests in `*_tests.blood`.** Test blocks live in `<module>_tests.blood` files in the same `namespace sumi`; tests omit `fails` and use `?` inside. Run `blood check` and `blood test` from the repository root.
+- **Zero-based indices.** `PageNo` is 0-based and lives in `app/`; counts are `u64`.
+- **Keep `pdf` types out of the public API** unless the failure type needs them (`page_count` exposes `fails { pdf.Error }`).
+
+## Files
+
+- `lib.blood` — package entry and public API; currently `page_count(data: [u8]) -> u64 fails { pdf.Error }`, which parses the document and counts the collected pages.
+- `geometry.blood` — `Point`, `Rect`, `Matrix` and the page matrix.
+- `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.
+- `content.blood` — `Token` and the pure content-stream tokenizer (`parse_tokens`).
+- `raster.blood` — `Rgba`, `Canvas`, `FillRule`, `fill` and `stroke`.
+- `sumi_tests.blood`, `geometry_tests.blood`, `path_tests.blood`, `content_tests.blood`, `raster_tests.blood` — tests, same namespace.
+
+## Commands
+
+From the repository root:
+
+```sh
+export PATH=$HOME/.blood/bin:$PATH
+blood check
+blood test
+blood check sumi
+blood test sumi
+```

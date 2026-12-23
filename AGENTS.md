@@ -1,0 +1,78 @@
+# AGENTS.md — TsuruPDF · Blood
+
+Source of truth for agent instructions in this repository. Update this file instead of duplicating rules elsewhere.
+
+## Mission gate
+
+TsuruPDF is a fast, lean PDF reader: **read, annotate, mark, print. Nothing else.**
+
+Before proposing or implementing a change, ask: does this make reading, annotating, marking or printing faster, lighter or clearer? If not, reject or defer it. No forms, cloud sync, collaboration, or suite features.
+
+## Stack and layout
+
+- **Language:** Blood 0.0.19 (`github.com/anomalyco/blood`), pre-alpha. Put the toolchain on `PATH` before every command:
+
+  ```sh
+  export PATH=$HOME/.blood/bin:$PATH
+  ```
+
+- **Workspace:** `workspace.blood` with two members:
+  - `app/` — package `tsuro`, entry `tsuro.main`. Desktop UI built on the Blood `ui`, `ui.app` and `svg` packages. Chrome and UI state live here; no PDF parsing.
+  - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content and raster live here; no I/O.
+- `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
+- `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
+- `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`).
+- `samples/` — sample PDFs (`guia-folio.pdf`, `sumario-folio.pdf`, `contrato-assinado.pdf`). Read-only fixtures.
+- `.blood/` and `package.lock` — vendored and locked dependencies. Never edit by hand.
+
+## Commands (exact)
+
+Run from the repository root:
+
+```sh
+export PATH=$HOME/.blood/bin:$PATH
+
+blood check                        # typecheck and ownership
+blood test                         # tests in app and sumi
+blood build app -o tsuro-app      # build tsuro.main -> ./tsuro-app
+./tsuro-app                        # run the app
+```
+
+- **Run from the repository root.** `app/` loads `assets/fonts/Inter-*.ttf` and `assets/icons/ori/<name>.svg` relative to the working directory. Same for `samples/`.
+- `blood check` and `blood test` auto-sync dependencies from disk. Run both before handing work off.
+- Toolchain references: `blood guide`, `blood guide language`, `blood guide traps`, `blood guide std`, `blood guide list`, `blood map`, `blood show <symbol> --sig`.
+
+## Code style
+
+- **Pure functions, side effects at the edges.** Computation lives in pure functions with unit tests. Window, filesystem, fonts, icon upload and the event loop stay at the edge (`app/main.blood` and the modules that declare `needs { std.sys.Fs | ui.WindowHost }`). `sumi/` has no side effects at all.
+- **No duplicated code.** If a rule or helper is needed twice, move it to the package that owns the concept and call it from both places.
+- **Small, reviewable diffs.** Make the smallest complete change; no speculative abstractions, dead options or boilerplate.
+- **Tests next to the code.** Tests are `test "..." { ... }` blocks, usually in `*_tests.blood` files in the package namespace. Assert observable behavior, not implementation details.
+- **Data conventions:** `PageNo` is 0-based; the UI displays 1-based positions. `sumi` takes and returns plain bytes and values.
+- **Documentation and new comments in English.** Existing Portuguese comments predate the rewrite; leave them alone unless you are already editing that code.
+
+## Blood 0.0.19 notes and traps
+
+- **No `let mut`.** Local `let` bindings are mutable by default. `let mut x = 1` is rejected with `old_syntax`. Write `let x = 1`.
+- **No `as` casts.** Use conversion methods: `x.to_u64()`, `x.to_u32()`, `x.to_i64()`, `x.to_f32()`, `x.to_f64()`.
+- **No imports.** There is no `use` or `import`. All files of a package share one `namespace` (`namespace tsuro` in every `app/*.blood`, `namespace sumi` in every `sumi/*.blood`). Call stdlib and dependencies by full path (`std.text.trim(s)`, `ui.Window`, `svg.render`, `pdf.parse_doc`); declare dependencies in `package.blood`.
+- **Loops.** Use `for` for iteration and stateful `loop (state) { ... continue(...) }` for carried state. Do not use `while` in this codebase: Blood 0.0.19 still accepts it, but the codebase idiom is `loop` / `for`.
+- **Core laws.** Parameters borrow by default; `mut` / `move` are written at the call site (`f(mut x)`, `f(move x)`). Length is `.len()` (method, not field). Failures use `fails { E }`, `?`, `??`, `try { ... } catch { ... }`. Tests omit `fails` and may use `?`.
+- **Syntax.** `//` and `///` comments only (no `/* */`); dot paths, never `::`; methods are `T.f`; struct/enum construction uses braces or positional variants.
+- When in doubt, read `blood guide`, `blood guide language` and `blood guide traps` for the installed toolchain.
+
+## Boundaries
+
+- **Never modify `samples/` by hand.** They are read-only test inputs.
+- **Never reintroduce a web frontend.** The UI is native Blood (`app/` on the `ui` package): no HTML/CSS/JS frontend, no webview.
+- **Ask before adding dependencies** (a new `Dep` in `package.blood`) or changing `package.lock`.
+- **Never edit `.blood/`** (vendored packages) or `package.lock` by hand.
+- **Keep layers apart:** PDF parsing, geometry and rasterization belong in `sumi/`; UI chrome and UI state belong in `app/`. `app/` never calls `pdf.*` directly.
+- **Never commit secrets, keys or tokens.**
+- **Never run destructive git commands** (`push --force`, `reset --hard`) without explicit approval.
+
+## Commits and PRs
+
+- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description (#issue) (#PR)`, in English or Portuguese (for example `feat(app): add page counter`, `fix(sumi): handle empty xref`).
+- Breaking changes use `!` after the type/scope and a `BREAKING CHANGE:` footer.
+- Keep commits focused and PR titles in the same Conventional Commits format.
