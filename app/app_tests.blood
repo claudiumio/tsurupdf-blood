@@ -1,0 +1,61 @@
+namespace tsuro
+
+fn empty_icons() -> Icons {
+    Icons {
+        open: ui.ImageId.none(),
+        find: ui.ImageId.none(),
+        print: ui.ImageId.none(),
+        sign: ui.ImageId.none(),
+        more: ui.ImageId.none(),
+        prev: ui.ImageId.none(),
+        next: ui.ImageId.none(),
+        zoom_out: ui.ImageId.none(),
+        zoom_in: ui.ImageId.none(),
+        fit_page: ui.ImageId.none(),
+        fit_width: ui.ImageId.none(),
+    }
+}
+
+fn bare_screen() -> Screen {
+    let s = Screen.new(Tokens.dark(), empty_icons(), Vec.new<u8>(), Vec.new<u8>())
+    s
+}
+
+test "page requests clamp to the document and only dirty on a change" {
+    let s = bare_screen()
+    s.pages = 3u64
+    s.go_page(PageNo.from_index(1))
+    assert s.page.index() == 1u32
+    assert s.take_dirty()
+    s.go_page(PageNo.from_index(1))
+    assert !s.dirty
+    s.go_page(PageNo.from_index(9))
+    assert s.page.index() == 2u32 && s.dirty
+    s.dirty = false
+    s.go_page(PageNo.from_index(9))
+    assert !s.dirty
+    s.go_page(PageNo.from_index(0))
+    assert s.page.index() == 0u32
+}
+
+test "page requests are ignored on an empty document" {
+    let s = bare_screen()
+    s.go_page(PageNo.from_index(3))
+    assert s.page.index() == 0u32 && !s.dirty
+}
+
+test "zoom requests switch mode and dirty the screen" {
+    let s = bare_screen()
+    s.factor = 1.0
+    s.go_zoom(Zoom.Manual(zoom_in(s.factor)))
+    match s.zoom {
+        .Manual(f) => assert (f.get() - 1.25).abs() < 0.001,
+        _ => assert false,
+    }
+    assert s.dirty
+    s.dirty = false
+    s.go_zoom(Zoom.Width)
+    assert s.zoom is Zoom.Width && s.dirty
+    s.go_zoom(Zoom.Page)
+    assert s.zoom is Zoom.Page && s.dirty
+}

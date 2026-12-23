@@ -1,0 +1,69 @@
+namespace tsuro
+
+// Pure view-model rules for the viewer: page clamping, zoom steps and the
+// geometry that fits a page into the stage. No UI, no PDF parsing.
+
+pub const STAGE_PAD: f32 = 24.0
+pub const ZOOM_STEP: f32 = 1.25
+pub const ZOOM_MIN: f32 = 0.25
+pub const ZOOM_MAX: f32 = 8.0
+
+/// Full stage area: the window minus toolbar, rule and status bar.
+pub fn stage_size(window: Viewport) -> Viewport {
+    Viewport {
+        width: window.width.max(1.0),
+        height: (window.height - TOOLBAR_H - RULE_H - STATUS_H).max(1.0),
+    }
+}
+
+/// Room available to the page inside the stage padding; fit zooms divide by it.
+pub fn fit_viewport(window: Viewport) -> Viewport {
+    let s = stage_size(window)
+    Viewport {
+        width: (s.width - 2.0 * STAGE_PAD).max(1.0),
+        height: (s.height - 2.0 * STAGE_PAD).max(1.0),
+    }
+}
+
+/// Effective zoom factor for render, draw and label, clamped to the manual range.
+pub fn viewer_factor(zoom: Zoom, window: Viewport, media: MediaBox) -> f32 {
+    ZoomFactor.new(zoom.factor(fit_viewport(window), media)).get()
+}
+
+/// Discrete scale for the render cache key.
+pub fn viewer_scale(zoom: Zoom, window: Viewport, media: MediaBox) -> Scale {
+    Scale.from_factor(viewer_factor(zoom, window, media))
+}
+
+pub fn zoom_percent(factor: f32) -> i32 { (factor * 100.0).round().to_i32() }
+
+pub fn zoom_in(factor: f32) -> ZoomFactor { ZoomFactor.new(factor * ZOOM_STEP) }
+
+pub fn zoom_out(factor: f32) -> ZoomFactor { ZoomFactor.new(factor / ZOOM_STEP) }
+
+pub fn clamp_page(page: PageNo, count: u64) -> PageNo {
+    if count == 0u64 { return PageNo.first() }
+    PageNo.from_index(std.num.min(page.index(), (count - 1u64).to_u32()))
+}
+
+pub fn last_page(count: u64) -> PageNo {
+    if count == 0u64 { PageNo.first() } else { PageNo.from_index((count - 1u64).to_u32()) }
+}
+
+pub fn step_page(page: PageNo, delta: i64, count: u64) -> PageNo {
+    if count == 0u64 { return PageNo.first() }
+    let next = std.num.clamp(page.index().to_i64() + delta, 0i64, (count - 1u64).to_i64())
+    PageNo.from_index(next.to_u32())
+}
+
+/// Vertical padding that centers the page in the stage and keeps STAGE_PAD
+/// margin when the page overflows.
+pub fn page_pad_y(stage_h: f32, page_h: f32) -> f32 {
+    ((stage_h - page_h) / 2.0).max(STAGE_PAD)
+}
+
+/// Scroll content width: never narrower than the stage, wide enough to keep
+/// STAGE_PAD on both sides of a page wider than the window.
+pub fn page_content_w(stage_w: f32, page_w: f32) -> f32 {
+    stage_w.max(page_w + 2.0 * STAGE_PAD)
+}

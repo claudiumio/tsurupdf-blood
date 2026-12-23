@@ -1,10 +1,23 @@
 namespace tsuro
 
+const DEFAULT_DOC: str = "samples/guia-folio.pdf"
+const EV_CAP: u64 = 32u64
+const POLL_MS: u64 = 16u64
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } { run() }
 }
 
-fn run() -> u8 needs { ui.WindowHost, std.sys.Fs } {
+pub struct Doc {
+    data: Vec<u8>
+    pages: u64
+}
+
+fn empty_event() -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -16,10 +29,39 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs } {
         print: upload_icon(mut sh, "print", roles.label, ICON_PX),
         sign: upload_icon(mut sh, "signature", roles.label, ICON_PX),
         more: upload_icon(mut sh, "more-vertical", roles.label, ICON_PX),
+        prev: upload_icon(mut sh, "chevron-left", roles.label, ICON_PX),
+        next: upload_icon(mut sh, "chevron-right", roles.label, ICON_PX),
+        zoom_out: upload_icon(mut sh, "zoom-out", roles.label, ICON_PX),
+        zoom_in: upload_icon(mut sh, "zoom-in", roles.label, ICON_PX),
+        fit_page: upload_icon(mut sh, "fit-page", roles.label, ICON_PX),
+        fit_width: upload_icon(mut sh, "fit-width", roles.label, ICON_PX),
     }
+    let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
+    let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
+    let args = std.os.args()
+    let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
+    let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
+    let doc = load_doc(mut screen, path)
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
-    let screen = Screen.new(Tokens.from_roles(roles), icons)
-    ui.Window.run_app(mut sh, mut scene, mut screen, 16u64)
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
+    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
+        let vp = ui.Scene.vp(scene)
+        let resized = vp.w != last_w || vp.h != last_h
+        let dirty = screen.take_dirty()
+        if dirty || resized {
+            if doc is .Some(d) {
+                refresh(mut sh, mut screen, d.data.view_of(), Viewport { width: vp.w, height: vp.h })
+            }
+            scene.invalidate()
+        }
+        present(mut sh, mut scene, screen)
+        let open = {
+            let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
+            sh.poll_inputs(POLL_MS, mut evs, mut scene, mut screen, ui.OutlineText {})
+        }
+        if !open || !sh.is_open() { break 0u8 }
+        continue(vp.w, vp.h)
+    };
     0u8
 }
 
@@ -28,6 +70,67 @@ fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     let _ = sh.font(FACE_MEDIUM, "assets/fonts/Inter-Medium.ttf", 0u8)
     let _ = sh.font(FACE_SEMIBOLD, "assets/fonts/Inter-SemiBold.ttf", 0u8)
     let _ = sh.font(FACE_BOLD, "assets/fonts/Inter-Bold.ttf", 0u8)
+}
+
+/// Reads and validates the PDF; errors land on the screen state, never crash.
+fn load_doc(mut s: Screen, path: str) -> Option<Doc> needs { std.sys.Fs } {
+    s.filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
+        s.error = .Some("Não foi possível abrir \"${path}\".")
+        return .None
+    } }
+    let pages = try { sumi.page_count(bytes.view_of())? } catch { _ => {
+        s.error = .Some("O arquivo não é um PDF válido.")
+        return .None
+    } }
+    if pages == 0u64 {
+        s.error = .Some("O PDF não tem páginas.")
+        return .None
+    }
+    s.pages = pages
+    s.error = .None
+    s.dirty = true
+    .Some(Doc { data: bytes, pages })
+}
+
+/// Renders the current page when its (page, scale) key differs from the uploaded image.
+fn refresh(mut sh: ui.Window, mut s: Screen, data: [u8], window: Viewport) needs { ui.WindowHost } {
+    let idx = s.page.index().to_u64()
+    let size = try { sumi.page_size(data, idx, 1.0)? } catch { _ => {
+        s.error = .Some("Não foi possível ler esta página.")
+        return
+    } }
+    s.media = MediaBox { width: size.0, height: size.1 }
+    let scale = viewer_scale(s.zoom, window, s.media)
+    s.factor = scale.factor()
+    let unchanged = match s.rendered_page {
+        .Some(p) => p == s.page && s.rendered_scale == scale && !s.image.is_none(),
+        .None => false,
+    }
+    if unchanged { return }
+    let canvas = try { sumi.render_page_with_fonts(
+        data, idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
+    )? } catch { _ => {
+        s.error = .Some("Não foi possível renderizar esta página.")
+        return
+    } }
+    if canvas.width == 0u64 || canvas.height == 0u64 {
+        s.error = .Some("Página sem área visível.")
+        return
+    }
+    s.image = sh.replace_image(s.image, canvas.rgba.view_of(), canvas.width, canvas.height)
+    s.image_w = canvas.width.to_f32()
+    s.image_h = canvas.height.to_f32()
+    s.rendered_page = .Some(s.page)
+    s.rendered_scale = scale
+}
+
+fn present(mut sh: ui.Window, mut scene: ui.Scene<Msg>, screen: Screen) needs { ui.WindowHost } {
+    let kind = scene.step_host_with(screen, mut sh, { s, mut v => Screen.paint(s, mut v) })
+    if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
+        let active = scene.wants_frame()
+        let _ = sh.present(mut scene, kind, active)
+    }
 }
 
 test "page no is zero based" {
