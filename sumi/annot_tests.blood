@@ -169,6 +169,60 @@ test "page annotations skips malformed annotations" {
     assert anns[0].contents == "kept"
 }
 
+test "page annotations decodes UTF-16BE contents and author strings" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /FreeText /Rect [0 0 40 20] /Contents <FEFF004800E9006C006C006F0020D83DDE00> /T <FEFF0041006E0061> >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .FreeText => {},
+        _ => assert false,
+    }
+    assert anns[0].contents == "Héllo 😀"
+    assert anns[0].author == "Ana"
+}
+
+test "page annotations parses line endpoints distinct from rect corners" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Line /Rect [0 0 50 40] /L [5 10 45 30] /C [0 0 1] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 1u64
+    match anns[0].kind {
+        .Line => {},
+        _ => assert false,
+    }
+    assert anns[0].rect.x == 0.0 && anns[0].rect.y == 0.0
+    assert anns[0].rect.w == 50.0 && anns[0].rect.h == 40.0
+    assert anns[0].line.len() == 2u64
+    assert anns[0].line[0].x == 5.0 && anns[0].line[0].y == 10.0
+    assert anns[0].line[1].x == 45.0 && anns[0].line[1].y == 30.0
+    assert anns[0].color.r == 0u8 && anns[0].color.g == 0u8 && anns[0].color.b == 255u8
+}
+
+test "page annotations uses stamp name color when /C is absent" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Stamp /Rect [0 0 60 30] /Name /Approved /Contents (ok) >>",
+        "<< /Type /Annot /Subtype /Stamp /Rect [0 0 60 30] /Name /Draft /C [1 0 0] >>",
+    ]
+    let anns = page_annotations(an_test_pdf(objs), 0u64)?
+    assert anns.len() == 2u64
+    assert anns[0].name == "Approved"
+    assert anns[0].color.r == 22u8 && anns[0].color.g == 163u8 && anns[0].color.b == 74u8
+    assert anns[1].name == "Draft"
+    assert anns[1].color.r == 255u8 && anns[1].color.g == 0u8 && anns[1].color.b == 0u8
+}
+
 test "page annotations rejects invalid pages and pdfs" {
     let bad_page = try {
         page_annotations(an_test_highlight_pdf(), 1u64)?

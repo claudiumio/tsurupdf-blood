@@ -13,9 +13,10 @@ fn ad_test_quad() -> Vec<Pt> {
 fn ad_test_annot(kind: AnnotKind, move quads: Vec<Pt>, move ink: Vec<Vec<Pt>>) -> Annotation {
     Annotation {
         kind,
-        rect: Rect { x: 2.0, y: 2.0, w: 16.0, h: 6.0 },
+        rect: Rect { x: 2.0, y: 2.0, w: 16.0, h: 10.0 },
         contents: "",
         author: "",
+        name: "",
         color: Rgba.rgb(255u8, 0u8, 0u8),
         opacity: 1.0,
         quads,
@@ -64,4 +65,126 @@ test "ink strokes draw along the points" {
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let hit = ad_pixel(canvas, 10u64, 10u64)
     assert hit.g < 80u8
+}
+
+test "line strokes between /L endpoints distinct from rect corners" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let ends = Vec.new<Pt>()
+    ends.push(Pt { x: 3.0, y: 5.0 })
+    ends.push(Pt { x: 17.0, y: 15.0 })
+    let anns = Vec.new<Annotation>()
+    anns.push(Annotation {
+        kind: .Line,
+        rect: Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 },
+        contents: "",
+        author: "",
+        name: "",
+        color: Rgba.rgb(255u8, 0u8, 0u8),
+        opacity: 1.0,
+        quads: Vec.new<Pt>(),
+        ink: Vec.new<Vec<Pt>>(),
+        line: ends,
+    })
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let on_line = ad_pixel(canvas, 10u64, 10u64)
+    assert on_line.g < 80u8
+    let off_line = ad_pixel(canvas, 5u64, 15u64)
+    assert off_line.g == 255u8
+}
+
+test "highlight and line strokes are clipped to the annotation rect" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let quad = Vec.new<Pt>()
+    quad.push(Pt { x: 0.0, y: 20.0 })
+    quad.push(Pt { x: 20.0, y: 20.0 })
+    quad.push(Pt { x: 0.0, y: 0.0 })
+    quad.push(Pt { x: 20.0, y: 0.0 })
+    let anns = Vec.new<Annotation>()
+    anns.push(Annotation {
+        kind: .Highlight,
+        rect: Rect { x: 5.0, y: 5.0, w: 10.0, h: 10.0 },
+        contents: "",
+        author: "",
+        name: "",
+        color: Rgba.rgb(255u8, 0u8, 0u8),
+        opacity: 1.0,
+        quads: quad,
+        ink: Vec.new<Vec<Pt>>(),
+        line: Vec.new<Pt>(),
+    })
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let inside = ad_pixel(canvas, 10u64, 10u64)
+    assert inside.g < 220u8 && inside.g > 120u8
+    let outside = ad_pixel(canvas, 2u64, 10u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "text annotation draws a marker box in its rect" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let anns = Vec.new<Annotation>()
+    anns.push(Annotation {
+        kind: .Text,
+        rect: Rect { x: 4.0, y: 4.0, w: 10.0, h: 10.0 },
+        contents: "note",
+        author: "",
+        name: "Comment",
+        color: Rgba.rgb(0u8, 0u8, 255u8),
+        opacity: 1.0,
+        quads: Vec.new<Pt>(),
+        ink: Vec.new<Vec<Pt>>(),
+        line: Vec.new<Pt>(),
+    })
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let inside = ad_pixel(canvas, 9u64, 9u64)
+    assert inside.r < 230u8
+    let outside = ad_pixel(canvas, 1u64, 1u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "freetext annotation draws a subtle bordered box" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let anns = Vec.new<Annotation>()
+    anns.push(Annotation {
+        kind: .FreeText,
+        rect: Rect { x: 3.0, y: 3.0, w: 14.0, h: 8.0 },
+        contents: "hello",
+        author: "",
+        name: "",
+        color: Rgba.rgb(255u8, 0u8, 0u8),
+        opacity: 1.0,
+        quads: Vec.new<Pt>(),
+        ink: Vec.new<Vec<Pt>>(),
+        line: Vec.new<Pt>(),
+    })
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let border = ad_pixel(canvas, 3u64, 7u64)
+    assert border.g < 160u8
+    let fill = ad_pixel(canvas, 10u64, 7u64)
+    assert fill.g > 200u8 && fill.g < 250u8
+    let outside = ad_pixel(canvas, 1u64, 1u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "stamp annotation draws its colored box" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let anns = Vec.new<Annotation>()
+    anns.push(Annotation {
+        kind: .Stamp,
+        rect: Rect { x: 2.0, y: 2.0, w: 16.0, h: 12.0 },
+        contents: "Approved",
+        author: "",
+        name: "Approved",
+        color: Rgba.rgb(22u8, 163u8, 74u8),
+        opacity: 1.0,
+        quads: Vec.new<Pt>(),
+        ink: Vec.new<Vec<Pt>>(),
+        line: Vec.new<Pt>(),
+    })
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let border = ad_pixel(canvas, 2u64, 8u64)
+    assert border.r < 120u8 && border.g > 100u8 && border.b < 120u8
+    let fill = ad_pixel(canvas, 10u64, 8u64)
+    assert fill.r > 120u8 && fill.r < 240u8 && fill.g > 180u8
+    let outside = ad_pixel(canvas, 19u64, 19u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
 }

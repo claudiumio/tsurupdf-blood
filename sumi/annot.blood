@@ -23,6 +23,7 @@ pub struct Annotation {
     pub rect: Rect,
     pub contents: str,
     pub author: str,
+    pub name: str,
     pub color: Rgba,
     pub opacity: f32,
     pub quads: Vec<Pt>,
@@ -48,11 +49,42 @@ fn an_num_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<f32> fails {
     }
 }
 
-// Arena strings already have literal/hex escapes decoded; keep valid UTF-8.
+// Arena strings already have literal/hex escapes decoded; PDF text strings are
+// PDFDocEncoding/ASCII, UTF-16BE with a FE FF BOM, or UTF-8 with an EF BB BF BOM.
 fn an_span_text(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> str {
     let b = std.bytes.Bytes.new()
     pdf.push_span(mut b, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
-    b.into_str_lossy()
+    let raw = b.view_of()
+    let n = raw.len()
+    if n >= 2u64 && raw[0] == 0xFEu8 && raw[1] == 0xFFu8 {
+        return an_utf16be_to_utf8(raw[2..n])
+    }
+    if n >= 3u64 && raw[0] == 0xEFu8 && raw[1] == 0xBBu8 && raw[2] == 0xBFu8 {
+        return std.text.from_utf8_lossy(raw[3..n])
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
+fn an_utf16be_to_utf8(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = raw.len()
+    let _ = loop (i: u64 = 0u64) {
+        if i + 2u64 > n { break 0u64 }
+        let unit = (raw[i].to_u32() << 8u32) | raw[i + 1u64].to_u32()
+        if unit >= 0xD800u32 && unit <= 0xDBFFu32 && i + 4u64 <= n {
+            let lo = (raw[i + 2u64].to_u32() << 8u32) | raw[i + 3u64].to_u32()
+            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                let cp = 0x10000u32 + ((unit - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+                out.push_scalar(cp)
+                continue(i + 4u64)
+            }
+        }
+        // Unpaired surrogates are not Unicode scalars; emit the replacement char.
+        let safe = if unit >= 0xD800u32 && unit <= 0xDFFFu32 { 0xFFFDu32 } else { unit }
+        out.push_scalar(safe)
+        continue(i + 2u64)
+    }
+    out.into_str_lossy()
 }
 
 fn an_dict_text(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
@@ -164,7 +196,15 @@ fn an_default_color(kind: AnnotKind) -> Rgba {
     }
 }
 
-fn an_color(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, kind: AnnotKind) -> Rgba fails { pdf.Error } {
+fn an_stamp_color(name: str) -> Rgba {
+    if name == "Approved" { return Rgba.rgb(22u8, 163u8, 74u8) }
+    if name == "Draft" { return Rgba.rgb(217u8, 119u8, 6u8) }
+    if name == "Experimental" { return Rgba.rgb(37u8, 99u8, 235u8) }
+    if name == "Rejected" || name == "NotApproved" || name == "Invalid" { return Rgba.rgb(220u8, 38u8, 38u8) }
+    Rgba.rgb(107u8, 114u8, 128u8)
+}
+
+fn an_color(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, fallback: Rgba) -> Rgba fails { pdf.Error } {
     let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "C")
     if raw is .Some(id) {
         let vals = an_array_numbers(data, mut doc, id)?
@@ -180,7 +220,7 @@ fn an_color(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, kind: AnnotKind) -> R
             }
         }
     }
-    an_default_color(kind)
+    fallback
 }
 
 fn an_opacity(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> f32 fails { pdf.Error } {
@@ -239,12 +279,14 @@ fn an_parse_annotation(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<
     let .Some(rect) = rect else { return .None }
     let contents = an_dict_text(data, mut doc, rid, "Contents")? ?? ""
     let author = an_dict_text(data, mut doc, rid, "T")? ?? ""
-    let color = an_color(data, mut doc, rid, kind)?
+    let name = an_dict_text(data, mut doc, rid, "Name")? ?? ""
+    let fallback = if kind is .Stamp { an_stamp_color(name) } else { an_default_color(kind) }
+    let color = an_color(data, mut doc, rid, fallback)?
     let opacity = an_opacity(data, mut doc, rid)?
     let quads = an_quads(data, mut doc, rid)?
     let ink = an_ink(data, mut doc, rid)?
     let line = an_line(data, mut doc, rid)?
-    .Some(Annotation { kind, rect, contents, author, color, opacity, quads, ink, line })
+    .Some(Annotation { kind, rect, contents, author, name, color, opacity, quads, ink, line })
 }
 
 pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { pdf.Error } {

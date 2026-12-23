@@ -6,20 +6,22 @@ const AD_HIGHLIGHT_ALPHA: f32 = 0.35
 const AD_UNDERLINE_WIDTH: f32 = 1.2
 const AD_INK_WIDTH: f32 = 2.0
 const AD_CIRCLE_STEPS: u64 = 24u64
+const AD_TEXT_FILL_ALPHA: f32 = 0.22
+const AD_FREETEXT_FILL_ALPHA: f32 = 0.06
+const AD_STAMP_FILL_ALPHA: f32 = 0.16
+const AD_STAMP_WIDTH: f32 = 2.0
 
 fn ad_point(m: Matrix, p: Pt) -> Pt {
     let q = m.apply(Point { x: p.x, y: p.y })
     Pt { x: q.x, y: q.y }
 }
 
-fn ad_quad(m: Matrix, pts: Vec<Pt>, start: u64) -> Subpath {
-    let out = Vec.new<Pt>()
-    for i in 0..4u64 {
-        if start + i < pts.len() {
-            out.push(ad_point(m, pts[start + i]))
-        }
-    }
-    Subpath { points: out, closed: true }
+// page_matrix only rotates by multiples of 90 and scales uniformly, so a PDF
+// annotation rect maps to an axis-aligned device rect.
+fn ad_device_rect(m: Matrix, r: Rect) -> Rect {
+    let a = ad_point(m, Pt { x: r.x, y: r.y })
+    let b = ad_point(m, Pt { x: r.x + r.w, y: r.y + r.h })
+    Rect.from_corners(a.x, a.y, b.x, b.y)
 }
 
 fn ad_alpha(color: Rgba, opacity: f32, scale: f32) -> Rgba {
@@ -27,19 +29,198 @@ fn ad_alpha(color: Rgba, opacity: f32, scale: f32) -> Rgba {
     Rgba { r: color.r, g: color.g, b: color.b, a }
 }
 
-fn ad_quad_fill(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, paint: Rgba) {
+fn ad_rect_points(r: Rect) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    out.push(Pt { x: r.x, y: r.y })
+    out.push(Pt { x: r.x + r.w, y: r.y })
+    out.push(Pt { x: r.x + r.w, y: r.y + r.h })
+    out.push(Pt { x: r.x, y: r.y + r.h })
+    out
+}
+
+fn ad_fill_rect(mut canvas: Canvas, r: Rect, paint: Rgba) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let subs = Vec.new<Subpath>()
+    subs.push(Subpath { points: ad_rect_points(r), closed: true })
+    fill(mut canvas, subs, paint, .NonZero)
+}
+
+fn ad_stroke_rect(mut canvas: Canvas, r: Rect, paint: Rgba, width: f32) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let subs = Vec.new<Subpath>()
+    subs.push(Subpath { points: ad_rect_points(r), closed: true })
+    stroke(mut canvas, subs, paint, width)
+}
+
+fn ad_box(mut canvas: Canvas, r: Rect, fill_paint: Rgba, border: Rgba, width: f32) {
+    ad_fill_rect(mut canvas, r, fill_paint)
+    ad_stroke_rect(mut canvas, r, border, width)
+}
+
+fn ad_circle(r: Rect) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let rx = r.w.abs() * 0.5
+    let ry = r.h.abs() * 0.5
+    for i in 0..AD_CIRCLE_STEPS {
+        let t = i.to_f32() / AD_CIRCLE_STEPS.to_f32() * std.f32.PI * 2.0
+        out.push(Pt { x: cx + rx * t.cos(), y: cy + ry * t.sin() })
+    }
+    out
+}
+
+fn ad_quad_device(m: Matrix, pts: [Pt], start: u64) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    for i in 0..4u64 {
+        if start + i < pts.len() {
+            out.push(ad_point(m, pts[start + i]))
+        }
+    }
+    out
+}
+
+fn ad_clip_inside(p: Pt, edge: u64, r: Rect) -> bool {
+    match edge {
+        0u64 => p.x >= r.x,
+        1u64 => p.x <= r.x + r.w,
+        2u64 => p.y >= r.y,
+        _ => p.y <= r.y + r.h,
+    }
+}
+
+fn ad_clip_intersect(a: Pt, b: Pt, edge: u64, r: Rect) -> Pt {
+    if edge < 2u64 {
+        let x = if edge == 0u64 { r.x } else { r.x + r.w }
+        let dx = b.x - a.x
+        if dx == 0.0f32 { return Pt { x, y: a.y } }
+        Pt { x, y: a.y + (b.y - a.y) * ((x - a.x) / dx) }
+    } else {
+        let y = if edge == 2u64 { r.y } else { r.y + r.h }
+        let dy = b.y - a.y
+        if dy == 0.0f32 { return Pt { x: a.x, y } }
+        Pt { x: a.x + (b.x - a.x) * ((y - a.y) / dy), y }
+    }
+}
+
+fn ad_clip_half(pts: Vec<Pt>, edge: u64, r: Rect) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    let n = pts.len()
+    if n == 0u64 { return out }
+    let _ = loop (i: u64 = 0u64) {
+        if i >= n { break 0u64 }
+        let cur = pts[i]
+        let prev = pts[(i + n - 1u64) % n]
+        let cur_in = ad_clip_inside(cur, edge, r)
+        let prev_in = ad_clip_inside(prev, edge, r)
+        if cur_in {
+            if !prev_in { out.push(ad_clip_intersect(prev, cur, edge, r)) }
+            out.push(cur)
+        } else if prev_in {
+            out.push(ad_clip_intersect(prev, cur, edge, r))
+        }
+        continue(i + 1u64)
+    }
+    out
+}
+
+fn ad_clip_polygon(pts: Vec<Pt>, r: Rect) -> Vec<Pt> {
+    let cur = pts.clone()
+    for edge in 0..4u64 {
+        cur = ad_clip_half(cur, edge, r)
+    }
+    cur
+}
+
+// Liang-Barsky segment clip against an axis-aligned device rect.
+fn ad_clip_segment(a: Pt, b: Pt, r: Rect) -> Option<(Pt, Pt)> {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let ps = [0.0f32 - dx, dx, 0.0f32 - dy, dy]
+    let qs = [a.x - r.x, r.x + r.w - a.x, a.y - r.y, r.y + r.h - a.y]
+    let limits = loop (i: u64 = 0u64, t0: f32 = 0.0f32, t1: f32 = 1.0f32, ok: bool = true) {
+        if !ok || i >= 4u64 { break (t0, t1, ok) }
+        let p = ps[i]
+        let q = qs[i]
+        if p == 0.0f32 {
+            if q < 0.0f32 { break (t0, t1, false) }
+            continue(i + 1u64, t0, t1, true)
+        }
+        let t = q / p
+        let n0 = if p < 0.0f32 { t0.max(t) } else { t0 }
+        let n1 = if p < 0.0f32 { t1 } else { t1.min(t) }
+        if n0 > n1 { break (n0, n1, false) }
+        continue(i + 1u64, n0, n1, true)
+    }
+    let t0 = limits.0
+    let t1 = limits.1
+    let ok = limits.2
+    if !ok { return .None }
+    .Some((
+        Pt { x: a.x + dx * t0, y: a.y + dy * t0 },
+        Pt { x: a.x + dx * t1, y: a.y + dy * t1 },
+    ))
+}
+
+fn ad_stroke_clipped(mut canvas: Canvas, pts: Vec<Pt>, clip: Rect, paint: Rgba, width: f32) {
+    let n = pts.len()
+    if n < 2u64 { return }
+    let subs = Vec.new<Subpath>()
+    let cur = Vec.new<Pt>()
+    for i in 0..(n - 1u64) {
+        let a = pts[i]
+        let b = pts[i + 1u64]
+        match ad_clip_segment(a, b, clip) {
+            .Some(seg) => {
+                let c0 = seg.0
+                let c1 = seg.1
+                let joins = !cur.is_empty() && {
+                    let last = cur[cur.len() - 1u64]
+                    (last.x - c0.x).abs() < 0.001f32 && (last.y - c0.y).abs() < 0.001f32
+                }
+                if cur.is_empty() {
+                    cur.push(c0)
+                    cur.push(c1)
+                } else if joins {
+                    cur.push(c1)
+                } else {
+                    subs.push(Subpath { points: cur, closed: false })
+                    cur = Vec.new<Pt>()
+                    cur.push(c0)
+                    cur.push(c1)
+                }
+            },
+            .None => {
+                if !cur.is_empty() {
+                    subs.push(Subpath { points: cur, closed: false })
+                    cur = Vec.new<Pt>()
+                }
+            },
+        }
+    }
+    if !cur.is_empty() {
+        subs.push(Subpath { points: cur, closed: false })
+    }
+    if !subs.is_empty() {
+        stroke(mut canvas, subs, paint, width)
+    }
+}
+
+fn ad_quad_fill(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, clip: Rect, paint: Rgba) {
     let n = pts.len()
     let _ = loop (i: u64 = 0u64) {
         if i + 4u64 > n { break 0u64 }
-        let quad = ad_quad(m, pts.clone(), i)
-        let subs = Vec.new<Subpath>()
-        subs.push(quad)
-        fill(mut canvas, subs, paint, .NonZero)
+        let clipped = ad_clip_polygon(ad_quad_device(m, pts.view_of(), i), clip)
+        if clipped.len() >= 3u64 {
+            let subs = Vec.new<Subpath>()
+            subs.push(Subpath { points: clipped, closed: true })
+            fill(mut canvas, subs, paint, .NonZero)
+        }
         continue(i + 4u64)
     }
 }
 
-fn ad_quad_lines(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, paint: Rgba, width: f32, strike: bool) {
+fn ad_quad_lines(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, clip: Rect, paint: Rgba, width: f32, strike: bool) {
     let n = pts.len()
     let _ = loop (i: u64 = 0u64) {
         if i + 4u64 > n { break 0u64 }
@@ -60,72 +241,53 @@ fn ad_quad_lines(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, paint: Rgba, width
         let line = Vec.new<Pt>()
         line.push(a)
         line.push(b)
-        let subs = Vec.new<Subpath>()
-        subs.push(Subpath { points: line, closed: false })
-        stroke(mut canvas, subs, paint, width)
+        ad_stroke_clipped(mut canvas, line, clip, paint, width)
         continue(i + 4u64)
     }
 }
 
-fn ad_stroke_polyline(mut canvas: Canvas, m: Matrix, points: Vec<Pt>, paint: Rgba, width: f32) {
-    let out = Vec.new<Pt>()
+fn ad_stroke_polyline(mut canvas: Canvas, m: Matrix, points: Vec<Pt>, clip: Rect, paint: Rgba, width: f32) {
+    let dev = Vec.new<Pt>()
     for p in points {
-        out.push(ad_point(m, p))
+        dev.push(ad_point(m, p))
     }
-    let subs = Vec.new<Subpath>()
-    subs.push(Subpath { points: out, closed: false })
-    stroke(mut canvas, subs, paint, width)
-}
-
-fn ad_rect_corners(m: Matrix, r: Rect) -> Vec<Pt> {
-    let out = Vec.new<Pt>()
-    out.push(ad_point(m, Pt { x: r.x, y: r.y }))
-    out.push(ad_point(m, Pt { x: r.x + r.w, y: r.y }))
-    out.push(ad_point(m, Pt { x: r.x + r.w, y: r.y + r.h }))
-    out.push(ad_point(m, Pt { x: r.x, y: r.y + r.h }))
-    out
-}
-
-fn ad_circle(m: Matrix, r: Rect) -> Vec<Pt> {
-    let out = Vec.new<Pt>()
-    let cx = r.x + r.w * 0.5
-    let cy = r.y + r.h * 0.5
-    let rx = r.w.abs() * 0.5
-    let ry = r.h.abs() * 0.5
-    for i in 0..AD_CIRCLE_STEPS {
-        let t = i.to_f32() / AD_CIRCLE_STEPS.to_f32() * std.f32.PI * 2.0
-        out.push(ad_point(m, Pt { x: cx + rx * t.cos(), y: cy + ry * t.sin() }))
-    }
-    out
-}
-
-fn ad_bounds_shape(m: Matrix, r: Rect) -> Vec<Subpath> {
-    let sub = Subpath { points: ad_rect_corners(m, r), closed: true }
-    let subs = Vec.new<Subpath>()
-    subs.push(sub)
-    subs
+    ad_stroke_clipped(mut canvas, dev, clip, paint, width)
 }
 
 pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_matrix: Matrix, zoom: f32) {
     let unit = zoom.max(0.1)
     for a in annotations {
-        let paint = Rgba { r: a.color.r, g: a.color.g, b: a.color.b, a: (a.color.a.to_f32() * a.opacity.clamp(0.0, 1.0)).round().clamp(0.0, 255.0).to_u8() }
+        let paint = ad_alpha(a.color, a.opacity, 1.0)
+        let clip = ad_device_rect(page_matrix, a.rect)
         match a.kind {
+            .Text => {
+                let fill = ad_alpha(a.color, a.opacity, AD_TEXT_FILL_ALPHA)
+                ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
+            },
+            .FreeText => {
+                // No font bytes reach this layer, so draw the /Rect as a subtle text box.
+                let fill = ad_alpha(a.color, a.opacity, AD_FREETEXT_FILL_ALPHA)
+                ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
+            },
+            .Stamp => {
+                let fill = ad_alpha(a.color, a.opacity, AD_STAMP_FILL_ALPHA)
+                ad_box(mut canvas, clip, fill, paint, AD_STAMP_WIDTH * unit)
+            },
             .Highlight => {
                 let tint = ad_alpha(a.color, a.opacity, AD_HIGHLIGHT_ALPHA)
-                ad_quad_fill(mut canvas, page_matrix, a.quads, tint)
+                ad_quad_fill(mut canvas, page_matrix, a.quads, clip, tint)
             },
-            .Underline => ad_quad_lines(mut canvas, page_matrix, a.quads, paint, AD_UNDERLINE_WIDTH * unit, false),
-            .StrikeOut => ad_quad_lines(mut canvas, page_matrix, a.quads, paint, AD_UNDERLINE_WIDTH * unit, true),
+            .Underline => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, false),
+            .StrikeOut => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, true),
             .Ink => {
                 for stroke_pts in a.ink {
-                    ad_stroke_polyline(mut canvas, page_matrix, stroke_pts, paint, AD_INK_WIDTH * unit)
+                    ad_stroke_polyline(mut canvas, page_matrix, stroke_pts, clip, paint, AD_INK_WIDTH * unit)
                 }
             },
-            .Square => stroke(mut canvas, ad_bounds_shape(page_matrix, a.rect), paint, AD_UNDERLINE_WIDTH * unit),
+            .Square => ad_stroke_rect(mut canvas, clip, paint, AD_UNDERLINE_WIDTH * unit),
             .Circle => {
                 let subs = Vec.new<Subpath>()
-                subs.push(Subpath { points: ad_circle(page_matrix, a.rect), closed: true })
+                subs.push(Subpath { points: ad_circle(clip), closed: true })
                 stroke(mut canvas, subs, paint, AD_UNDERLINE_WIDTH * unit)
             },
             .Line => {
@@ -133,7 +295,7 @@ pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_m
                     let ends = Vec.new<Pt>()
                     ends.push(a.line[0])
                     ends.push(a.line[1])
-                    ad_stroke_polyline(mut canvas, page_matrix, ends, paint, AD_INK_WIDTH * unit)
+                    ad_stroke_polyline(mut canvas, page_matrix, ends, clip, paint, AD_INK_WIDTH * unit)
                 }
             },
             _ => ()
