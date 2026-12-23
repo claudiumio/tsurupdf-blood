@@ -30,3 +30,184 @@ test "decode stream handles ASCII85 plus Flate content filter" {
     let outside = rp_pixel(filtered, 0u64, 0u64)
     assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
 }
+
+pub struct LzwTestWriter {
+    pub out: Vec<u8>,
+    pub acc: u64,
+    pub nbits: u64,
+}
+
+fn lzw_test_put(mut w: LzwTestWriter, code: u64, width: u64) {
+    w.acc = (w.acc << width) | code
+    w.nbits = w.nbits + width
+    while w.nbits >= 8u64 {
+        w.nbits = w.nbits - 8u64
+        w.out.push(((w.acc >> w.nbits) & 255u64).to_u8())
+        w.acc = w.acc & ((1u64 << w.nbits) - 1u64)
+    }
+}
+
+fn lzw_test_flush(mut w: LzwTestWriter) {
+    if w.nbits > 0u64 {
+        w.out.push(((w.acc << (8u64 - w.nbits)) & 255u64).to_u8())
+    }
+}
+
+fn lzw_literal_stream(payload: [u8], early_change: u64) -> Vec<u8> {
+    let w = LzwTestWriter { out: Vec.new<u8>(), acc: 0u64, nbits: 0u64 }
+    lzw_test_put(mut w, 256u64, 9u64)
+    let threshold = if early_change == 0u64 { 254u64 } else { 253u64 }
+    let count = 0u64
+    for b in payload {
+        let width = if count > 0u64 && count - 1u64 >= threshold { 10u64 } else { 9u64 }
+        lzw_test_put(mut w, b.to_u64(), width)
+        count = count + 1u64
+    }
+    let eod_width = if count > 0u64 && count - 1u64 >= threshold { 10u64 } else { 9u64 }
+    lzw_test_put(mut w, 257u64, eod_width)
+    lzw_test_flush(mut w)
+    w.out
+}
+
+fn lzw_test_pdf(filter: str, parms: str, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(payload.len())
+    out.push_str(" /Filter ")
+    out.push_str(filter)
+    if parms.len() > 0u64 {
+        out.push_str(" /DecodeParms ")
+        out.push_str(parms)
+    }
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(payload)
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn lzw_decode_pdf(filter: str, parms: str, payload: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let data = lzw_test_pdf(filter, parms, payload)
+    let doc = pdf.parse_doc(data.view_of())?
+    let dict = pdf.get_obj(data.view_of(), mut doc, 4u32)?
+    decode_stream(data.view_of(), mut doc, dict, payload, limit)?
+}
+
+test "lzw decodes literal codes with clear and EOD" {
+    let raw = [0x80u8, 0x12u8, 0x0Du8, 0x30u8, 0x10u8]
+    let out = lzw_decode(raw, 1u64, 100u64)?
+    assert std.text.from_utf8_lossy(out.view_of()) == "Hi"
+    let via_pdf = lzw_decode_pdf("/LZW", "", raw, 100u64)?
+    assert std.text.from_utf8_lossy(via_pdf.view_of()) == "Hi"
+}
+
+test "lzw dictionary special code and midstream clear" {
+    let w = LzwTestWriter { out: Vec.new<u8>(), acc: 0u64, nbits: 0u64 }
+    lzw_test_put(mut w, 256u64, 9u64)
+    lzw_test_put(mut w, 65u64, 9u64)
+    lzw_test_put(mut w, 258u64, 9u64)
+    lzw_test_put(mut w, 256u64, 9u64)
+    lzw_test_put(mut w, 66u64, 9u64)
+    lzw_test_put(mut w, 257u64, 9u64)
+    lzw_test_flush(mut w)
+    let out = lzw_decode(w.out.view_of(), 1u64, 100u64)?
+    assert std.text.from_utf8_lossy(out.view_of()) == "AAAB"
+}
+
+test "lzw dictionary grows 9 to 10 bits with EarlyChange default and zero" {
+    let payload = Vec.new<u8>()
+    for i in 0..260u64 { payload.push((i % 251u64).to_u8()) }
+
+    let early1 = lzw_literal_stream(payload.view_of(), 1u64)
+    let def = lzw_decode_pdf("/LZWDecode", "", early1.view_of(), 1000u64)?
+    assert def.len() == payload.len()
+    for i in 0..payload.len() { assert def[i] == payload[i] }
+
+    let early0 = lzw_literal_stream(payload.view_of(), 0u64)
+    let zero = lzw_decode_pdf("[/LZWDecode]", "[<< /EarlyChange 0 >>]", early0.view_of(), 1000u64)?
+    assert zero.len() == payload.len()
+    for i in 0..payload.len() { assert zero[i] == payload[i] }
+}
+
+test "lzw applies PNG and TIFF predictors" {
+    let png_raw = [1u8, 10u8, 20u8, 30u8, 2u8, 5u8, 5u8, 5u8]
+    let png_stream = lzw_literal_stream(png_raw, 0u64)
+    let png = lzw_decode_pdf(
+        "[/LZWDecode]",
+        "[<< /Predictor 12 /Columns 3 /Colors 1 /BitsPerComponent 8 /EarlyChange 0 >>]",
+        png_stream.view_of(), 100u64,
+    )?
+    let expected_png = [10u8, 30u8, 60u8, 15u8, 35u8, 65u8]
+    assert png.len() == 6u64
+    for i in 0..6u64 { assert png[i] == expected_png[i] }
+
+    let tiff_raw = [1u8, 2u8, 3u8, 10u8, 10u8, 10u8]
+    let tiff_stream = lzw_literal_stream(tiff_raw, 1u64)
+    let tiff = lzw_decode_pdf(
+        "/LZWDecode",
+        "<< /Predictor 2 /Columns 3 >>",
+        tiff_stream.view_of(), 100u64,
+    )?
+    let expected_tiff = [1u8, 3u8, 6u8, 10u8, 20u8, 30u8]
+    assert tiff.len() == 6u64
+    for i in 0..6u64 { assert tiff[i] == expected_tiff[i] }
+}
+
+test "lzw rejects truncated malformed oversized and bad EarlyChange streams" {
+    let truncated = try { lzw_decode([0x80u8], 1u64, 100u64)?; true } catch { _ => false }
+    assert !truncated
+    let no_eod = try { lzw_decode([0x80u8, 0x12u8, 0x0Du8, 0x30u8], 1u64, 100u64)?; true } catch { _ => false }
+    assert !no_eod
+    let w = LzwTestWriter { out: Vec.new<u8>(), acc: 0u64, nbits: 0u64 }
+    lzw_test_put(mut w, 256u64, 9u64)
+    lzw_test_put(mut w, 300u64, 9u64)
+    lzw_test_flush(mut w)
+    let bad_code = try { lzw_decode(w.out.view_of(), 1u64, 100u64)?; true } catch { _ => false }
+    assert !bad_code
+    let capped = try { lzw_decode([0x80u8, 0x12u8, 0x0Du8, 0x30u8, 0x10u8], 1u64, 1u64)?; true } catch { _ => false }
+    assert !capped
+    let bad_pdf = try { lzw_decode_pdf("/LZWDecode", "", [0x80u8], 100u64)?; true } catch { _ => false }
+    assert !bad_pdf
+    let hi_stream = [0x80u8, 0x12u8, 0x0Du8, 0x30u8, 0x10u8]
+    let bad_early = try { lzw_decode_pdf("/LZWDecode", "<< /EarlyChange 2 >>", hi_stream, 100u64)?; true } catch { _ => false }
+    assert !bad_early
+}
+
+test "unsupported stream filter still fails" {
+    let payload = [1u8, 2u8, 3u8]
+    let data = lzw_test_pdf("/FooDecode", "", payload)
+    let reached = try {
+        let doc = pdf.parse_doc(data.view_of())?
+        let dict = pdf.get_obj(data.view_of(), mut doc, 4u32)?
+        let _ = decode_stream(data.view_of(), mut doc, dict, payload, 100u64)?
+        true
+    } catch { _ => false }
+    assert !reached
+}

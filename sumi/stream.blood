@@ -113,6 +113,84 @@ fn run_length_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     out
 }
 
+fn lzw_decode(raw: [u8], early_change: u64, limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let out = Vec.new<u8>()
+    let prefix = Vec.new<u64>()
+    let suffix = Vec.new<u8>()
+    for _ in 0..4096u64 {
+        prefix.push(0u64)
+        suffix.push(0u8)
+    }
+    let temp = Vec.new<u8>()
+    let total_bits = raw.len() * 8u64
+    let width = 9u64
+    let next_code = 258u64
+    let prev_opt: Option<u64> = .None
+    let saw_eod = false
+    let _ = loop (bit_pos: u64 = 0u64) {
+        if bit_pos >= total_bits { break 0u64 }
+        if bit_pos + width > total_bits { fail .BadDecompress { msg: "LZW: truncated code" } }
+        let code = 0u64
+        for k in 0..width {
+            let pos = bit_pos + k
+            let byte = raw[pos / 8u64]
+            let bit = (byte.to_u64() >> (7u64 - pos % 8u64)) & 1u64
+            code = (code << 1u64) | bit
+        }
+        let next_pos = bit_pos + width
+        if code == 256u64 {
+            width = 9u64
+            next_code = 258u64
+            prev_opt = .None
+            continue(next_pos)
+        }
+        if code == 257u64 {
+            saw_eod = true
+            break 0u64
+        }
+        let emit_code = code
+        let kwkwk = code == next_code
+        if kwkwk {
+            let .Some(pc) = prev_opt else { fail .BadDecompress { msg: "LZW: invalid code" } }
+            emit_code = pc
+        } else if code > next_code {
+            fail .BadDecompress { msg: "LZW: invalid code" }
+        }
+        temp.clear()
+        let first_byte = 0u8
+        if emit_code < 256u64 {
+            first_byte = emit_code.to_u8()
+            temp.push(first_byte)
+        } else {
+            let c = loop (cur: u64 = emit_code) {
+                if cur < 256u64 { break cur }
+                if cur >= next_code { fail .BadDecompress { msg: "LZW: invalid code" } }
+                temp.push(suffix[cur])
+                continue(prefix[cur])
+            }
+            first_byte = c.to_u8()
+            temp.reverse()
+        }
+        if kwkwk { temp.push(first_byte) }
+        if out.len() + temp.len() > limit { fail .LimitExceeded { what: "stream decoded size" } }
+        out.push_bytes(temp.view_of())
+        if prev_opt is .Some(pc) {
+            if next_code < 4096u64 {
+                prefix[next_code] = pc
+                suffix[next_code] = first_byte
+                next_code = next_code + 1u64
+                if width < 12u64 && next_code == (1u64 << width) - early_change {
+                    width = width + 1u64
+                }
+            }
+        }
+        prev_opt = .Some(code)
+        continue(next_pos)
+    }
+    if !saw_eod { fail .BadDecompress { msg: "LZW: missing EOD code" } }
+    out
+}
+
 fn dict_u64(data: [u8], arena: pdf.ObjArena, objstm: [u8], dict_id: pdf.ObjId, key: [u8], def: u64) -> u64 fails { pdf.Error } {
     match pdf.dict_get(data, arena, objstm, dict_id, key) {
         .None => def,
@@ -172,7 +250,7 @@ fn apply_predictor(data: [u8], parms: pdf.ObjId, arena: pdf.ObjArena, objstm: [u
         for r in 0..rows {
             let src = r * stride + 1u64
             let kind = data[r * stride]
-            let prev = r * row_bytes
+            let prev = if r > 0u64 { (r - 1u64) * row_bytes } else { 0u64 }
             let cur = out.len()
             for i in 0..row_bytes {
                 let x = data[src + i].to_u32()
@@ -218,6 +296,17 @@ fn apply_single(
     }
     if pdf.span_eq(data, pool, objstm, sp, "RunLengthDecode") || pdf.span_eq(data, pool, objstm, sp, "RL") {
         return run_length_decode(raw, limit)?
+    }
+    if pdf.span_eq(data, pool, objstm, sp, "LZWDecode") || pdf.span_eq(data, pool, objstm, sp, "LZW") {
+        let early = if parms_opt is .Some(pid) {
+            dict_u64(data, doc.arena, objstm, pid, "EarlyChange", 1u64)?
+        } else { 1u64 }
+        if early > 1u64 { fail .BadDecompress { msg: "LZW: invalid EarlyChange" } }
+        let decoded = lzw_decode(raw, early, limit)?
+        if parms_opt is .Some(pid) {
+            return apply_predictor(decoded.view_of(), pid, doc.arena, objstm, data, limit)?
+        }
+        return decoded
     }
     let name = pdf.span_to_str_lossy(data, pool, objstm, sp)
     fail .Unsupported { what: "stream filter /$name" }
