@@ -740,6 +740,8 @@ fn render_page_impl(
     let bank = FontBank.new(fallback_regular, fallback_bold)
     let no_clip = Vec.new<u8>()
     run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip)?
+    let anns = page_annotations(data, page_index)?
+    draw_annotations(mut canvas, anns, pm, zoom)
     canvas
 }
 

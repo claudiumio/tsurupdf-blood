@@ -1,0 +1,142 @@
+namespace sumi
+
+// Draws parsed annotations over a rendered page in device coordinates.
+
+const AD_HIGHLIGHT_ALPHA: f32 = 0.35
+const AD_UNDERLINE_WIDTH: f32 = 1.2
+const AD_INK_WIDTH: f32 = 2.0
+const AD_CIRCLE_STEPS: u64 = 24u64
+
+fn ad_point(m: Matrix, p: Pt) -> Pt {
+    let q = m.apply(Point { x: p.x, y: p.y })
+    Pt { x: q.x, y: q.y }
+}
+
+fn ad_quad(m: Matrix, pts: Vec<Pt>, start: u64) -> Subpath {
+    let out = Vec.new<Pt>()
+    for i in 0..4u64 {
+        if start + i < pts.len() {
+            out.push(ad_point(m, pts[start + i]))
+        }
+    }
+    Subpath { points: out, closed: true }
+}
+
+fn ad_alpha(color: Rgba, opacity: f32, scale: f32) -> Rgba {
+    let a = (color.a.to_f32() * opacity.clamp(0.0, 1.0) * scale).round().clamp(0.0, 255.0).to_u8()
+    Rgba { r: color.r, g: color.g, b: color.b, a }
+}
+
+fn ad_quad_fill(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, paint: Rgba) {
+    let n = pts.len()
+    let _ = loop (i: u64 = 0u64) {
+        if i + 4u64 > n { break 0u64 }
+        let quad = ad_quad(m, pts.clone(), i)
+        let subs = Vec.new<Subpath>()
+        subs.push(quad)
+        fill(mut canvas, subs, paint, .NonZero)
+        continue(i + 4u64)
+    }
+}
+
+fn ad_quad_lines(mut canvas: Canvas, m: Matrix, pts: Vec<Pt>, paint: Rgba, width: f32, strike: bool) {
+    let n = pts.len()
+    let _ = loop (i: u64 = 0u64) {
+        if i + 4u64 > n { break 0u64 }
+        let ul = ad_point(m, pts[i])
+        let ur = ad_point(m, pts[i + 1u64])
+        let ll = ad_point(m, pts[i + 2u64])
+        let lr = ad_point(m, pts[i + 3u64])
+        let a = if strike {
+            Pt { x: (ul.x + ll.x) * 0.5, y: (ul.y + ll.y) * 0.5 }
+        } else {
+            ll
+        }
+        let b = if strike {
+            Pt { x: (ur.x + lr.x) * 0.5, y: (ur.y + lr.y) * 0.5 }
+        } else {
+            lr
+        }
+        let line = Vec.new<Pt>()
+        line.push(a)
+        line.push(b)
+        let subs = Vec.new<Subpath>()
+        subs.push(Subpath { points: line, closed: false })
+        stroke(mut canvas, subs, paint, width)
+        continue(i + 4u64)
+    }
+}
+
+fn ad_stroke_polyline(mut canvas: Canvas, m: Matrix, points: Vec<Pt>, paint: Rgba, width: f32) {
+    let out = Vec.new<Pt>()
+    for p in points {
+        out.push(ad_point(m, p))
+    }
+    let subs = Vec.new<Subpath>()
+    subs.push(Subpath { points: out, closed: false })
+    stroke(mut canvas, subs, paint, width)
+}
+
+fn ad_rect_corners(m: Matrix, r: Rect) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    out.push(ad_point(m, Pt { x: r.x, y: r.y }))
+    out.push(ad_point(m, Pt { x: r.x + r.w, y: r.y }))
+    out.push(ad_point(m, Pt { x: r.x + r.w, y: r.y + r.h }))
+    out.push(ad_point(m, Pt { x: r.x, y: r.y + r.h }))
+    out
+}
+
+fn ad_circle(m: Matrix, r: Rect) -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let rx = r.w.abs() * 0.5
+    let ry = r.h.abs() * 0.5
+    for i in 0..AD_CIRCLE_STEPS {
+        let t = i.to_f32() / AD_CIRCLE_STEPS.to_f32() * std.f32.PI * 2.0
+        out.push(ad_point(m, Pt { x: cx + rx * t.cos(), y: cy + ry * t.sin() }))
+    }
+    out
+}
+
+fn ad_bounds_shape(m: Matrix, r: Rect) -> Vec<Subpath> {
+    let sub = Subpath { points: ad_rect_corners(m, r), closed: true }
+    let subs = Vec.new<Subpath>()
+    subs.push(sub)
+    subs
+}
+
+pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_matrix: Matrix, zoom: f32) {
+    let unit = zoom.max(0.1)
+    for a in annotations {
+        let paint = Rgba { r: a.color.r, g: a.color.g, b: a.color.b, a: (a.color.a.to_f32() * a.opacity.clamp(0.0, 1.0)).round().clamp(0.0, 255.0).to_u8() }
+        match a.kind {
+            .Highlight => {
+                let tint = ad_alpha(a.color, a.opacity, AD_HIGHLIGHT_ALPHA)
+                ad_quad_fill(mut canvas, page_matrix, a.quads, tint)
+            },
+            .Underline => ad_quad_lines(mut canvas, page_matrix, a.quads, paint, AD_UNDERLINE_WIDTH * unit, false),
+            .StrikeOut => ad_quad_lines(mut canvas, page_matrix, a.quads, paint, AD_UNDERLINE_WIDTH * unit, true),
+            .Ink => {
+                for stroke_pts in a.ink {
+                    ad_stroke_polyline(mut canvas, page_matrix, stroke_pts, paint, AD_INK_WIDTH * unit)
+                }
+            },
+            .Square => stroke(mut canvas, ad_bounds_shape(page_matrix, a.rect), paint, AD_UNDERLINE_WIDTH * unit),
+            .Circle => {
+                let subs = Vec.new<Subpath>()
+                subs.push(Subpath { points: ad_circle(page_matrix, a.rect), closed: true })
+                stroke(mut canvas, subs, paint, AD_UNDERLINE_WIDTH * unit)
+            },
+            .Line => {
+                if a.line.len() >= 2u64 {
+                    let ends = Vec.new<Pt>()
+                    ends.push(a.line[0])
+                    ends.push(a.line[1])
+                    ad_stroke_polyline(mut canvas, page_matrix, ends, paint, AD_INK_WIDTH * unit)
+                }
+            },
+            _ => ()
+        }
+    }
+}

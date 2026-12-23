@@ -1,0 +1,67 @@
+namespace sumi
+
+fn ad_test_quad() -> Vec<Pt> {
+    let out = Vec.new<Pt>()
+    // PDF QuadPoints order: upper-left, upper-right, lower-left, lower-right.
+    out.push(Pt { x: 2.0, y: 8.0 })
+    out.push(Pt { x: 18.0, y: 8.0 })
+    out.push(Pt { x: 2.0, y: 2.5 })
+    out.push(Pt { x: 18.0, y: 2.5 })
+    out
+}
+
+fn ad_test_annot(kind: AnnotKind, move quads: Vec<Pt>, move ink: Vec<Vec<Pt>>) -> Annotation {
+    Annotation {
+        kind,
+        rect: Rect { x: 2.0, y: 2.0, w: 16.0, h: 6.0 },
+        contents: "",
+        author: "",
+        color: Rgba.rgb(255u8, 0u8, 0u8),
+        opacity: 1.0,
+        quads,
+        ink,
+        line: Vec.new<Pt>(),
+    }
+}
+
+fn ad_pixel(c: Canvas, x: u64, y: u64) -> Rgba {
+    let i = (y * c.width + x) * 4u64
+    Rgba { r: c.rgba[i], g: c.rgba[i + 1u64], b: c.rgba[i + 2u64], a: c.rgba[i + 3u64] }
+}
+
+test "highlight tints the quad without hiding the page" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let anns = Vec.new<Annotation>()
+    anns.push(ad_test_annot(.Highlight, ad_test_quad(), Vec.new<Vec<Pt>>()))
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let inside = ad_pixel(canvas, 10u64, 4u64)
+    assert inside.r == 255u8
+    assert inside.g < 220u8 && inside.g > 120u8
+    let outside = ad_pixel(canvas, 1u64, 1u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "underline draws on the lower edge of the quad" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let anns = Vec.new<Annotation>()
+    anns.push(ad_test_annot(.Underline, ad_test_quad(), Vec.new<Vec<Pt>>()))
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let on_line = ad_pixel(canvas, 10u64, 2u64)
+    assert on_line.g < 80u8
+    let above = ad_pixel(canvas, 10u64, 6u64)
+    assert above.g == 255u8
+}
+
+test "ink strokes draw along the points" {
+    let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let trace = Vec.new<Pt>()
+    trace.push(Pt { x: 2.0, y: 10.0 })
+    trace.push(Pt { x: 18.0, y: 10.0 })
+    let ink = Vec.new<Vec<Pt>>()
+    ink.push(trace)
+    let anns = Vec.new<Annotation>()
+    anns.push(ad_test_annot(.Ink, Vec.new<Pt>(), ink))
+    draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
+    let hit = ad_pixel(canvas, 10u64, 10u64)
+    assert hit.g < 80u8
+}

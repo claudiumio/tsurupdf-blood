@@ -27,6 +27,7 @@ pub struct Annotation {
     pub opacity: f32,
     pub quads: Vec<Pt>,
     pub ink: Vec<Vec<Pt>>,
+    pub line: Vec<Pt>,
 }
 
 const AN_DEFAULT_OPACITY: f32 = 1.0
@@ -101,6 +102,13 @@ fn an_pts_pair(coords: Vec<f32>) -> Vec<Pt> {
 
 fn an_quads(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Pt> fails { pdf.Error } {
     let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "QuadPoints")
+    let .Some(id) = raw else { return Vec.new<Pt>() }
+    let coords = an_array_numbers(data, mut doc, id)? ?? Vec.new<f32>()
+    an_pts_pair(coords)
+}
+
+fn an_line(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Vec<Pt> fails { pdf.Error } {
+    let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "L")
     let .Some(id) = raw else { return Vec.new<Pt>() }
     let coords = an_array_numbers(data, mut doc, id)? ?? Vec.new<f32>()
     an_pts_pair(coords)
@@ -235,7 +243,8 @@ fn an_parse_annotation(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<
     let opacity = an_opacity(data, mut doc, rid)?
     let quads = an_quads(data, mut doc, rid)?
     let ink = an_ink(data, mut doc, rid)?
-    .Some(Annotation { kind, rect, contents, author, color, opacity, quads, ink })
+    let line = an_line(data, mut doc, rid)?
+    .Some(Annotation { kind, rect, contents, author, color, opacity, quads, ink, line })
 }
 
 pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { pdf.Error } {
