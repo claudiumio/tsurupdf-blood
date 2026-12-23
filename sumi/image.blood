@@ -1,23 +1,28 @@
 namespace sumi
 
 // Decoded image XObject samples in PDF image space: row 0 is the top row,
-// columns run left to right. Samples are 8-bit components, or 1-bit packed
-// rows (MSB first) for stencil masks.
+// columns run left to right. Samples are 8-bit components, 1-bit packed rows
+// for stencil masks, or packed index_bits-wide indices for Indexed images.
+// Optional fields: alpha is a row-major 8-bit opacity plane from /SMask;
+// palette holds RGB entries for Indexed images.
 
 @derive(Copy, Eq)
-pub enum ImageFormat { Gray, Rgb, Cmyk, Mask }
+pub enum ImageFormat { Gray, Rgb, Cmyk, Mask, Indexed }
 
 pub struct ImageData {
     pub width: u64,
     pub height: u64,
     pub format: ImageFormat,
     pub decode: Vec<f32>,
-    pub samples: Vec<u8>
+    pub samples: Vec<u8>,
+    pub alpha: Vec<u8> = Vec.new<u8>(),
+    pub palette: Vec<u8> = Vec.new<u8>(),
+    pub index_bits: u64 = 8u64,
 }
 
 pub fn ImageData.components(img: ImageData) -> u64 {
     match img.format {
-        .Gray | .Mask => 1u64,
+        .Gray | .Mask | .Indexed => 1u64,
         .Rgb => 3u64,
         .Cmyk => 4u64,
     }
@@ -36,6 +41,7 @@ pub fn default_decode(components: u64) -> Vec<f32> {
 fn row_bytes(img: ImageData) -> u64 {
     match img.format {
         .Mask => (img.width + 7u64) / 8u64,
+        .Indexed => (img.width * img.index_bits + 7u64) / 8u64,
         _ => img.width * img.components(),
     }
 }
@@ -69,6 +75,18 @@ fn component_unit(img: ImageData, raw: f32, comp: u64) -> f32 {
     (lo + raw * (hi - lo)).clamp(0.0, 1.0)
 }
 
+fn packed_bits(samples: [u8], stride: u64, row: u64, col: u64, bits: u64) -> u64 {
+    let offset = col * bits
+    let byte = samples[row * stride + offset / 8u64].to_u64()
+    let shift = (8u64 - bits - (offset % 8u64)).to_u8()
+    (byte >> shift) & ((1u64 << bits.to_u8()) - 1u64)
+}
+
+fn pixel_alpha(img: ImageData, row: u64, col: u64) -> u8 {
+    let idx = row * img.width + col
+    if img.alpha.len() > idx { img.alpha[idx] } else { 255u8 }
+}
+
 // Nearest-neighbor sample at unit-square coordinates (u right, v up).
 pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
     let col_raw = (u * img.width.to_f32()).floor().to_u64()
@@ -76,34 +94,47 @@ pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
     let col = if col_raw >= img.width { img.width - 1u64 } else { col_raw }
     let row = if row_raw >= img.height { img.height - 1u64 } else { row_raw }
     let stride = row_bytes(img)
+    let opacity = pixel_alpha(img, row, col)
     match img.format {
         .Mask => {
-            let byte = img.samples[row * stride + (col / 8u64)]
-            let bit = (byte >> ((7u64 - (col % 8u64)).to_u8())) & 1u8
+            let bit = packed_bits(img.samples, stride, row, col, 1u64)
             let alpha = unit_byte(component_unit(img, bit.to_f32(), 0u64))
-            Rgba.with_alpha(fill, ((fill.a.to_f32() * alpha.to_f32()) / 255.0).round().to_u8())
+            let combined = ((alpha.to_u32() * opacity.to_u32() + 127u32) / 255u32).to_u8()
+            Rgba.with_alpha(fill, ((fill.a.to_f32() * combined.to_f32()) / 255.0).round().to_u8())
         },
         .Gray => {
             let raw = img.samples[row * stride + col].to_f32() / 255.0
             let c = unit_byte(component_unit(img, raw, 0u64))
-            Rgba.rgb(c, c, c)
+            Rgba.with_alpha(Rgba.rgb(c, c, c), opacity)
         },
         .Rgb => {
             let base = row * stride + col * 3u64
-            Rgba.rgb(
+            let color = Rgba.rgb(
                 unit_byte(component_unit(img, img.samples[base].to_f32() / 255.0, 0u64)),
                 unit_byte(component_unit(img, img.samples[base + 1u64].to_f32() / 255.0, 1u64)),
                 unit_byte(component_unit(img, img.samples[base + 2u64].to_f32() / 255.0, 2u64)),
             )
+            Rgba.with_alpha(color, opacity)
         },
         .Cmyk => {
             let base = row * stride + col * 4u64
-            cmyk_rgba(
+            let color = cmyk_rgba(
                 component_unit(img, img.samples[base].to_f32() / 255.0, 0u64),
                 component_unit(img, img.samples[base + 1u64].to_f32() / 255.0, 1u64),
                 component_unit(img, img.samples[base + 2u64].to_f32() / 255.0, 2u64),
                 component_unit(img, img.samples[base + 3u64].to_f32() / 255.0, 3u64),
             )
+            Rgba.with_alpha(color, opacity)
+        },
+        .Indexed => {
+            let idx = packed_bits(img.samples, stride, row, col, img.index_bits)
+            let base = idx * 3u64
+            let color = if base + 2u64 < img.palette.len() {
+                Rgba.rgb(img.palette[base], img.palette[base + 1u64], img.palette[base + 2u64])
+            } else {
+                Rgba.rgb(0u8, 0u8, 0u8)
+            }
+            Rgba.with_alpha(color, opacity)
         },
     }
 }

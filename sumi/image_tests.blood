@@ -107,3 +107,43 @@ test "image valid requires complete sample rows" {
     }
     assert ok.valid()
 }
+
+test "indexed image maps 4-bit indices through palette" {
+    let samples = Vec.new<u8>()
+    samples.push(0x12u8)
+    let palette = Vec.new<u8>()
+    palette.push(255u8); palette.push(0u8); palette.push(0u8)
+    palette.push(0u8); palette.push(255u8); palette.push(0u8)
+    palette.push(0u8); palette.push(0u8); palette.push(255u8)
+    let img = ImageData {
+        width: 2u64,
+        height: 1u64,
+        format: .Indexed,
+        decode: default_decode(1u64),
+        samples,
+        palette,
+        index_bits: 4u64,
+    }
+    assert img.valid()
+    let left = img.pixel_at(0.25f32, 0.5f32, Rgba.rgb(0u8, 0u8, 0u8))
+    assert left.r == 0u8 && left.g == 255u8 && left.b == 0u8
+    let right = img.pixel_at(0.75f32, 0.5f32, Rgba.rgb(0u8, 0u8, 0u8))
+    assert right.r == 0u8 && right.g == 0u8 && right.b == 255u8
+}
+
+test "image alpha plane modulates pixel opacity" {
+    let samples = Vec.new<u8>()
+    samples.push(255u8); samples.push(0u8); samples.push(0u8)
+    let alpha = Vec.new<u8>()
+    alpha.push(128u8)
+    let img = ImageData {
+        width: 1u64,
+        height: 1u64,
+        format: .Rgb,
+        decode: default_decode(3u64),
+        samples,
+        alpha,
+    }
+    let p = img.pixel_at(0.5f32, 0.5f32, Rgba.rgb(0u8, 0u8, 0u8))
+    assert p.r == 255u8 && p.g == 0u8 && p.a == 128u8
+}

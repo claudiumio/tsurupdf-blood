@@ -155,3 +155,60 @@ test "render intersects clips and applies W on painting op" {
     let outside = rp_pixel(c, 7u64, 7u64)
     assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
 }
+
+const SMASK_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 7 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Filter /ASCIIHexDecode >>\nstream\nFF0000>\nendstream\nendobj\n6 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\n80>\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \n0000000504 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n674\n%%EOF\n"
+
+const SMASK_DECODE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 7 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Filter /ASCIIHexDecode >>\nstream\nFF0000>\nendstream\nendobj\n6 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0] /Filter /ASCIIHexDecode >>\nstream\nFF>\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \n0000000504 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n688\n%%EOF\n"
+
+const INDEXED_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 5 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace [/Indexed /DeviceRGB 1 <FF000000FF00>] /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\n0001>\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n517\n%%EOF\n"
+
+const INDEXED_STREAM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace [/Indexed /DeviceGray 1 6 0 R] /BitsPerComponent 1 /Filter /ASCIIHexDecode >>\nstream\n40>\nendstream\nendobj\n6 0 obj\n<< /Length 5 /Filter /ASCIIHexDecode >>\nstream\n00FF>\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \n0000000507 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n585\n%%EOF\n"
+
+const ICCBASED_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 13 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\nFF000000FF00>\nendstream\nendobj\n6 0 obj\n<< /Length 0 /N 3 >>\nstream\n\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \n0000000505 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n559\n%%EOF\n"
+
+const ICCBASED_BAD_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24  >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 7 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\nFF0000>\nendstream\nendobj\n6 0 obj\n<< /Length 0 /N 9 >>\nstream\n\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000318 00000 n \n0000000498 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n552\n%%EOF\n"
+
+
+test "render applies SMask alpha over page background" {
+    let c = render_page(SMASK_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.r == 255u8
+    assert p.g >= 120u8 && p.g <= 135u8
+    assert p.b >= 120u8 && p.b <= 135u8
+}
+
+test "render inverts SMask with Decode array" {
+    let c = render_page(SMASK_DECODE_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
+}
+
+test "render maps Indexed palette to RGB" {
+    let c = render_page(INDEXED_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r == 255u8 && left.g == 0u8 && left.b == 0u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r == 0u8 && right.g == 255u8 && right.b == 0u8
+}
+
+test "render maps Indexed stream lookup with 1-bit indices" {
+    let c = render_page(INDEXED_STREAM_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r == 0u8 && left.g == 0u8 && left.b == 0u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r == 255u8 && right.g == 255u8 && right.b == 255u8
+}
+
+test "render treats ICCBased N=3 as RGB" {
+    let c = render_page(ICCBASED_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r == 255u8 && left.g == 0u8 && left.b == 0u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.r == 0u8 && right.g == 255u8 && right.b == 0u8
+}
+
+test "render skips ICCBased with unsupported N without failing" {
+    let c = render_page(ICCBASED_BAD_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
+}

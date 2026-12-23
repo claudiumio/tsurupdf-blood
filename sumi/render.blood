@@ -288,23 +288,143 @@ fn bool_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> bool f
     }
 }
 
-fn color_space_format(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<ImageFormat> fails { pdf.Error } {
-    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "ColorSpace") else { return .None }
+@derive(Copy)
+struct StreamSpan {
+    dict: pdf.ObjId,
+    start: u64,
+    len: u64,
+}
+
+struct ImageSpace {
+    format: ImageFormat,
+    palette: Vec<u8>,
+}
+
+fn stream_parts(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<StreamSpan> fails { pdf.Error } {
     let rid = pdf.resolve_obj(data, mut doc, id)?
-    let cs_id = match pdf.arena_get(doc.arena, rid) {
-        .Name(_) => rid,
-        .Array { start, len } => {
-            if len.to_u64() == 0u64 { return .None }
-            let item = doc.arena.items()[start.to_u64()]
-            pdf.resolve_obj(data, mut doc, item)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => .Some(StreamSpan { dict, start: data_start, len: data_len }),
+        _ => .None,
+    }
+}
+
+fn lookup_bytes(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<Vec<u8>> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, item)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Str(sp) => {
+            let out = std.bytes.Bytes.new()
+            pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+            .Some(out.view_of().to_vec())
         },
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let raw = data[data_start..(data_start + data_len)]
+            let out = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+            .Some(out)
+        },
+        _ => .None,
+    }
+}
+
+fn indexed_space(data: [u8], mut doc: pdf.Doc, start: u64, len: u64) -> Option<ImageSpace> fails { pdf.Error } {
+    if len < 4u64 { return .None }
+    let base_item = doc.arena.items()[start + 1u64]
+    let .Some(base) = space_of_obj(data, mut doc, base_item)? else { return .None }
+    let comps = match base.format {
+        .Gray => 1u64,
+        .Rgb => 3u64,
+        .Cmyk => 4u64,
         _ => return .None,
     }
-    let objstm = doc.objstm_pool.view_of()
-    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceGray") { return .Some(.Gray) }
-    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceRGB") { return .Some(.Rgb) }
-    if pdf.obj_is_name(data, doc.arena, objstm, cs_id, "DeviceCMYK") { return .Some(.Cmyk) }
-    .None
+    let hival_item = doc.arena.items()[start + 2u64]
+    let .Some(hv) = num_of(data, mut doc, hival_item)? else { return .None }
+    if hv < 0.0 || hv > 65535.0 { return .None }
+    let hival = hv.to_u64()
+    let lookup_item = doc.arena.items()[start + 3u64]
+    let .Some(lookup) = lookup_bytes(data, mut doc, lookup_item)? else { return .None }
+    if lookup.len() < comps { return .None }
+    let wanted = hival + 1u64
+    let available = lookup.len() / comps
+    let entries = if wanted < available { wanted } else { available }
+    let palette = Vec.new<u8>()
+    for i in 0..entries {
+        let off = i * comps
+        match base.format {
+            .Gray => {
+                let g = lookup[off]
+                palette.push(g); palette.push(g); palette.push(g)
+            },
+            .Rgb => {
+                palette.push(lookup[off])
+                palette.push(lookup[off + 1u64])
+                palette.push(lookup[off + 2u64])
+            },
+            .Cmyk => {
+                let px = cmyk_rgba(
+                    lookup[off].to_f32() / 255.0,
+                    lookup[off + 1u64].to_f32() / 255.0,
+                    lookup[off + 2u64].to_f32() / 255.0,
+                    lookup[off + 3u64].to_f32() / 255.0,
+                )
+                palette.push(px.r); palette.push(px.g); palette.push(px.b)
+            },
+            _ => {},
+        }
+    }
+    .Some(ImageSpace { format: .Indexed, palette })
+}
+
+fn space_of_obj(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<ImageSpace> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Name(_) => {
+            let objstm = doc.objstm_pool.view_of()
+            if pdf.obj_is_name(data, doc.arena, objstm, rid, "DeviceGray") || pdf.obj_is_name(data, doc.arena, objstm, rid, "G") {
+                return .Some(ImageSpace { format: .Gray, palette: Vec.new<u8>() })
+            }
+            if pdf.obj_is_name(data, doc.arena, objstm, rid, "DeviceRGB") || pdf.obj_is_name(data, doc.arena, objstm, rid, "RGB") {
+                return .Some(ImageSpace { format: .Rgb, palette: Vec.new<u8>() })
+            }
+            if pdf.obj_is_name(data, doc.arena, objstm, rid, "DeviceCMYK") || pdf.obj_is_name(data, doc.arena, objstm, rid, "CMYK") {
+                return .Some(ImageSpace { format: .Cmyk, palette: Vec.new<u8>() })
+            }
+            .None
+        },
+        .Array { start, len } => {
+            if len.to_u64() == 0u64 { return .None }
+            let first = doc.arena.items()[start.to_u64()]
+            let frid = pdf.resolve_obj(data, mut doc, first)?
+            if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "ICCBased") {
+                if len.to_u64() < 2u64 { return .None }
+                let second = doc.arena.items()[start.to_u64() + 1u64]
+                let .Some(profile) = stream_parts(data, mut doc, second)? else { return .None }
+                let n = int_field(data, mut doc, profile.dict, "N", 0i64)?
+                // shortcut: ICC profiles use only /N channels (1 Gray, 3 RGB, 4 CMYK), no color management
+                let format: ImageFormat = match n {
+                    1i64 => .Gray,
+                    3i64 => .Rgb,
+                    4i64 => .Cmyk,
+                    _ => return .None,
+                }
+                return .Some(ImageSpace { format, palette: Vec.new<u8>() })
+            }
+            if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "CalGray") {
+                return .Some(ImageSpace { format: .Gray, palette: Vec.new<u8>() })
+            }
+            if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "CalRGB") {
+                return .Some(ImageSpace { format: .Rgb, palette: Vec.new<u8>() })
+            }
+            if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "Indexed") || pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "I") {
+                return indexed_space(data, mut doc, start.to_u64(), len.to_u64())?
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn color_space_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<ImageSpace> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "ColorSpace") else { return .None }
+    space_of_obj(data, mut doc, id)?
 }
 
 fn decode_array(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, components: u64) -> Vec<f32> fails { pdf.Error } {
@@ -318,23 +438,68 @@ fn decode_array(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, components: u64) 
     }
 }
 
+fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height: u64) -> Vec<u8> fails { pdf.Error } {
+    let empty = Vec.new<u8>()
+    let .Some(mid) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "SMask") else { return empty }
+    let .Some(soft) = stream_parts(data, mut doc, mid)? else { return empty }
+    let sw = int_field(data, mut doc, soft.dict, "Width", 0i64)?
+    let sh = int_field(data, mut doc, soft.dict, "Height", 0i64)?
+    if sw <= 0i64 || sh <= 0i64 || sw.to_u64() != width || sh.to_u64() != height { return empty }
+    let bpc = int_field(data, mut doc, soft.dict, "BitsPerComponent", 8i64)?
+    if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 { return empty }
+    let decode = decode_array(data, mut doc, soft.dict, 1u64)?
+    let raw = data[soft.start..(soft.start + soft.len)]
+    let decoded = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
+    let bits = bpc.to_u64()
+    let stride = (width * bits + 7u64) / 8u64
+    if decoded.len() < stride * height { return empty }
+    let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
+    let lo = decode[0]
+    let hi = decode[1]
+    let out = Vec.new<u8>()
+    for row in 0..height {
+        for col in 0..width {
+            let offset = col * bits
+            let byte = decoded[row * stride + offset / 8u64].to_u64()
+            let shift = (8u64 - bits - (offset % 8u64)).to_u8()
+            let sample = ((byte >> shift) & ((1u64 << bits.to_u8()) - 1u64)).to_f32()
+            let unit = if bits == 8u64 { sample / 255.0 } else { sample / max_v }
+            out.push(unit_byte((lo + unit * (hi - lo)).clamp(0.0, 1.0)))
+        }
+    }
+    out
+}
+
 fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Option<ImageData> fails { pdf.Error } {
     let w = int_field(data, mut doc, dict, "Width", 0i64)?
     let h = int_field(data, mut doc, dict, "Height", 0i64)?
     if w <= 0i64 || h <= 0i64 { return .None }
     let mask = bool_field(data, mut doc, dict, "ImageMask")?
-    let format: ImageFormat = if mask {
+    if mask {
         let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 1i64)?
         if bpc != 1i64 { return .None }
-        .Mask
-    } else {
-        let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 8i64)?
-        if bpc != 8i64 { return .None }
-        let .Some(f) = color_space_format(data, mut doc, dict)? else { return .None }
-        f
+        let decode = decode_array(data, mut doc, dict, 1u64)?
+        let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+        let img = ImageData {
+            width: w.to_u64(),
+            height: h.to_u64(),
+            format: .Mask,
+            decode,
+            samples: decoded,
+        }
+        if !img.valid() { return .None }
+        return .Some(img)
+    }
+    let .Some(space) = color_space_image(data, mut doc, dict)? else { return .None }
+    let format = space.format
+    let bpc = int_field(data, mut doc, dict, "BitsPerComponent", if format == .Indexed { 1i64 } else { 8i64 })?
+    if format == .Indexed {
+        if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 { return .None }
+    } else if bpc != 8i64 {
+        return .None
     }
     let components = match format {
-        .Gray | .Mask => 1u64,
+        .Gray | .Mask | .Indexed => 1u64,
         .Rgb => 3u64,
         .Cmyk => 4u64,
     }
@@ -346,6 +511,9 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
         format,
         decode,
         samples: decoded,
+        alpha: load_smask(data, mut doc, dict, w.to_u64(), h.to_u64())?,
+        palette: space.palette,
+        index_bits: bpc.to_u64(),
     }
     if !img.valid() { return .None }
     .Some(img)
