@@ -1,0 +1,133 @@
+namespace sumi
+
+fn sv_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn sv_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn sv_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        sv_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two 300×200 pages sharing an empty content stream.
+fn sv_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sv_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sv_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(sv_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << >> >>"))
+    objs.push(sv_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << >> >>"))
+    objs.push(sv_obj("<< /Length 0 >>\nstream\n\nendstream"))
+    sv_pdf(objs)
+}
+
+fn sv_rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Rect> {
+    let rects = Vec.new<Rect>()
+    rects.push(Rect { x, y, w, h })
+    rects
+}
+
+fn sv_marks() -> Vec<SaveMark> {
+    let marks = Vec.new<SaveMark>()
+    marks.push(SaveMark {
+        page: 0u64,
+        kind: SaveKind.Highlight,
+        color: Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+        rects: sv_rect(20.0, 40.0, 80.0, 12.0),
+    })
+    marks.push(SaveMark {
+        page: 1u64,
+        kind: SaveKind.Underline,
+        color: Rgba { r: 127u8, g: 178u8, b: 255u8, a: 230u8 },
+        rects: sv_rect(30.0, 60.0, 90.0, 14.0),
+    })
+    marks
+}
+
+test "saving marks appends annotations the engine reads back" {
+    let doc = sv_doc()
+    let saved = save_marks(doc.view_of(), sv_marks())?
+    assert saved.len() > doc.len()
+    assert page_count(saved.view_of())? == 2u64
+    let page0 = page_annotations(saved.view_of(), 0u64)?
+    assert page0.len() == 1u64
+    assert page0[0u64].kind is AnnotKind.Highlight
+    assert page0[0u64].color.r == 255u8 && page0[0u64].color.g == 214u8
+    assert (page0[0u64].rect.w - 80.0).abs() < 0.2
+    let page1 = page_annotations(saved.view_of(), 1u64)?
+    assert page1.len() == 1u64
+    assert page1[0u64].kind is AnnotKind.Underline
+    assert (page1[0u64].rect.h - 14.0).abs() < 0.2
+}
+
+test "saving marks maps display rects back to bottom-left user space" {
+    let doc = sv_doc()
+    let saved = save_marks(doc.view_of(), sv_marks())?
+    let page0 = page_annotations(saved.view_of(), 0u64)?
+    let r = page0[0u64].rect
+    assert (r.y - (200.0 - 40.0 - 12.0)).abs() < 0.2
+    assert (r.x - 20.0).abs() < 0.2
+}
+
+test "saving no marks keeps the original bytes" {
+    let doc = sv_doc()
+    let saved = save_marks(doc.view_of(), Vec.new<SaveMark>())?
+    assert saved.len() == doc.len()
+    assert saved.view_of()[0u64] == doc.view_of()[0u64]
+}
+
+test "saving marks keeps existing pages and rejects broken files" {
+    let doc = sv_doc()
+    let mut_marks = Vec.new<SaveMark>()
+    mut_marks.push(SaveMark {
+        page: 1u64,
+        kind: SaveKind.StrikeOut,
+        color: Rgba { r: 255u8, g: 158u8, b: 205u8, a: 230u8 },
+        rects: sv_rect(10.0, 10.0, 50.0, 10.0),
+    })
+    let saved = save_marks(doc.view_of(), mut_marks)?
+    assert page_annotations(saved.view_of(), 0u64)?.is_empty()
+    assert page_annotations(saved.view_of(), 1u64)?.len() == 1u64
+    let size = page_size(saved.view_of(), 1u64, 1.0)?
+    assert (size.0 - 300.0).abs() < 0.01 && (size.1 - 200.0).abs() < 0.01
+    let ok = try {
+        save_marks("not a pdf", sv_marks())?
+        true
+    } catch { _ => false }
+    assert !ok
+}

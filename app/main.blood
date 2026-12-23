@@ -35,6 +35,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         highlighter: upload_icon(mut sh, "highlighter", roles.label, ICON_PX),
         underline: upload_icon(mut sh, "underline", roles.label, ICON_PX),
         strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
+        save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
     }
     let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
     let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
@@ -49,6 +50,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
             let _ = sh.clipboard_write(text)
         }
         service_open_requests(mut screen)
+        service_save(mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
@@ -96,6 +98,24 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     }
 }
 
+/// Writes a copy of the document with the session marks as real annotations.
+fn service_save(mut s: Screen) needs { std.sys.Fs } {
+    let .Some(target) = s.take_save_request() else { return }
+    if s.marks.is_empty() {
+        s.fail_save("Nenhuma marcação para salvar.")
+        return
+    }
+    let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
+        s.fail_save("Não foi possível preparar o arquivo com marcações.")
+        return
+    } }
+    try { std.sys.Fs.write(target, saved)? } catch { _ => {
+        s.fail_save("Não foi possível escrever ${target}.")
+        return
+    } }
+    s.finish_save(target)
+}
+
 /// Renders one missing page thumbnail per loop while the sidebar is open.
 fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     if !s.sidebar_visible() || s.thumbs.len() >= s.pages { return }
@@ -137,6 +157,7 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     }
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
     s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
+    s.path = path.clone()
     .None
 }
 

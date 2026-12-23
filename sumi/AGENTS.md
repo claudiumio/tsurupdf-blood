@@ -15,6 +15,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 
 - `lib.blood` — package entry; `page_count(data: [u8]) -> u64 fails { pdf.Error }` parses the document and counts the collected pages.
 - `outline.blood` — `/Outlines` parsing: `OutlineItem { title, page, depth }` and `outline(data, page_count)`, resolving `/Dest`, `/GoTo` actions and named destinations (`/Dests`, `/Names` name trees).
+- `save.blood` — incremental-update writer: `SaveKind`, `SaveMark { page, kind, color, rects }` (rects in display space) and `save_marks(data, marks)` append annotation objects plus rewritten page dicts and a new xref section, converting display rects back to user space through the inverse page matrix; value serialization keeps original object numbers.
 - `pdftext.blood` — `pdf_span_text`: PDF text strings as PDFDocEncoding, UTF-16BE with BOM or UTF-8, shared by annotations and the outline.
 - `page_labels.blood` — `/PageLabels` number tree: style, prefix and start number per physical page.
 - `annot.blood`, `annot_draw.blood` — page annotations: parsing (highlight, underline, strikeout, ink, shapes, text) and painting, with `/AP` appearance streams.

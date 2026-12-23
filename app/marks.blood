@@ -46,6 +46,23 @@ pub fn mark_ink(kind: MarkKind, swatch: u64) -> sumi.Rgba {
     }
 }
 
+/// Maps session marks to the engine's save model, keeping creation order.
+pub fn save_marks_of(marks: Vec<Mark>) -> Vec<sumi.SaveMark> {
+    let out = Vec.new<sumi.SaveMark>()
+    for mark in marks {
+        out.push(sumi.SaveMark { page: mark.page.to_u64(), kind: save_kind(mark.kind), color: mark.color, rects: mark.rects.clone() })
+    }
+    out
+}
+
+fn save_kind(kind: MarkKind) -> sumi.SaveKind {
+    match kind {
+        MarkKind.Highlight => sumi.SaveKind.Highlight,
+        MarkKind.Underline => sumi.SaveKind.Underline,
+        MarkKind.StrikeOut => sumi.SaveKind.StrikeOut,
+    }
+}
+
 /// Builds a mark from merged line rects; empty or non-positive rects are dropped.
 pub fn make_mark(page: u32, kind: MarkKind, swatch: u64, move rects: Vec<sumi.Rect>) -> Option<Mark> {
     let clean = Vec.new<sumi.Rect>()

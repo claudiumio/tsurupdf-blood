@@ -57,6 +57,7 @@ pub enum Msg {
     SelectCancel
     MarkColor { index: u64 }
     DeleteMark { index: u64 }
+    SaveCopy
     Print
     Sign
     More
@@ -91,6 +92,7 @@ pub struct Icons {
     pub highlighter: ui.ImageId
     pub underline: ui.ImageId
     pub strike: ui.ImageId
+    pub save_copy: ui.ImageId
 }
 
 pub struct Screen {
@@ -131,6 +133,9 @@ pub struct Screen {
     marks: Vec<Mark>
     clipboard_request: Option<str>
     mark_swatch: u64
+    path: str
+    save_request: Option<str>
+    save_note: Option<str>
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -179,6 +184,9 @@ pub fn Screen.new(
         marks: Vec.new<Mark>(),
         clipboard_request: .None,
         mark_swatch: 0u64,
+        path: "",
+        save_request: .None,
+        save_note: .None,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -281,6 +289,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectCancel => s.cancel_selection(),
         .MarkColor { index } => s.set_mark_swatch(index),
         .DeleteMark { index } => s.remove_mark(index),
+        .SaveCopy => s.request_save_copy(),
         _ => ()
     }
 }
@@ -396,6 +405,26 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     s.invalidate_render()
 }
 
+/// Asks the main loop to write a copy with the session marks, next to the document.
+pub fn Screen.request_save_copy(mut s: Screen) {
+    if s.marks.is_empty() || s.path.is_empty() { return }
+    s.save_request = .Some(save_target(s.path))
+}
+
+pub fn Screen.take_save_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.save_request, .None)
+}
+
+pub fn Screen.finish_save(mut s: Screen, target: str) {
+    s.save_note = .Some("Marcações salvas em ${target}")
+    s.dirty = true
+}
+
+pub fn Screen.fail_save(mut s: Screen, message: str) {
+    s.save_note = .Some(message.clone())
+    s.dirty = true
+}
+
 /// Picks the ink used by the next mark; out-of-range swatches are ignored.
 pub fn Screen.set_mark_swatch(mut s: Screen, index: u64) {
     if index >= mark_swatch_count() || index == s.mark_swatch { return }
@@ -478,6 +507,9 @@ pub fn Screen.adopt_document(
     s.select_chars = Vec.new<sumi.TextChar>()
     s.select_page = .None
     s.marks = Vec.new<Mark>()
+    s.path = ""
+    s.save_request = .None
+    s.save_note = .None
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
     s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
@@ -712,6 +744,7 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
             }))
         }
         v.spacer("push", .Fill, .Fixed(1.0))
+        icon_button(mut v, t, "save", s.icons.save_copy, "Salvar cópia com marcações", s.marks.len() > 0u64, false, BUTTON_BOX, ICON_BOX, Msg.SaveCopy)
         icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.Print)
         let pages_icon = if s.pages_open { s.icons.pages_active } else { s.icons.pages }
         icon_button(mut v, t, "pages", pages_icon, "Mostrar ou ocultar páginas", has_doc, s.pages_open, BUTTON_BOX, ICON_BOX, Msg.TogglePages)
@@ -1381,7 +1414,27 @@ fn status_page_text(s: Screen) -> str {
     "Página ${s.labels.titled(s.page)} de ${s.page_count()}"
 }
 
+/// `<dir>/<stem>-marcado.pdf` for the document at `path`.
+pub fn save_target(path: str) -> str {
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let name = try { std.path.file_name(path)? } catch { _ => "documento.pdf".clone() }
+    let stem = strip_pdf_suffix(name)
+    std.path.join(dir, "${stem}-marcado.pdf")
+}
+
+fn strip_pdf_suffix(name: str) -> str {
+    let n = name.len()
+    if n <= 4u64 { return name.clone() }
+    let b0 = name.byte(n - 4u64)
+    let b1 = name.byte(n - 3u64)
+    let b2 = name.byte(n - 2u64)
+    let b3 = name.byte(n - 1u64)
+    let is_pdf = b0 == 46u8 && (b1 == 112u8 || b1 == 80u8) && (b2 == 100u8 || b2 == 68u8) && (b3 == 102u8 || b3 == 70u8)
+    if is_pdf { name[0u64..(n - 4u64)].clone() } else { name.clone() }
+}
+
 fn status_marks_text(s: Screen) -> str {
+    if s.save_note is .Some(note) { return note.clone() }
     let text = s.selected_text()
     if !text.is_empty() {
         let n = 0u64

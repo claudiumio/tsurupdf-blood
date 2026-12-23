@@ -18,6 +18,7 @@ fn empty_icons() -> Icons {
         highlighter: ui.ImageId.none(),
         underline: ui.ImageId.none(),
         strike: ui.ImageId.none(),
+        save_copy: ui.ImageId.none(),
     }
 }
 
@@ -173,4 +174,30 @@ test "swatch clicks pick the ink and the mark row delete drops a mark" {
     let rows = ui.key("window").child("content").child("body").child("sidebar").child("marks_list")
     app_click(mut w, mut s, rows.index(0u64).child("mark_delete"))
     assert s.marks.len() == 1u64 && s.marks[0u64].page == 1u32
+}
+
+test "save target keeps the folder and swaps the extension" {
+    assert save_target("/docs/guia-folio.pdf") == "/docs/guia-folio-marcado.pdf"
+    assert save_target("/docs/GUIA.PDF") == "/docs/GUIA-marcado.pdf"
+    assert save_target("/docs/guia") == "/docs/guia-marcado.pdf"
+}
+
+test "save button requests a marked copy only when there are marks" {
+    let s = bare_screen()
+    s.path = "/docs/guia.pdf"
+    s.pages = 1u64
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let save_id = ui.key("window").child("content").child("command").child("save")
+    app_click(mut w, mut s, save_id)
+    assert s.save_request is .None
+
+    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), rects: Vec.new<sumi.Rect>() })
+    w.invalidate()
+    app_step(mut w, s)
+    app_click(mut w, mut s, save_id)
+    match s.save_request {
+        .Some(target) => assert target == "/docs/guia-marcado.pdf",
+        .None => assert false,
+    }
 }

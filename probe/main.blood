@@ -5,11 +5,13 @@ namespace probe
 //   probe <input.pdf> --text <page>
 //   probe <input.pdf> --find <query>
 //   probe <input.pdf> --outline
+//   probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>
 pub enum ProbeCommand {
     Render { output: str, page: u64, zoom: f32, fonts: bool },
     Text { page: u64 },
     Find { query: str },
     Outline,
+    Save { output: str, page: u64, rect: sumi.Rect },
 }
 
 pub struct ProbeArgs {
@@ -27,7 +29,7 @@ fn arg_error_text(err: ArgError) -> str {
     }
 }
 
-const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline"
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>"
 
 pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() == 0u64 { fail .Msg { text: USAGE } }
@@ -44,6 +46,22 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() >= 2u64 && args[1] == "--outline" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --outline" } }
         return ProbeArgs { input, command: .Outline }
+    }
+    if args.len() >= 2u64 && args[1] == "--save" {
+        if args.len() != 8u64 { fail .Msg { text: "usage: probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>" } }
+        let page = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad page: ${args[3]}" } }
+        let x = try { std.num.parse_f64(args[4])? } catch { _ => fail .Msg { text: "bad x: ${args[4]}" } }
+        let y = try { std.num.parse_f64(args[5])? } catch { _ => fail .Msg { text: "bad y: ${args[5]}" } }
+        let w = try { std.num.parse_f64(args[6])? } catch { _ => fail .Msg { text: "bad w: ${args[6]}" } }
+        let h = try { std.num.parse_f64(args[7])? } catch { _ => fail .Msg { text: "bad h: ${args[7]}" } }
+        return ProbeArgs {
+            input,
+            command: .Save {
+                output: args[2].clone(),
+                page,
+                rect: sumi.Rect { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() },
+            },
+        }
     }
     if args.len() < 2u64 { fail .Msg { text: USAGE } }
     let output = args[1].clone()
@@ -113,6 +131,24 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
                 }
             }
             say("pages=${count} query=\"${query}\" total=${total}\n")
+            0u8
+        },
+        .Save { output, page, rect } => {
+            if page >= count {
+                return bad("page ${page} out of range (document has ${count})")
+            }
+            let marks = Vec.new<sumi.SaveMark>()
+            let rects = Vec.new<sumi.Rect>()
+            rects.push(rect)
+            marks.push(sumi.SaveMark {
+                page,
+                kind: sumi.SaveKind.Highlight,
+                color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+                rects,
+            })
+            let saved = try { sumi.save_marks(data.view_of(), marks)? } catch { err => return bad("save: ${err}") }
+            try { std.sys.Fs.write(output, saved)? } catch { err => return bad("write ${output}: ${err}") }
+            say("pages=${count} page=${page} bytes=${saved.len()} out=${output}\n")
             0u8
         },
         .Outline => {
