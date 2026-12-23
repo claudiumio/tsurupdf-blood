@@ -1,0 +1,9 @@
+Package {
+    name: "probe"
+    version: "0.1.0"
+    entry: "probe.main"
+    deps: [
+        Dep { name: "sumi", source: .Path { path: "../sumi" } }
+        Dep { name: "image", source: .Blood }
+    ]
+}
