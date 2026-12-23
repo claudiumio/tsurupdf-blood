@@ -41,6 +41,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         service_save(mut screen)
         service_recents(mut screen)
         service_theme(mut sh, mut screen)
+        service_title(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
@@ -129,6 +130,12 @@ fn prefs_path() -> str needs { std.sys.Env } {
 fn read_prefs() -> str needs { std.sys.Fs, std.sys.Env } {
     let text = try { std.sys.Fs.read_text(prefs_path())? } catch { _ => "".clone() }
     text
+}
+
+/// Mirrors the open document in the native window title.
+fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
+    let .Some(title) = s.take_title_request() else { return }
+    let _ = sh.set_title(title)
 }
 
 /// Applies a pending theme to the native window and persists the preference.

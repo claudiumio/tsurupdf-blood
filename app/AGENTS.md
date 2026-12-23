@@ -35,6 +35,7 @@ Blood package `tsuro` (see `package.blood`), entry `tsuro.main`. Built on the `u
 ## Kiri tokens
 
 - `Roles` stores `#rrggbb` hex strings (the kiri palette); `Tokens.from_roles` converts them to `ui.Color` with `rgb()`.
+- `Cmd/Ctrl+S` (or the save button) requests a marked copy; `adopt_document` also queues `title_request`, which `main.blood` `service_title` applies with `ui.Window.set_title` (`<file> — TsuruPDF`).
 - Theme: `Screen.light` picks `Tokens.dark()`/`Tokens.light()` and the matching tinted icon set (`icons_dark`/`icons_light`, uploaded by `upload_icons`); `Screen.apply_theme` swaps both and `Screen.toggle_theme` also queues the prefs write. Never upload icons outside `upload_icons`.
 - In `draw`, use `Tokens` fields (`bg`, `chrome`, `ink`, `muted`, `faint`, `fill_1`, `fill_3`, `line`, `line_elevated`, `accent`, `accent_bg`, `accent_contrast`, `hover`, `elevated`, `danger`, `danger_ink`, `green`, `orange`, `page`, `on_ink`, `deep`, `rail`, `panel`, `pop`, `hairline`, `hairline_soft`, `sheet_border`, `washi`). Do not hardcode colors.
 - `Tokens.dark()` is the active theme; `Tokens.light()` and `Roles.light()` are kept and tested.

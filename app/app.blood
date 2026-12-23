@@ -142,6 +142,7 @@ pub struct Screen {
     status_note: Option<str>
     recents: Vec<str>
     recents_request: Option<str>
+    title_request: Option<str>
     light: bool
     icons_dark: Icons
     icons_light: Icons
@@ -200,6 +201,7 @@ pub fn Screen.new(
         status_note: .None,
         recents: Vec.new<str>(),
         recents_request: .None,
+        title_request: .None,
         light: false,
         icons_dark: icons,
         icons_light: icons,
@@ -461,6 +463,10 @@ pub fn Screen.note_recent(mut s: Screen, path: str) {
     s.recents_request = .Some(recents_text(s.recents))
 }
 
+pub fn Screen.take_title_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.title_request, .None)
+}
+
 pub fn Screen.take_recents_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.recents_request, .None)
 }
@@ -564,6 +570,7 @@ pub fn Screen.adopt_document(
     move labels: PageLabels,
 ) {
     s.filename = filename.clone()
+    s.title_request = .Some("${filename} — ${WINDOW_TITLE}")
     s.data = data
     s.pages = pages
     s.labels = labels
@@ -626,6 +633,8 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 111u32 }, ctrl, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.Find)
     v.key(ui.KeyIn.Char { ch: 102u32 }, ctrl, Msg.Find)
+    v.key(ui.KeyIn.Char { ch: 115u32 }, cmd, Msg.SaveCopy)
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ctrl, Msg.SaveCopy)
     v.key(ui.KeyIn.Char { ch: 45u32 }, cmd, Msg.ZoomOut)
     v.key(ui.KeyIn.Char { ch: 43u32 }, cmd, Msg.ZoomIn)
     v.key(ui.KeyIn.Char { ch: 61u32 }, cmd, Msg.ZoomIn)
