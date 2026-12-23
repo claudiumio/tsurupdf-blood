@@ -36,8 +36,6 @@ fn seg_dist(p: Pt, a: Pt, b: Pt) -> f32 {
 }
 
 fn polyline_dist(p: Pt, poly: [Pt]) -> f32 {
-    let best: f32 = 1.0e30
-    let i: u64 = 1
     loop (i: u64 = 1, best: f32 = 1.0e30) {
         if i >= poly.len() { break best }
         let d = seg_dist(p, poly[i - 1], poly[i])

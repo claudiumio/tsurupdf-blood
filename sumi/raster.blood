@@ -126,7 +126,7 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
         for _ in 0..canvas.width { row.push(0.0) }
         for s in 0..SUBSAMPLES {
             let sy = y.to_f32() + (s.to_f32() + 0.5) * weight
-            let crossings = scanline_crossings(subpaths.clone(), sy)
+            let crossings = scanline_crossings(subpaths, sy)
             let spans = spans_for(crossings, rule, sy)
             for span in spans {
                 add_span(mut row, canvas.width, span.0, span.1, weight)

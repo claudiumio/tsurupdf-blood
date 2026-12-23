@@ -169,7 +169,7 @@ fn paint_path(
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
     if do_fill {
-        fill(mut canvas, subs.clone(), gs.fill, rule)
+        fill(mut canvas, subs, gs.fill, rule)
     }
     if do_stroke {
         let m = Matrix.multiply(gs.ctm, page_matrix)
