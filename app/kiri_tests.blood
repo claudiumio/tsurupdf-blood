@@ -3,10 +3,22 @@ namespace tsuro
 test "dark and light tokens differ where the theme flips" {
     assert Tokens.dark().chrome.r != Tokens.light().chrome.r
     assert Tokens.dark().bg.r != Tokens.light().bg.r
+    assert Tokens.dark().panel.r != Tokens.light().panel.r
+    assert Tokens.dark().rail.r != Tokens.light().rail.r
 }
 
 test "roles parse to opaque srgb" {
     assert rgb("#ffffff").a == 1.0
     assert rgb("#000000").r == 0.0
     assert rgb("#ff4747").r > rgb("#ff4747").g
+}
+
+test "kiri surfaces keep their dark hierarchy" {
+    let d = Tokens.dark()
+    assert d.deep.r < d.bg.r
+    assert d.bg.r < d.panel.r
+    assert d.panel.r < d.pop.r
+    assert d.rail.r < d.chrome.r
+    assert d.sheet_border.r > d.bg.r
+    assert d.line_elevated.r > d.line.r
 }

@@ -10,27 +10,42 @@ pub struct Roles {
     pub fill_1: str
     pub fill_3: str
     pub separator: str
+    pub separator_elevated: str
     pub window_bg: str
     pub under_page: str
     pub accent: str
     pub accent_bg: str
+    pub accent_contrast: str
     pub red: str
+    pub red_ink: str
     pub green: str
     pub orange: str
     pub hover: str
     pub elevated: str
     pub page: str
     pub on_ink: str
+    pub sumi_2: str
+    pub rail: str
+    pub panel: str
+    pub pop: str
+    pub hairline: str
+    pub hairline_soft: str
+    pub sheet_border: str
+    pub washi_2: str
 }
 
 pub fn Roles.dark() -> Roles {
     Roles {
         label: "#ffffff", label_2: "#9d9d9d", label_3: "#565656",
         fill_1: "#353535", fill_3: "#292929", separator: "#353535",
+        separator_elevated: "#454545",
         window_bg: "#1e1e1e", under_page: "#181818",
-        accent: "#4db8b0", accent_bg: "#1e3331",
-        red: "#ff4747", green: "#3bdb63", orange: "#ff9e33",
+        accent: "#4db8b0", accent_bg: "#1e3331", accent_contrast: "#0b1514",
+        red: "#ff4747", red_ink: "#ff8f8f", green: "#3bdb63", orange: "#ff9e33",
         hover: "#2a2a2a", elevated: "#303030", page: "#ffffff", on_ink: "#eceae2",
+        sumi_2: "#0f1111", rail: "#161919", panel: "#1c1f1f", pop: "#232828",
+        hairline: "#2b2b2b", hairline_soft: "#242424", sheet_border: "#3a3a3a",
+        washi_2: "#1a1d1c",
     }
 }
 
@@ -38,10 +53,14 @@ pub fn Roles.light() -> Roles {
     Roles {
         label: "#262626", label_2: "#666666", label_3: "#bfbfbf",
         fill_1: "#e6e6e6", fill_3: "#f2f2f2", separator: "#c6c6c8",
+        separator_elevated: "#c6c6c8",
         window_bg: "#ffffff", under_page: "#efefed",
-        accent: "#1f7d76", accent_bg: "#dff1ef",
-        red: "#ff383c", green: "#34c759", orange: "#ff8d28",
+        accent: "#1f7d76", accent_bg: "#dfefef", accent_contrast: "#ffffff",
+        red: "#ff383c", red_ink: "#c81e1e", green: "#34c759", orange: "#ff8d28",
         hover: "#eeeeee", elevated: "#ffffff", page: "#ffffff", on_ink: "#eceae2",
+        sumi_2: "#e9e3d3", rail: "#f5f3ec", panel: "#f8f7f3", pop: "#ffffff",
+        hairline: "#e6e6e6", hairline_soft: "#f0f0f0", sheet_border: "#e3dccb",
+        washi_2: "#ede8d8",
     }
 }
 
@@ -53,13 +72,26 @@ pub struct Tokens {
     pub muted: ui.Color
     pub faint: ui.Color
     pub line: ui.Color
+    pub line_elevated: ui.Color
     pub accent: ui.Color
     pub accent_bg: ui.Color
+    pub accent_contrast: ui.Color
     pub hover: ui.Color
     pub elevated: ui.Color
     pub danger: ui.Color
+    pub danger_ink: ui.Color
+    pub green: ui.Color
+    pub orange: ui.Color
     pub page: ui.Color
     pub on_ink: ui.Color
+    pub deep: ui.Color
+    pub rail: ui.Color
+    pub panel: ui.Color
+    pub pop: ui.Color
+    pub hairline: ui.Color
+    pub hairline_soft: ui.Color
+    pub sheet_border: ui.Color
+    pub washi: ui.Color
 }
 
 pub fn Tokens.from_roles(r: Roles) -> Tokens {
@@ -70,13 +102,26 @@ pub fn Tokens.from_roles(r: Roles) -> Tokens {
         muted: rgb(r.label_2),
         faint: rgb(r.label_3),
         line: rgb(r.separator),
+        line_elevated: rgb(r.separator_elevated),
         accent: rgb(r.accent),
         accent_bg: rgb(r.accent_bg),
+        accent_contrast: rgb(r.accent_contrast),
         hover: rgb(r.hover),
         elevated: rgb(r.elevated),
         danger: rgb(r.red),
+        danger_ink: rgb(r.red_ink),
+        green: rgb(r.green),
+        orange: rgb(r.orange),
         page: rgb(r.page),
         on_ink: rgb(r.on_ink),
+        deep: rgb(r.sumi_2),
+        rail: rgb(r.rail),
+        panel: rgb(r.panel),
+        pop: rgb(r.pop),
+        hairline: rgb(r.hairline),
+        hairline_soft: rgb(r.hairline_soft),
+        sheet_border: rgb(r.sheet_border),
+        washi: rgb(r.washi_2),
     }
 }
 
