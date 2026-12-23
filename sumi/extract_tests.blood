@@ -1,0 +1,196 @@
+namespace sumi
+
+const XE_HELV: str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+
+test "extract text maps WinAnsi bytes and char boxes" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 12 Tf 10 70 Td (P")
+    cb.push_byte(0xE1u8)
+    cb.push_str("gina) Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "Página"
+    assert ex.chars.len() == 6u64
+    assert ex.chars[0].cp == 0x50u32
+    assert ex.chars[1].cp == 0xE1u32
+    assert ex.chars[5].cp == 0x61u32
+    let a = ex.chars[0].rect
+    let b = ex.chars[1].rect
+    assert (a.x - 10.0f32).abs() < 0.01
+    assert a.w > 0.0 && a.h > 0.0
+    assert b.x > a.x + 5.0
+    assert a.y > 0.0 && a.y + a.h <= 100.0
+}
+
+test "extract text uses embedded TrueType WinAnsi encoding" {
+    let font = ttf_font(false, false)
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 10 40 Td (")
+    cb.push_byte(0xE7u8)
+    cb.push_byte(0xE3u8)
+    cb.push_byte(0xE9u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), tembedded_font_body(true), font.view_of(), [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "çãé"
+    assert ex.chars.len() == 3u64
+    assert ex.chars[0].cp == 0xE7u32
+    assert ex.chars[1].cp == 0xE3u32
+    assert ex.chars[2].cp == 0xE9u32
+}
+
+test "extract text resolves Differences glyph names" {
+    let font = ttf_font(false, false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [ 65 /ccedilla 66 /eacute ] >> /FontDescriptor 6 0 R >>"
+    let doc = tpdf_doc_text(tcontent("BT /F1 24 Tf 10 40 Td (AB) Tj ET").view_of(), body, font.view_of(), [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "çé"
+    assert ex.chars.len() == 2u64
+}
+
+test "extract text maps ReportLab direct-code subset through ToUnicode" {
+    let font = ttf_font_direct(false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Subset /ToUnicode 8 0 R /FontDescriptor 6 0 R >>"
+    let cmap = tcontent("beginbfchar <41> <0050> <01> <00E1> <42> <0067> <02> <0069> <03> <006E> <04> <0061> endbfchar")
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 18 Tf 10 50 Td (")
+    cb.push_byte(0x41u8)
+    cb.push_byte(0x01u8)
+    cb.push_byte(0x42u8)
+    cb.push_byte(0x02u8)
+    cb.push_byte(0x03u8)
+    cb.push_byte(0x04u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), body, font.view_of(), cmap.view_of())
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "Página"
+    assert ex.chars.len() == 6u64
+    assert ex.chars[1].cp == 0xE1u32
+    assert ex.chars[1].rect.w > 0.0
+}
+
+test "extract text maps ToUnicode bfrange" {
+    let font = ttf_font(false, false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Test /ToUnicode 8 0 R /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    let cmap = tcontent("beginbfrange <01> <03> <0041> endbfrange")
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 10 40 Td (")
+    cb.push_byte(1u8)
+    cb.push_byte(2u8)
+    cb.push_byte(3u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), body, font.view_of(), cmap.view_of())
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "ABC"
+}
+
+test "extract text separates words on large TJ offsets only" {
+    let d1 = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td [(Hello) -400 (World)] TJ ET").view_of(), XE_HELV, [], [])
+    let ex1 = extract_text(d1.view_of(), 0u64)?
+    assert ex1.text == "Hello World"
+
+    let d2 = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td [(He) -50 (llo)] TJ ET").view_of(), XE_HELV, [], [])
+    let ex2 = extract_text(d2.view_of(), 0u64)?
+    assert ex2.text == "Hello"
+}
+
+test "extract text breaks lines on T* TD and absolute Tm" {
+    let d1 = tpdf_doc_text(tcontent("BT /F1 12 Tf 14 TL 10 80 Td (One) Tj T* (Two) Tj ET").view_of(), XE_HELV, [], [])
+    assert extract_text(d1.view_of(), 0u64)?.text == "One\nTwo"
+
+    let d2 = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td 0 -20 TD (A) Tj T* (B) Tj ET").view_of(), XE_HELV, [], [])
+    assert extract_text(d2.view_of(), 0u64)?.text == "A\nB"
+
+    let d3 = tpdf_doc_text(tcontent("BT /F1 12 Tf 1 0 0 1 10 80 Tm (Top) Tj ET BT 1 0 0 1 10 50 Tm (Bottom) Tj ET").view_of(), XE_HELV, [], [])
+    assert extract_text(d3.view_of(), 0u64)?.text == "Top\nBottom"
+}
+
+test "extract text handles quote operators and spacing parameters" {
+    let d1 = tpdf_doc_text(tcontent("BT /F1 12 Tf 14 TL 10 80 Td (A) Tj (B) ' (C) ' ET").view_of(), XE_HELV, [], [])
+    assert extract_text(d1.view_of(), 0u64)?.text == "A\nB\nC"
+
+    let d2 = tpdf_doc_text(tcontent("BT /F1 12 Tf 14 TL 10 80 Td 4 1 (A B) \" ET").view_of(), XE_HELV, [], [])
+    let ex2 = extract_text(d2.view_of(), 0u64)?
+    assert ex2.text == "A B"
+    assert ex2.chars.len() == 3u64
+    assert ex2.chars[2u64].rect.x > 25.0
+}
+
+test "extract text follows Form XObject resources and matrix" {
+    let font = ttf_font(false, false)
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm1 6 0 R >> >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", tcontent("/Fm1 Do").view_of()))
+    objs.push(tpdf_obj("<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding /FontDescriptor 7 0 R >>"))
+    let form_dict = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 0 1 10 10] /Resources << /Font << /F1 5 0 R >> >>"
+    objs.push(tpdf_stream_obj(form_dict, tcontent("BT /F1 12 Tf 0 10 Td (Hi) Tj ET").view_of()))
+    objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>"))
+    objs.push(tpdf_stream_obj("", font.view_of()))
+    let doc = tpdf_bytes(objs)
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "Hi"
+    assert ex.chars.len() == 2u64
+    assert ex.chars[0].rect.x >= 10.0
+    assert ex.chars[0].rect.y < 90.0
+}
+
+test "find text counts case insensitive accented matches and ignores errors" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 12 Tf 14 TL 10 80 Td (P")
+    cb.push_byte(0xE1u8)
+    cb.push_str("gina) Tj T* (P")
+    cb.push_byte(0xC1u8)
+    cb.push_str("GINA) Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "Página\nPÁGINA"
+    assert ex.chars.len() == 13u64
+    assert ex.chars[6u64].cp == 10u32
+    assert ex.chars[6u64].rect.w == 0.0
+    assert find_text(doc.view_of(), 0u64, "página") == 2u64
+    assert find_text(doc.view_of(), 0u64, "PÁGINA") == 2u64
+    assert find_text(doc.view_of(), 0u64, "nada") == 0u64
+    assert find_text(doc.view_of(), 0u64, "") == 0u64
+    assert find_text(doc.view_of(), 5u64, "Página") == 0u64
+    assert find_text("not a pdf", 0u64, "Página") == 0u64
+}
+
+test "extract text survives missing font resources and empty pages" {
+    let d1 = tpdf_doc_text(tcontent("BT /F9 12 Tf 10 80 Td (Hi) Tj ET").view_of(), XE_HELV, [], [])
+    assert extract_text(d1.view_of(), 0u64)?.text == "Hi"
+
+    let d2 = tpdf_doc_text(tcontent("0 0 1 rg 10 10 20 20 re f").view_of(), XE_HELV, [], [])
+    let ex = extract_text(d2.view_of(), 0u64)?
+    assert ex.text == ""
+    assert ex.chars.is_empty()
+
+    let ok = try {
+        extract_text("not a pdf", 0u64)?
+        true
+    } catch { _ => false }
+    assert !ok
+}
+test "match rects unions glyph boxes per case insensitive hit" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 12 Tf 10 70 Td (P")
+    cb.push_byte(0xE1u8)
+    cb.push_str("gina P")
+    cb.push_byte(0xC1u8)
+    cb.push_str("GINA) Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    let rects = match_rects(ex, "Página")
+    assert rects.len() == 2u64
+    let first = rects[0u64]
+    let second = rects[1u64]
+    assert first.x > 0.0 && first.y > 0.0
+    assert first.w > 10.0 && first.h > 0.0
+    assert second.x > first.x + first.w
+    assert second.w > 10.0
+    assert match_rects(ex, "nada").is_empty()
+    assert match_rects(ex, "").is_empty()
+    assert find_matches(doc.view_of(), 0u64, "gina").len() == 2u64
+    assert find_matches("not a pdf", 0u64, "gina").is_empty()
+}

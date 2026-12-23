@@ -841,6 +841,28 @@ fn font_width(bank: FontBank, font_idx: u64, code: u8, gid: Option<u16>) -> f32 
     }
 }
 
+// Unicode code point and glyph id for one byte code, using the same rules as
+// rendering: direct glyph codes for non-Unicode subsets, cmap otherwise.
+fn font_code_map(bank: FontBank, font_idx: u64, code: u8) -> (u32, Option<u16>) {
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return (win_ansi_cp(code), .None) }
+    let cp = font.cp_table[code.to_u64()]
+    let gid = if font.direct_code {
+        bank_gid_code(bank, font_idx, code)
+    } else {
+        bank_gid(bank, font_idx, cp)
+    }
+    (cp, gid)
+}
+
+// Ascent and descent as fractions of the em, for text bounding boxes.
+fn bank_face_em(bank: FontBank, face_idx: i64) -> (f32, f32) {
+    if face_idx < 0i64 { return (0.8, -0.2) }
+    let .Some(face) = bank.faces.get_view(face_idx.to_u64()) else { return (0.8, -0.2) }
+    let upem = face.units_per_em().to_f32()
+    if upem <= 0.0 { return (0.8, -0.2) }
+    (face.ascent_units().to_f32() / upem, face.descent_units().to_f32() / upem)
+}
+
 fn tp(p: Pt, m: Matrix) -> Pt {
     let q = m.apply(Point { x: p.x, y: p.y })
     Pt { x: q.x, y: q.y }
@@ -875,12 +897,7 @@ fn show_bytes(
     let subs = Vec.new<Subpath>()
     for i in 0..bytes.len() {
         let code = bytes[i]
-        let cp = font.cp_table[code.to_u64()]
-        let gid_opt = if font.direct_code {
-            bank_gid_code(bank, fi, code)
-        } else {
-            bank_gid(bank, fi, cp)
-        }
+        let (_, gid_opt) = font_code_map(bank, fi, code)
         let w = font_width(bank, fi, code, gid_opt)
         let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
         let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale

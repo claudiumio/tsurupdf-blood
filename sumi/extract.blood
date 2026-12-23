@@ -1,0 +1,462 @@
+namespace sumi
+
+// Text extraction for Find: walks a page content stream with the same font
+// machinery as the rasterizer and returns the page text plus one positioned
+// code point per character (display points, zoom 1, top-left origin).
+
+@derive(Copy)
+pub struct TextChar {
+    pub cp: u32,
+    pub rect: Rect,
+}
+
+pub struct ExtractedText {
+    pub text: str,
+    pub chars: Vec<TextChar>,
+}
+
+@derive(Copy)
+struct ExCursor {
+    x: f32,
+    y: f32,
+    has: bool,
+    last_cp: u32,
+}
+
+const EX_TJ_SPACE_EM: f32 = 0.18
+const EX_NL_EM: f32 = 0.5
+const EX_ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+fn ex_push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+fn ex_cp_visible(cp: u32) -> bool {
+    if cp < 0x20u32 || cp == 0x7Fu32 { return false }
+    if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return false }
+    if cp > 0x10FFFFu32 { return false }
+    true
+}
+
+fn ex_append_cp(mut chars: Vec<TextChar>, mut text: std.bytes.Bytes, cp: u32, rect: Rect) {
+    chars.push(TextChar { cp, rect })
+    ex_push_utf8(mut text, cp)
+}
+
+fn ex_em_len(ax: f32, ay: f32) -> f32 {
+    let l = (ax * ax + ay * ay).sqrt()
+    if l > 0.0001 { l } else { 1.0 }
+}
+
+// Inserts a synthetic space or newline when the next glyph starts far from the
+// previous glyph's end, in the baseline frame of the current text matrix.
+fn ex_separate(
+    mut chars: Vec<TextChar>,
+    mut text: std.bytes.Bytes,
+    c: ExCursor,
+    p: Point,
+    ax: f32,
+    ay: f32,
+) -> ExCursor {
+    if !c.has { return c }
+    let em = ex_em_len(ax, ay)
+    let ux = ax / em
+    let uy = ay / em
+    let dx = p.x - c.x
+    let dy = p.y - c.y
+    let along = (dx * ux + dy * uy) / em
+    let perp = (dx * uy - dy * ux).abs() / em
+    let sep: u32 = if perp > EX_NL_EM {
+        10u32
+    } else if along > EX_TJ_SPACE_EM {
+        32u32
+    } else {
+        return c
+    }
+    if c.last_cp == sep { return c }
+    if sep == 32u32 && c.last_cp == 10u32 { return c }
+    ex_append_cp(mut chars, mut text, sep, EX_ZERO_RECT)
+    ExCursor { x: c.x, y: c.y, has: c.has, last_cp: sep }
+}
+
+fn ex_font_em(bank: FontBank, font_idx: i64) -> (f32, f32) {
+    if font_idx < 0i64 { return (0.8, -0.2) }
+    let .Some(font) = bank.fonts.get_view(font_idx.to_u64()) else { return (0.8, -0.2) }
+    bank_face_em(bank, font.face_idx)
+}
+
+// Shows one string, emitting visible code points and advancing the text matrix.
+fn ex_show(
+    mut chars: Vec<TextChar>,
+    mut text: std.bytes.Bytes,
+    cursor: ExCursor,
+    bank: FontBank,
+    font_idx: i64,
+    gs: GfxState,
+    tm0: Matrix,
+    page_matrix: Matrix,
+    bytes: [u8],
+) -> (Matrix, ExCursor) {
+    let tm = tm0
+    let cur = cursor
+    if bytes.len() == 0u64 { return (tm, cur) }
+    let ts = gs.text
+    let screen = Matrix.multiply(gs.ctm, page_matrix)
+    let (asc, desc) = ex_font_em(bank, font_idx)
+    let y_lo = ts.rise + desc * ts.font_size
+    let y_hi = ts.rise + asc * ts.font_size
+    for i in 0..bytes.len() {
+        let code = bytes[i]
+        let mapped = if font_idx >= 0i64 {
+            font_code_map(bank, font_idx.to_u64(), code)
+        } else {
+            (win_ansi_cp(code), Option<u16>.None)
+        }
+        let cp = mapped.0
+        let gid = mapped.1
+        let w = if font_idx >= 0i64 {
+            font_width(bank, font_idx.to_u64(), code, gid)
+        } else {
+            500.0f32
+        }
+        let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
+        let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
+        let p = screen.apply(tm.apply(Point { x: 0.0, y: 0.0 }))
+        let a = screen.apply(tm.apply(Point { x: ts.font_size * ts.h_scale, y: 0.0 }))
+        cur = ex_separate(mut chars, mut text, cur, p, a.x - p.x, a.y - p.y)
+        if ex_cp_visible(cp) {
+            let m = Matrix.multiply(tm, screen)
+            let c0 = m.apply(Point { x: 0.0, y: y_lo })
+            let c1 = m.apply(Point { x: dx, y: y_lo })
+            let c2 = m.apply(Point { x: dx, y: y_hi })
+            let c3 = m.apply(Point { x: 0.0, y: y_hi })
+            let min_x = c0.x.min(c1.x).min(c2.x).min(c3.x)
+            let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y)
+            let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x)
+            let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y)
+            ex_append_cp(mut chars, mut text, cp, Rect.from_corners(min_x, min_y, max_x, max_y))
+            cur.last_cp = cp
+        }
+        tm = Matrix.multiply(Matrix.translate(dx, 0.0), tm)
+        let e = screen.apply(tm.apply(Point { x: 0.0, y: 0.0 }))
+        cur.x = e.x
+        cur.y = e.y
+        cur.has = true
+    }
+    (tm, cur)
+}
+
+fn ex_run(
+    stream: [u8],
+    mut chars: Vec<TextChar>,
+    mut text: std.bytes.Bytes,
+    cursor: ExCursor,
+    init: GfxState,
+    page_matrix: Matrix,
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+    mut bank: FontBank,
+    depth: u64,
+) -> ExCursor fails { pdf.Error } {
+    let gs = init
+    let cur = cursor
+    let saved = Vec.new<GfxState>()
+    let toks = parse_tokens(stream)
+    let nums = Vec.new<f64>()
+    let name = ""
+    let tm = Matrix.identity()
+    let tlm = Matrix.identity()
+    let last_str: Vec<u8> = []
+    let arr: Vec<Token> = []
+
+    for tok in move toks {
+        match tok {
+            .Int(v) => nums.push(v.to_f64())
+            .Real(v) => nums.push(v)
+            .Name(s) => { name = s }
+            .Str(bytes) => { last_str = bytes }
+            .Hex(bytes) => { last_str = bytes }
+            .Array(items) => { arr = items }
+            .Op(op) => {
+                if op == "q" {
+                    saved.push(gs)
+                } else if op == "Q" {
+                    gs = saved.pop() ?? gs
+                } else if op == "cm" {
+                    if nums.len() >= 6u64 {
+                        let m = Matrix {
+                            a: v(nums.view_of(), 6u64),
+                            b: v(nums.view_of(), 5u64),
+                            c: v(nums.view_of(), 4u64),
+                            d: v(nums.view_of(), 3u64),
+                            e: v(nums.view_of(), 2u64),
+                            f: v(nums.view_of(), 1u64),
+                        }
+                        gs.ctm = Matrix.multiply(m, gs.ctm)
+                    }
+                } else if op == "BT" {
+                    tm = Matrix.identity()
+                    tlm = Matrix.identity()
+                } else if op == "Tf" {
+                    if nums.len() >= 1u64 {
+                        gs.text.font_size = v(nums.view_of(), 1u64)
+                        gs.font_idx = bank_load_font(data, mut doc, resources, name, mut bank)?
+                    }
+                } else if op == "Tm" {
+                    if nums.len() >= 6u64 {
+                        let m = Matrix {
+                            a: v(nums.view_of(), 6u64),
+                            b: v(nums.view_of(), 5u64),
+                            c: v(nums.view_of(), 4u64),
+                            d: v(nums.view_of(), 3u64),
+                            e: v(nums.view_of(), 2u64),
+                            f: v(nums.view_of(), 1u64),
+                        }
+                        tm = m
+                        tlm = m
+                    }
+                } else if op == "Td" || op == "TD" {
+                    if nums.len() >= 2u64 {
+                        let tx = v(nums.view_of(), 2u64)
+                        let ty = v(nums.view_of(), 1u64)
+                        if op == "TD" { gs.text.leading = 0.0 - ty }
+                        tlm = Matrix.multiply(Matrix.translate(tx, ty), tlm)
+                        tm = tlm
+                    }
+                } else if op == "TL" {
+                    if nums.len() >= 1u64 { gs.text.leading = v(nums.view_of(), 1u64) }
+                } else if op == "T*" {
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                } else if op == "Tc" {
+                    if nums.len() >= 1u64 { gs.text.char_space = v(nums.view_of(), 1u64) }
+                } else if op == "Tw" {
+                    if nums.len() >= 1u64 { gs.text.word_space = v(nums.view_of(), 1u64) }
+                } else if op == "Tz" {
+                    if nums.len() >= 1u64 { gs.text.h_scale = v(nums.view_of(), 1u64) / 100.0 }
+                } else if op == "Ts" {
+                    if nums.len() >= 1u64 { gs.text.rise = v(nums.view_of(), 1u64) }
+                } else if op == "Tr" {
+                    if nums.len() >= 1u64 { gs.text.render_mode = v(nums.view_of(), 1u64).to_i64() }
+                } else if op == "Tj" {
+                    if !last_str.is_empty() {
+                        let (next_tm, next_cur) = ex_show(
+                            mut chars, mut text, cur, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(),
+                        )
+                        tm = next_tm
+                        cur = next_cur
+                    }
+                } else if op == "'" {
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                    if !last_str.is_empty() {
+                        let (next_tm, next_cur) = ex_show(
+                            mut chars, mut text, cur, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(),
+                        )
+                        tm = next_tm
+                        cur = next_cur
+                    }
+                } else if op == "\"" {
+                    if nums.len() >= 2u64 {
+                        gs.text.word_space = v(nums.view_of(), 2u64)
+                        gs.text.char_space = v(nums.view_of(), 1u64)
+                    }
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                    if !last_str.is_empty() {
+                        let (next_tm, next_cur) = ex_show(
+                            mut chars, mut text, cur, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(),
+                        )
+                        tm = next_tm
+                        cur = next_cur
+                    }
+                } else if op == "TJ" {
+                    let items = std.mem.replace<Vec<Token>>(mut arr, [])
+                    for item in move items {
+                        match item {
+                            .Str(bytes) => {
+                                let (next_tm, next_cur) = ex_show(
+                                    mut chars, mut text, cur, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of(),
+                                )
+                                tm = next_tm
+                                cur = next_cur
+                            },
+                            .Hex(bytes) => {
+                                let (next_tm, next_cur) = ex_show(
+                                    mut chars, mut text, cur, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of(),
+                                )
+                                tm = next_tm
+                                cur = next_cur
+                            },
+                            .Int(n) => { tm = kern_text(tm, n.to_f64(), gs.text) },
+                            .Real(x) => { tm = kern_text(tm, x, gs.text) },
+                            _ => {}
+                        }
+                    }
+                } else if op == "Do" {
+                    if depth < MAX_FORM_DEPTH {
+                        let xref = xobject_ref(data, mut doc, resources, name)?
+                        if xref is .Some(xid_ref) {
+                            let sid = pdf.resolve_obj(data, mut doc, xid_ref)?
+                            match pdf.arena_get(doc.arena, sid) {
+                                .Stream { dict, data_src: .Main, data_start, data_len } => {
+                                    let sub = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Subtype")
+                                    let is_form = match sub {
+                                        .Some(id) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), id, "Form"),
+                                        .None => false,
+                                    }
+                                    if is_form {
+                                        let raw = data[data_start..(data_start + data_len)]
+                                        let fm = form_matrix(data, mut doc, dict)?
+                                        let fres: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources") {
+                                            .Some(r) => Option.Some(r),
+                                            .None => resources,
+                                        }
+                                        let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+                                        let saved_gs = gs
+                                        gs.ctm = Matrix.multiply(fm, gs.ctm)
+                                        cur = ex_run(
+                                            decoded.view_of(), mut chars, mut text, cur, gs, page_matrix,
+                                            data, mut doc, fres, mut bank, depth + 1u64,
+                                        )?
+                                        gs = saved_gs
+                                    }
+                                },
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                nums.clear()
+                name = ""
+                last_str.clear()
+            },
+            _ => {}
+        }
+    }
+    cur
+}
+
+pub fn extract_text(data: [u8], page_index: u64) -> ExtractedText fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let page = find_page(data, mut doc, page_index)?
+    let mb = rect_of(data, mut doc, page.inh_mediabox)?
+    let media = mb ?? PDF_LETTER
+    let cb = rect_of(data, mut doc, page.inh_cropbox)?
+    let rotate = page.inh_rotate ?? 0i64
+    let pm = page_matrix(media, cb, rotate, 1.0)
+    let pid = pdf.get_obj(data, mut doc, page.obj_num)?
+    let content = std.bytes.Bytes.new()
+    append_contents(data, mut doc, pid, mut content)?
+    let init = GfxState {
+        ctm: Matrix.identity(),
+        fill: PDF_BLACK,
+        stroke: PDF_BLACK,
+        line_width: 1.0,
+        text: TextState.new(),
+        font_idx: -1i64,
+    }
+    let empty = Vec.new<u8>()
+    let bank = FontBank.new(empty.view_of(), empty.view_of())
+    let chars = Vec.new<TextChar>()
+    let text = std.bytes.Bytes.new()
+    let start = ExCursor { x: 0.0, y: 0.0, has: false, last_cp: 0u32 }
+    let _ = ex_run(
+        content.view_of(), mut chars, mut text, start, init, pm, data, mut doc,
+        page.inh_resources, mut bank, 0u64,
+    )?
+    ExtractedText { text: std.text.from_utf8_lossy(text.view_of()), chars }
+}
+
+fn ex_fold_cp(cp: u32) -> u32 {
+    if cp >= 'A' && cp <= 'Z' { return cp + 32u32 }
+    if cp >= 0xC0u32 && cp <= 0xDEu32 && cp != 0xD7u32 { return cp + 32u32 }
+    cp
+}
+
+fn ex_query_cps(query: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for c in query.chars() { out.push(ex_fold_cp(c)) }
+    out
+}
+
+fn ex_matches_at(chars: [TextChar], q: [u32], at: u64) -> bool {
+    for k in 0..q.len() {
+        if ex_fold_cp(chars[at + k].cp) != q[k] { return false }
+    }
+    true
+}
+
+fn ex_count_matches(extracted: ExtractedText, query: str) -> u64 {
+    let q = ex_query_cps(query)
+    let m = q.len()
+    if m == 0u64 { return 0u64 }
+    let n = extracted.chars.len()
+    if n < m { return 0u64 }
+    let total = loop (i: u64 = 0u64, count: u64 = 0u64) {
+        if i + m > n { break count }
+        if ex_matches_at(extracted.chars.view_of(), q.view_of(), i) {
+            continue(i + m, count + 1u64)
+        }
+        continue(i + 1u64, count)
+    }
+    total
+}
+
+pub fn find_text(data: [u8], page_index: u64, query: str) -> u64 {
+    let extracted = try { extract_text(data, page_index)? } catch { _ => return 0u64 }
+    ex_count_matches(extracted, query)
+}
+
+/// Device-space highlight rectangles (zoom 1) for every case-insensitive match.
+pub fn match_rects(extracted: ExtractedText, query: str) -> Vec<Rect> {
+    let out = Vec.new<Rect>()
+    let q = ex_query_cps(query)
+    let m = q.len()
+    let n = extracted.chars.len()
+    if m == 0u64 || n < m { return out }
+    let _ = loop (i: u64 = 0u64) {
+        if i + m > n { break 0u64 }
+        if !ex_matches_at(extracted.chars.view_of(), q.view_of(), i) { continue(i + 1u64) }
+        let x0 = 1e30f32
+        let y0 = 1e30f32
+        let x1 = -1e30f32
+        let y1 = -1e30f32
+        let any = false
+        for k in 0..m {
+            let r = extracted.chars[i + k].rect
+            if r.w > 0.0f32 && r.h > 0.0f32 {
+                if r.x < x0 { x0 = r.x }
+                if r.y < y0 { y0 = r.y }
+                if r.x + r.w > x1 { x1 = r.x + r.w }
+                if r.y + r.h > y1 { y1 = r.y + r.h }
+                any = true
+            }
+        }
+        if any {
+            out.push(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+        }
+        continue(i + m)
+    }
+    out
+}
+
+pub fn find_matches(data: [u8], page_index: u64, query: str) -> Vec<Rect> {
+    let extracted = try { extract_text(data, page_index)? } catch { _ => return Vec.new<Rect>() }
+    match_rects(extracted, query)
+}
