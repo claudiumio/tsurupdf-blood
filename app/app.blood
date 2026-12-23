@@ -220,11 +220,11 @@ fn toolbar(mut v: ui.View<Msg>, s: Screen) {
         icon_button(mut v, t, "fit_page", s.icons.fit_page, "Ajustar à página", has_doc, Msg.FitPage)
         icon_button(mut v, t, "fit_width", s.icons.fit_width, "Ajustar à largura", has_doc, Msg.FitWidth)
         v.spacer("push", .Fill, .Fixed(1.0))
-        icon_button(mut v, t, "open", s.icons.open, "Abrir", true, Msg.Open)
-        icon_button(mut v, t, "find", s.icons.find, "Buscar", true, Msg.Find)
-        icon_button(mut v, t, "print", s.icons.print, "Imprimir", true, Msg.Print)
-        icon_button(mut v, t, "sign", s.icons.sign, "Assinar", true, Msg.Sign)
-        icon_button(mut v, t, "more", s.icons.more, "Mais opções", true, Msg.More)
+        icon_button(mut v, t, "open", s.icons.open, "Abrir (em breve)", false, Msg.Open)
+        icon_button(mut v, t, "find", s.icons.find, "Buscar (em breve)", false, Msg.Find)
+        icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, Msg.Print)
+        icon_button(mut v, t, "sign", s.icons.sign, "Assinar (em breve)", false, Msg.Sign)
+        icon_button(mut v, t, "more", s.icons.more, "Mais opções (em breve)", false, Msg.More)
     }
 }
 
@@ -357,7 +357,7 @@ fn icon_button(
         align: .Center,
         justify: .Center,
     }) { mut v =>
-        v.on_click(move msg)
+        if enabled { v.on_click(move msg) }
         v.describe(if enabled { 0u8 } else { ui.DISABLED }, label)
         v.image(key, ui.Size { w: ICON_BOX, h: ICON_BOX }, image)
     }

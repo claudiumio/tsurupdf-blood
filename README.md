@@ -12,22 +12,24 @@ If a feature does not make reading, annotating, marking or printing faster, ligh
 
 ## Status
 
-Early rewrite — not a usable PDF reader yet.
+Early rewrite — opens a PDF and renders its pages; not yet a complete PDF reader.
 
-- **UI shell** (`app/`, package `tsuro`): a 960×600 window in the dark kiri theme, built on Blood's `ui` and `svg` packages. It has a toolbar with the brand label and five icon buttons (Open, Find, Print, Sign, More) and an empty-state stage. Inter fonts and Ori SVG icons load from the repository root at startup. The toolbar buttons are not wired to actions yet; `Screen.on` is a no-op.
-- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. The public API starts with `page_count`; geometry, path flattening, content tokens and raster fill/stroke are landing alongside it, and the document renderer is in progress.
+- **UI** (`app/`, package `tsuro`): a 960×600 window in the kiri theme built on Blood's `ui` and `svg` packages. It opens a PDF passed on the command line or `samples/guia-folio.pdf`, renders the current page with `sumi`, and supports page navigation, zoom and fit modes via toolbar, keyboard shortcuts and window resize. A status bar shows the file name, page label and zoom. Find, Print, Sign, More and Open are not wired yet.
+- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. It parses page geometry, content tokens, streams (Flate, ASCII85, ASCIIHex, RunLength, predictors), paths, fills, strokes, colors, text (TrueType subsets, WinAnsi/ToUnicode, standard 14 fallback), Form XObjects and page labels. Clipping, images and annotation rendering are in progress.
+- **Probe** (`probe/`): headless CLI that renders a page to PNG, used to inspect engine output without the window.
 
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
 | `app/` | Blood package `tsuro`, entry `tsuro.main`. Desktop UI: window, chrome, theme tokens, icon loading, page labels, zoom. |
-| `sumi/` | Blood package `sumi` (墨, ink). Pure-Blood PDF engine: page count, geometry, paths, content tokens, raster. No I/O. |
+| `sumi/` | Blood package `sumi` (墨, ink). Pure-Blood PDF engine: page count, geometry, paths, content tokens, raster, streams, fonts, text, labels. No I/O. |
+| `probe/` | Headless render CLI (`probe <pdf> <png> [page] [zoom] [--fonts]`). |
 | `assets/fonts/` | Inter Regular, Medium, SemiBold and Bold, with `OFL.txt`. |
 | `assets/icons/ori/` | Ori icon set (`*.svg`) and `catalog.tsv`. |
 | `assets/brand/` | TsuruPDF · Blood logos and `README.md`. |
 | `samples/` | Sample PDFs for manual checks: `guia-folio.pdf`, `sumario-folio.pdf`, `contrato-assinado.pdf`. Read-only fixtures. |
-| `workspace.blood` | Blood workspace with members `app` and `sumi`. |
+| `workspace.blood` | Blood workspace with members `app`, `sumi` and `probe`. |
 | `package.lock` | Locked Blood dependencies. |
 
 ## Requirements
