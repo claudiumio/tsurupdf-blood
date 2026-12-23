@@ -157,3 +157,20 @@ test "outline tab lists entries and a row opens its page" {
     app_click(mut w, mut s, list.index(1u64))
     assert s.page.index() == 3u32
 }
+
+test "swatch clicks pick the ink and the mark row delete drops a mark" {
+    let s = bare_screen()
+    s.pages = 2u64
+    s.side_tab = 2u64
+    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), rects: Vec.new<sumi.Rect>() })
+    s.marks.push(Mark { page: 1u32, kind: MarkKind.Underline, color: mark_ink(MarkKind.Underline, 1u64), rects: Vec.new<sumi.Rect>() })
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let swatches = ui.key("window").child("content").child("command").child("mark_swatches")
+    app_click(mut w, mut s, swatches.index(3u64))
+    assert s.mark_swatch == 3u64
+
+    let rows = ui.key("window").child("content").child("body").child("sidebar").child("marks_list")
+    app_click(mut w, mut s, rows.index(0u64).child("mark_delete"))
+    assert s.marks.len() == 1u64 && s.marks[0u64].page == 1u32
+}

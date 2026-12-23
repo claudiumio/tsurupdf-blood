@@ -55,6 +55,8 @@ pub enum Msg {
     SelectMove { x: f32, y: f32 }
     SelectUp
     SelectCancel
+    MarkColor { index: u64 }
+    DeleteMark { index: u64 }
     Print
     Sign
     More
@@ -128,6 +130,7 @@ pub struct Screen {
     select_page: Option<PageNo>
     marks: Vec<Mark>
     clipboard_request: Option<str>
+    mark_swatch: u64
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -175,6 +178,7 @@ pub fn Screen.new(
         select_page: .None,
         marks: Vec.new<Mark>(),
         clipboard_request: .None,
+        mark_swatch: 0u64,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -275,6 +279,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
         .SelectCancel => s.cancel_selection(),
+        .MarkColor { index } => s.set_mark_swatch(index),
+        .DeleteMark { index } => s.remove_mark(index),
         _ => ()
     }
 }
@@ -383,10 +389,29 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
-    let .Some(mark) = make_mark(sel.page, kind, move rects) else { return }
+    let .Some(mark) = make_mark(sel.page, kind, s.mark_swatch, move rects) else { return }
     s.marks.push(move mark)
     s.selection = .None
     s.select_dragging = false
+    s.invalidate_render()
+}
+
+/// Picks the ink used by the next mark; out-of-range swatches are ignored.
+pub fn Screen.set_mark_swatch(mut s: Screen, index: u64) {
+    if index >= mark_swatch_count() || index == s.mark_swatch { return }
+    s.mark_swatch = index
+    s.dirty = true
+}
+
+/// Drops one session mark, keeping the remaining ones in creation order.
+pub fn Screen.remove_mark(mut s: Screen, index: u64) {
+    let len = s.marks.len()
+    if index >= len { return }
+    let kept = Vec.new<Mark>()
+    for i in 0..len {
+        if i != index { kept.push(s.marks[i].clone()) }
+    }
+    s.marks = kept
     s.invalidate_render()
 }
 
@@ -679,6 +704,7 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         zoom_pill(mut v, s, has_doc)
         divider(mut v, t, "sep_zoom")
         mark_tools(mut v, t, s.icons, has_sel)
+        mark_swatches(mut v, t, s)
         if !has_sel {
             v.text("mark_hint", "Selecione um trecho para marcar", v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
@@ -747,6 +773,29 @@ fn mark_tools(mut v: ui.View<Msg>, t: Tokens, icons: Icons, has_sel: bool) {
         icon_button(mut v, t, "mark_highlight", icons.highlighter, "Destacar (H)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkHighlight)
         icon_button(mut v, t, "mark_underline", icons.underline, "Sublinhar (U)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkUnderline)
         icon_button(mut v, t, "mark_strike", icons.strike, "Riscar (S)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkStrikeOut)
+    }
+}
+
+fn mark_swatches(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
+    v.row("mark_swatches", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        for i in 0..mark_swatch_count() {
+            let selected = i == s.mark_swatch
+            let dot = v.style(ui.Style {
+                bg: .Some(mark_ui_color(mark_swatch_color(i))),
+                border_w: if selected { 2.0 } else { 0.0 },
+                border: .Some(t.ink),
+                radius: 7.0,
+            })
+            v.row_ix(i, ui.Box {
+                style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 8.0 }),
+                w: .Fixed(20.0), h: .Fixed(20.0),
+                align: .Center, justify: .Center,
+            }) { mut v =>
+                v.on_click(Msg.MarkColor { index: i })
+                v.describe(if selected { ui.SELECTED } else { 0u8 }, "Cor da marcação ${i + 1u64}")
+                v.rect("swatch", ui.Box { style: dot, w: .Fixed(12.0), h: .Fixed(12.0) })
+            }
+        }
     }
 }
 
@@ -976,6 +1025,22 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
             color: .Some(t.muted),
         }))
+        v.row("mark_delete", ui.Box {
+            style: v.style(ui.Style {
+                hover_bg: .Some(t.hover),
+                pressed_bg: .Some(t.line),
+                radius: 4.0,
+            }),
+            w: .Fixed(18.0), h: .Fixed(18.0),
+            align: .Center, justify: .Center,
+        }) { mut v =>
+            v.on_click(Msg.DeleteMark { index })
+            v.describe(0u8, "Remover marcação")
+            v.text("mark_delete_label", "×", v.style(ui.Style {
+                font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                color: .Some(t.muted),
+            }))
+        }
     }
 }
 
@@ -1348,7 +1413,7 @@ pub fn fit_filename(name: str) -> str {
 }
 
 fn mark_ui_color(c: sumi.Rgba) -> ui.Color {
-    ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0)
+    ui.Color.srgb(c.r, c.g, c.b, 1.0)
 }
 
 fn mark_kind_label(kind: MarkKind) -> str {

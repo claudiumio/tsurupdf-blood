@@ -18,28 +18,42 @@ pub struct Mark {
     pub rects: Vec<sumi.Rect>
 }
 
-pub const MARK_HIGHLIGHT: sumi.Rgba = sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 }
-pub const MARK_UNDERLINE: sumi.Rgba = sumi.Rgba { r: 37u8, g: 99u8, b: 235u8, a: 220u8 }
-pub const MARK_STRIKEOUT: sumi.Rgba = sumi.Rgba { r: 220u8, g: 38u8, b: 38u8, a: 220u8 }
-
 const MARK_STROKE_PT: f32 = 1.5
+const MARK_STROKE_ALPHA: u8 = 230u8
 
-pub fn mark_color(kind: MarkKind) -> sumi.Rgba {
+const MARK_SWATCHES: u64 = 5u64
+
+pub fn mark_swatch_count() -> u64 { MARK_SWATCHES }
+
+/// Mark hues offered in the command row, in order: yellow, green, blue, pink, orange.
+pub fn mark_swatch_color(index: u64) -> sumi.Rgba {
+    match index % MARK_SWATCHES {
+        1u64 => sumi.Rgba { r: 126u8, g: 231u8, b: 135u8, a: 90u8 },
+        2u64 => sumi.Rgba { r: 127u8, g: 178u8, b: 255u8, a: 90u8 },
+        3u64 => sumi.Rgba { r: 255u8, g: 158u8, b: 205u8, a: 90u8 },
+        4u64 => sumi.Rgba { r: 255u8, g: 176u8, b: 87u8, a: 90u8 },
+        _ => sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+    }
+}
+
+/// Ink for a mark: highlight keeps the translucent fill, underline and strikeout
+/// use the same hue solid so the line reads against the page.
+pub fn mark_ink(kind: MarkKind, swatch: u64) -> sumi.Rgba {
+    let base = mark_swatch_color(swatch)
     match kind {
-        MarkKind.Highlight => MARK_HIGHLIGHT,
-        MarkKind.Underline => MARK_UNDERLINE,
-        MarkKind.StrikeOut => MARK_STRIKEOUT,
+        MarkKind.Highlight => base,
+        _ => sumi.Rgba { r: base.r, g: base.g, b: base.b, a: MARK_STROKE_ALPHA },
     }
 }
 
 /// Builds a mark from merged line rects; empty or non-positive rects are dropped.
-pub fn make_mark(page: u32, kind: MarkKind, move rects: Vec<sumi.Rect>) -> Option<Mark> {
+pub fn make_mark(page: u32, kind: MarkKind, swatch: u64, move rects: Vec<sumi.Rect>) -> Option<Mark> {
     let clean = Vec.new<sumi.Rect>()
     for r in rects {
         if !r.is_empty() { clean.push(r) }
     }
     if clean.is_empty() { return .None }
-    .Some(Mark { page, kind, color: mark_color(kind), rects: clean })
+    .Some(Mark { page, kind, color: mark_ink(kind, swatch), rects: clean })
 }
 
 fn horizontal_segment(x0: f32, x1: f32, y: f32) -> sumi.Subpath {

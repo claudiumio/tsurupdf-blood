@@ -10,34 +10,33 @@ fn mk_canvas() -> sumi.Canvas {
     sumi.Canvas.new(60u64, 40u64, sumi.Rgba.rgb(255u8, 255u8, 255u8))
 }
 
-test "mark construction drops empty rects and defaults colors" {
+test "mark construction drops empty rects and uses the chosen swatch" {
     let empty = Vec.new<sumi.Rect>()
-    assert make_mark(0u32, MarkKind.Highlight, move empty) is .None
+    assert make_mark(0u32, MarkKind.Highlight, 0u64, move empty) is .None
 
     let mixed = Vec.new<sumi.Rect>()
     mixed.push(sumi.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
     mixed.push(sumi.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 })
-    match make_mark(2u32, MarkKind.StrikeOut, move mixed) {
+    match make_mark(2u32, MarkKind.StrikeOut, 2u64, move mixed) {
         .Some(mark) => {
             assert mark.page == 2u32
             assert mark.kind is MarkKind.StrikeOut
             assert mark.rects.len() == 1u64
-            assert mark.color == MARK_STRIKEOUT
+            assert mark.color == sumi.Rgba { r: 127u8, g: 178u8, b: 255u8, a: 230u8 }
         },
         .None => assert false,
     }
-    assert mark_color(MarkKind.Highlight) == MARK_HIGHLIGHT
-    assert mark_color(MarkKind.Highlight).a == 90u8
-    assert mark_color(MarkKind.Underline) == MARK_UNDERLINE
-    assert mark_color(MarkKind.Underline).a == 220u8
-    assert mark_color(MarkKind.StrikeOut).a == 220u8
+    assert mark_swatch_count() == 5u64
+    assert mark_ink(MarkKind.Highlight, 0u64).a == 90u8
+    assert mark_ink(MarkKind.Underline, 0u64).a == 230u8
+    assert make_mark(0u32, MarkKind.Highlight, 9u64, move mk_rects(1.0, 1.0, 2.0, 2.0)) is .Some(_)
 }
 
 test "marks paint highlight fill and underline strikeout strokes on canvas" {
     let marks = Vec.new<Mark>()
-    let highlight = make_mark(0u32, MarkKind.Highlight, move mk_rects(2.0, 3.0, 10.0, 6.0))
-    let underline = make_mark(0u32, MarkKind.Underline, move mk_rects(2.0, 3.0, 10.0, 6.0))
-    let strike = make_mark(0u32, MarkKind.StrikeOut, move mk_rects(2.0, 3.0, 10.0, 6.0))
+    let highlight = make_mark(0u32, MarkKind.Highlight, 0u64, move mk_rects(2.0, 3.0, 10.0, 6.0))
+    let underline = make_mark(0u32, MarkKind.Underline, 2u64, move mk_rects(2.0, 3.0, 10.0, 6.0))
+    let strike = make_mark(0u32, MarkKind.StrikeOut, 2u64, move mk_rects(2.0, 3.0, 10.0, 6.0))
     match highlight {
         .Some(m) => marks.push(m),
         .None => assert false,
@@ -103,7 +102,7 @@ test "h u s create marks from selection and clear it, no selection is a no-op" {
     assert s.marks.len() == 1u64
     assert s.marks[0u64].kind is MarkKind.Highlight
     assert s.marks[0u64].page == 0u32
-    assert s.marks[0u64].color == MARK_HIGHLIGHT
+    assert s.marks[0u64].color == mark_ink(MarkKind.Highlight, 0u64)
     assert s.marks[0u64].rects.len() == 2u64
     assert s.selection is .None
 
@@ -111,14 +110,14 @@ test "h u s create marks from selection and clear it, no selection is a no-op" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 117u32 }, mods: ui.Mods {} })
     assert s.marks.len() == 2u64
     assert s.marks[1u64].kind is MarkKind.Underline
-    assert s.marks[1u64].color == MARK_UNDERLINE
+    assert s.marks[1u64].color == mark_ink(MarkKind.Underline, 0u64)
     assert s.selection is .None
 
     sel_select_all(mut w, mut s)
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 115u32 }, mods: ui.Mods {} })
     assert s.marks.len() == 3u64
     assert s.marks[2u64].kind is MarkKind.StrikeOut
-    assert s.marks[2u64].color == MARK_STRIKEOUT
+    assert s.marks[2u64].color == mark_ink(MarkKind.StrikeOut, 0u64)
     assert s.selection is .None
 
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
@@ -161,4 +160,44 @@ test "marks persist across pages and zoom and clear on adopt_document" {
     assert s.select_chars.is_empty()
     assert s.select_page is .None
     assert s.clipboard_request is .None
+}
+
+test "remove mark drops one mark, keeps order and ignores bad indices" {
+    let s = bare_screen()
+    let a = make_mark(0u32, MarkKind.Highlight, 0u64, move mk_rects(1.0, 2.0, 3.0, 4.0))
+    let b = make_mark(1u32, MarkKind.Underline, 1u64, move mk_rects(1.0, 2.0, 3.0, 4.0))
+    let c = make_mark(2u32, MarkKind.StrikeOut, 2u64, move mk_rects(1.0, 2.0, 3.0, 4.0))
+    match a {
+        .Some(m) => s.marks.push(m),
+        .None => assert false,
+    }
+    match b {
+        .Some(m) => s.marks.push(m),
+        .None => assert false,
+    }
+    match c {
+        .Some(m) => s.marks.push(m),
+        .None => assert false,
+    }
+    s.remove_mark(1u64)
+    assert s.marks.len() == 2u64
+    assert s.marks[0u64].page == 0u32 && s.marks[1u64].page == 2u32
+    s.remove_mark(7u64)
+    assert s.marks.len() == 2u64
+    s.remove_mark(0u64)
+    assert s.marks.len() == 1u64 && s.marks[0u64].page == 2u32
+}
+
+test "mark swatch picks the ink of the next mark and ignores out-of-range" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let text = sel_select_all(mut w, mut s)
+    assert text is .Some(_)
+    s.set_mark_swatch(2u64)
+    assert s.mark_swatch == 2u64
+    s.set_mark_swatch(9u64)
+    assert s.mark_swatch == 2u64
+    s.apply_mark(MarkKind.Highlight)
+    assert s.marks.len() == 1u64
+    assert s.marks[0u64].color == mark_ink(MarkKind.Highlight, 2u64)
 }
