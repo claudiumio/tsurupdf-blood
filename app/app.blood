@@ -59,6 +59,7 @@ pub enum Msg {
     DeleteMark { index: u64 }
     SaveCopy
     OpenRecent { index: u64 }
+    ToggleTheme
     Print
     Sign
     More
@@ -94,6 +95,7 @@ pub struct Icons {
     pub underline: ui.ImageId
     pub strike: ui.ImageId
     pub save_copy: ui.ImageId
+    pub theme: ui.ImageId
 }
 
 pub struct Screen {
@@ -139,6 +141,11 @@ pub struct Screen {
     status_note: Option<str>
     recents: Vec<str>
     recents_request: Option<str>
+    light: bool
+    icons_dark: Icons
+    icons_light: Icons
+    prefs_request: Option<str>
+    theme_request: Option<bool>
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -192,6 +199,11 @@ pub fn Screen.new(
         status_note: .None,
         recents: Vec.new<str>(),
         recents_request: .None,
+        light: false,
+        icons_dark: icons,
+        icons_light: icons,
+        prefs_request: .None,
+        theme_request: .None,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -296,6 +308,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeleteMark { index } => s.remove_mark(index),
         .SaveCopy => s.request_save_copy(),
         .OpenRecent { index } => s.open_recent(index),
+        .ToggleTheme => s.toggle_theme(),
         _ => ()
     }
 }
@@ -409,6 +422,29 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     s.selection = .None
     s.select_dragging = false
     s.invalidate_render()
+}
+
+/// Applies a theme: tokens, icon tint set and the native window appearance.
+pub fn Screen.apply_theme(mut s: Screen, light: bool) {
+    s.light = light
+    s.tokens = if light { Tokens.light() } else { Tokens.dark() }
+    s.icons = if light { s.icons_light } else { s.icons_dark }
+    s.dirty = true
+}
+
+pub fn Screen.toggle_theme(mut s: Screen) {
+    let light = !s.light
+    s.apply_theme(light)
+    s.theme_request = .Some(light)
+    s.prefs_request = .Some(prefs_text(theme_pref(light)))
+}
+
+pub fn Screen.take_theme_request(mut s: Screen) -> Option<bool> {
+    std.mem.replace(mut s.theme_request, .None)
+}
+
+pub fn Screen.take_prefs_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.prefs_request, .None)
 }
 
 /// Opens a recent path through the same request the picker uses.
@@ -654,6 +690,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
             search_pill(mut v, s)
             divider(mut v, t, "sep_search")
         }
+        icon_button(mut v, t, "theme", s.icons.theme, if s.light { "Tema escuro" } else { "Tema claro" }, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
         icon_button(mut v, t, "more", s.icons.more, "Mais opções (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.More)
     }
 }

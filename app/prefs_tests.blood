@@ -1,0 +1,32 @@
+namespace tsuro
+
+test "prefs parse theme lines and default to dark" {
+    assert parse_prefs("") is ThemePref.Dark
+    assert parse_prefs("theme=dark\n") is ThemePref.Dark
+    assert parse_prefs("theme=light\n") is ThemePref.Light
+    assert parse_prefs("other=1\n  theme=light  \n") is ThemePref.Light
+    assert parse_prefs("theme=system\n") is ThemePref.Dark
+    assert prefs_text(ThemePref.Light) == "theme=light\n"
+    assert prefs_text(theme_pref(false)) == "theme=dark\n"
+    assert prefs_text(theme_pref(true)) == "theme=light\n"
+}
+
+test "toggling the theme swaps tokens, icons and requests persistence" {
+    let s = bare_screen()
+    let dark_bg = s.tokens.bg
+    assert !s.light
+    s.toggle_theme()
+    assert s.light
+    assert s.tokens.bg != dark_bg
+    assert s.tokens.bg == Tokens.light().bg && s.tokens.accent == Tokens.light().accent
+    assert s.theme_request is .Some(true)
+    match s.take_prefs_request() {
+        .Some(text) => assert text == "theme=light\n",
+        .None => assert false,
+    }
+    s.toggle_theme()
+    assert !s.light && s.tokens.bg == Tokens.dark().bg
+    assert s.take_theme_request() is .Some(false)
+    s.apply_theme(true)
+    assert s.light && s.tokens.bg == Tokens.light().bg && s.dirty
+}

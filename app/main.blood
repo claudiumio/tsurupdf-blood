@@ -18,31 +18,18 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     defer sh.close()
     register_fonts(mut sh)
     let roles = Roles.dark()
-    let icons = Icons {
-        open: upload_icon(mut sh, "folder-open", roles.accent, ICON_PX),
-        find: upload_icon(mut sh, "search", roles.label_2, ICON_PX),
-        print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
-        sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
-        more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
-        prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
-        next: upload_icon(mut sh, "chevron-right", roles.accent, ICON_PX),
-        zoom_out: upload_icon(mut sh, "zoom-out", roles.accent, ICON_PX),
-        zoom_in: upload_icon(mut sh, "zoom-in", roles.accent, ICON_PX),
-        fit_page: upload_icon(mut sh, "fit-page", roles.label_2, ICON_PX),
-        fit_width: upload_icon(mut sh, "fit-width", roles.label_2, ICON_PX),
-        pages: upload_icon(mut sh, "pages", roles.label_2, ICON_PX),
-        pages_active: upload_icon(mut sh, "pages", roles.accent, ICON_PX),
-        highlighter: upload_icon(mut sh, "highlighter", roles.label, ICON_PX),
-        underline: upload_icon(mut sh, "underline", roles.label, ICON_PX),
-        strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
-        save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
-    }
+    let light_roles = Roles.light()
+    let icons = upload_icons(mut sh, roles, "sun")
+    let icons_light = upload_icons(mut sh, light_roles, "moon")
     let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
     let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
     let args = std.os.args()
     let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
+    screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
+    screen.apply_theme(parse_prefs(read_prefs()) is ThemePref.Light)
+    let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
@@ -53,6 +40,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         service_open_requests(mut screen)
         service_save(mut screen)
         service_recents(mut screen)
+        service_theme(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
@@ -72,6 +60,30 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         continue(vp.w, vp.h)
     };
     0u8
+}
+
+/// Uploads one tinted Ori icon set; `theme_glyph` is the sun or the moon.
+fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons needs { ui.WindowHost, std.sys.Fs } {
+    Icons {
+        open: upload_icon(mut sh, "folder-open", roles.accent, ICON_PX),
+        find: upload_icon(mut sh, "search", roles.label_2, ICON_PX),
+        print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
+        sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
+        more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
+        prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
+        next: upload_icon(mut sh, "chevron-right", roles.accent, ICON_PX),
+        zoom_out: upload_icon(mut sh, "zoom-out", roles.accent, ICON_PX),
+        zoom_in: upload_icon(mut sh, "zoom-in", roles.accent, ICON_PX),
+        fit_page: upload_icon(mut sh, "fit-page", roles.label_2, ICON_PX),
+        fit_width: upload_icon(mut sh, "fit-width", roles.label_2, ICON_PX),
+        pages: upload_icon(mut sh, "pages", roles.label_2, ICON_PX),
+        pages_active: upload_icon(mut sh, "pages", roles.accent, ICON_PX),
+        highlighter: upload_icon(mut sh, "highlighter", roles.label, ICON_PX),
+        underline: upload_icon(mut sh, "underline", roles.label, ICON_PX),
+        strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
+        save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
+        theme: upload_icon(mut sh, theme_glyph, roles.label_2, ICON_PX),
+    }
 }
 
 fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
@@ -103,6 +115,31 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
         let entries = open_entries(dir, listed)
         s.finish_open_listing(dir, move entries)
     }
+}
+
+/// `$TSURO_PREFS`, else the prefs file next to the recents list.
+fn prefs_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_PREFS")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "prefs.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/prefs.txt")
+}
+
+fn read_prefs() -> str needs { std.sys.Fs, std.sys.Env } {
+    let text = try { std.sys.Fs.read_text(prefs_path())? } catch { _ => "".clone() }
+    text
+}
+
+/// Applies a pending theme to the native window and persists the preference.
+fn service_theme(mut sh: ui.Window, mut s: Screen) needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
+    let .Some(light) = s.take_theme_request() else { return }
+    let _ = sh.set_theme(if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+    let .Some(text) = s.take_prefs_request() else { return }
+    let path = prefs_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
 }
 
 /// `$TSURO_RECENTS`, else `~/.local/share/tsurupdf/recents.txt`.

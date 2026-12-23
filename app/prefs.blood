@@ -1,0 +1,29 @@
+namespace tsuro
+
+// Window theme preference, stored as `theme=dark|light` in the prefs file.
+// The filesystem lives in main.blood; parsing and formatting stay pure.
+
+pub enum ThemePref {
+    Dark,
+    Light,
+}
+
+pub fn parse_prefs(text: str) -> ThemePref {
+    for line in text.lines() {
+        let item = line.trim()
+        if item == "theme=light" { return ThemePref.Light }
+        if item == "theme=dark" { return ThemePref.Dark }
+    }
+    ThemePref.Dark
+}
+
+pub fn prefs_text(pref: ThemePref) -> str {
+    match pref {
+        ThemePref.Dark => "theme=dark\n",
+        ThemePref.Light => "theme=light\n",
+    }
+}
+
+pub fn theme_pref(light: bool) -> ThemePref {
+    if light { ThemePref.Light } else { ThemePref.Dark }
+}

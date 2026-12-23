@@ -19,6 +19,7 @@ fn empty_icons() -> Icons {
         underline: ui.ImageId.none(),
         strike: ui.ImageId.none(),
         save_copy: ui.ImageId.none(),
+        theme: ui.ImageId.none(),
     }
 }
 
@@ -220,4 +221,19 @@ test "repeated saves number the copy instead of overwriting" {
     assert numbered_target("/docs/guia-marcado.pdf", 1u64) == "/docs/guia-marcado.pdf"
     assert numbered_target("/docs/guia-marcado.pdf", 2u64) == "/docs/guia-marcado-2.pdf"
     assert numbered_target("/docs/guia", 3u64) == "/docs/guia-3.pdf"
+}
+
+test "theme button toggles the window theme and asks for a prefs write" {
+    let s = bare_screen()
+    s.pages = 1u64
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let theme_id = ui.key("window").child("content").child("topbar").child("theme")
+    app_click(mut w, mut s, theme_id)
+    assert s.light
+    assert s.take_theme_request() is .Some(true)
+    match s.take_prefs_request() {
+        .Some(text) => assert text == "theme=light\n",
+        .None => assert false,
+    }
 }
