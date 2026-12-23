@@ -176,6 +176,20 @@ test "swatch clicks pick the ink and the mark row delete drops a mark" {
     assert s.marks.len() == 1u64 && s.marks[0u64].page == 1u32
 }
 
+test "empty state lists recents and a row requests that document" {
+    let s = bare_screen()
+    s.recents = push_recent(Vec.new<str>(), "/docs/guia.pdf")
+    s.recents.push("/docs/outro.pdf".clone())
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let rows = ui.key("window").child("content").child("body").child("stage_empty").child("recents")
+    app_click(mut w, mut s, rows.index(1u64))
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/docs/outro.pdf",
+        .None => assert false,
+    }
+}
+
 test "save target keeps the folder and swaps the extension" {
     assert save_target("/docs/guia-folio.pdf") == "/docs/guia-folio-marcado.pdf"
     assert save_target("/docs/GUIA.PDF") == "/docs/GUIA-marcado.pdf"
@@ -200,4 +214,10 @@ test "save button requests a marked copy only when there are marks" {
         .Some(target) => assert target == "/docs/guia-marcado.pdf",
         .None => assert false,
     }
+}
+
+test "repeated saves number the copy instead of overwriting" {
+    assert numbered_target("/docs/guia-marcado.pdf", 1u64) == "/docs/guia-marcado.pdf"
+    assert numbered_target("/docs/guia-marcado.pdf", 2u64) == "/docs/guia-marcado-2.pdf"
+    assert numbered_target("/docs/guia", 3u64) == "/docs/guia-3.pdf"
 }

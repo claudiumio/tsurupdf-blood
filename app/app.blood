@@ -58,6 +58,7 @@ pub enum Msg {
     MarkColor { index: u64 }
     DeleteMark { index: u64 }
     SaveCopy
+    OpenRecent { index: u64 }
     Print
     Sign
     More
@@ -135,7 +136,9 @@ pub struct Screen {
     mark_swatch: u64
     path: str
     save_request: Option<str>
-    save_note: Option<str>
+    status_note: Option<str>
+    recents: Vec<str>
+    recents_request: Option<str>
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -186,7 +189,9 @@ pub fn Screen.new(
         mark_swatch: 0u64,
         path: "",
         save_request: .None,
-        save_note: .None,
+        status_note: .None,
+        recents: Vec.new<str>(),
+        recents_request: .None,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -290,6 +295,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .MarkColor { index } => s.set_mark_swatch(index),
         .DeleteMark { index } => s.remove_mark(index),
         .SaveCopy => s.request_save_copy(),
+        .OpenRecent { index } => s.open_recent(index),
         _ => ()
     }
 }
@@ -405,6 +411,22 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     s.invalidate_render()
 }
 
+/// Opens a recent path through the same request the picker uses.
+pub fn Screen.open_recent(mut s: Screen, index: u64) {
+    if index >= s.recents.len() { return }
+    s.open_file_request = .Some(s.recents[index].clone())
+}
+
+/// Records a successful open and asks the main loop to persist the list.
+pub fn Screen.note_recent(mut s: Screen, path: str) {
+    s.recents = push_recent(s.recents, path)
+    s.recents_request = .Some(recents_text(s.recents))
+}
+
+pub fn Screen.take_recents_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.recents_request, .None)
+}
+
 /// Asks the main loop to write a copy with the session marks, next to the document.
 pub fn Screen.request_save_copy(mut s: Screen) {
     if s.marks.is_empty() || s.path.is_empty() { return }
@@ -416,13 +438,26 @@ pub fn Screen.take_save_request(mut s: Screen) -> Option<str> {
 }
 
 pub fn Screen.finish_save(mut s: Screen, target: str) {
-    s.save_note = .Some("Marcações salvas em ${target}")
-    s.dirty = true
+    s.note_status("Marcações salvas em ${target}")
 }
 
 pub fn Screen.fail_save(mut s: Screen, message: str) {
-    s.save_note = .Some(message.clone())
+    s.note_status(message)
+}
+
+pub fn Screen.note_status(mut s: Screen, message: str) {
+    s.status_note = .Some(message.clone())
     s.dirty = true
+}
+
+/// Removes a path from the recents and asks the main loop to persist the list.
+pub fn Screen.drop_recent(mut s: Screen, path: str) {
+    let kept: Vec<str> = []
+    for p in s.recents {
+        if p != path { kept.push(p.clone()) }
+    }
+    s.recents = kept
+    s.recents_request = .Some(recents_text(s.recents))
 }
 
 /// Picks the ink used by the next mark; out-of-range swatches are ignored.
@@ -509,7 +544,7 @@ pub fn Screen.adopt_document(
     s.marks = Vec.new<Mark>()
     s.path = ""
     s.save_request = .None
-    s.save_note = .None
+    s.status_note = .None
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
     s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
@@ -1274,6 +1309,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                 color: .Some(t.muted),
             }))
             primary_button(mut v, t, "empty_open", "Abrir PDF", Msg.Open)
+            recents_list(mut v, t, s)
         }
         return
     }
@@ -1314,6 +1350,43 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                 }))
             }
         }
+    }
+}
+
+fn recents_list(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
+    if s.recents.is_empty() { return }
+    v.col("recents", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+        v.text("recents_cap", "RECENTES", v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
+            color: .Some(t.muted),
+        }))
+        for i in 0..s.recents.len() {
+            recent_row(mut v, t, s, i)
+        }
+    }
+}
+
+fn recent_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
+    let (name, dir) = split_path(s.recents[index].clone())
+    v.row_ix(index, ui.Box {
+        style: v.style(ui.Style { hover_bg: .Some(t.hover), pressed_bg: .Some(t.line), radius: 6.0 }),
+        w: .Fill,
+        h: .Fixed(28.0),
+        pad: ui.Insets.xy(8.0, 0.0),
+        gap: 8.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.OpenRecent { index })
+        v.describe(0u8, "Abrir ${name}")
+        v.text("recent_name", name, v.style(ui.Style {
+            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+            color: .Some(t.ink),
+        }))
+        v.spacer("recent_push", .Fill, .Fixed(1.0))
+        v.text("recent_dir", dir, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+            color: .Some(t.faint),
+        }))
     }
 }
 
@@ -1422,6 +1495,15 @@ pub fn save_target(path: str) -> str {
     std.path.join(dir, "${stem}-marcado.pdf")
 }
 
+/// `path` with a `-2`, `-3`… suffix before the extension, for repeated saves.
+pub fn numbered_target(path: str, n: u64) -> str {
+    if n <= 1u64 { return path.clone() }
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let name = try { std.path.file_name(path)? } catch { _ => "documento.pdf".clone() }
+    let stem = strip_pdf_suffix(name)
+    std.path.join(dir, "${stem}-${n}.pdf")
+}
+
 fn strip_pdf_suffix(name: str) -> str {
     let n = name.len()
     if n <= 4u64 { return name.clone() }
@@ -1434,7 +1516,7 @@ fn strip_pdf_suffix(name: str) -> str {
 }
 
 fn status_marks_text(s: Screen) -> str {
-    if s.save_note is .Some(note) { return note.clone() }
+    if s.status_note is .Some(note) { return note.clone() }
     let text = s.selected_text()
     if !text.is_empty() {
         let n = 0u64

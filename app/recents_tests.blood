@@ -1,0 +1,51 @@
+namespace tsuro
+
+test "recents keep newest first, drop duplicates and cap" {
+    let list: Vec<str> = []
+    list = push_recent(list, "/a.pdf")
+    list = push_recent(list, "/b.pdf")
+    assert list.len() == 2u64 && list[0u64] == "/b.pdf" && list[1u64] == "/a.pdf"
+    list = push_recent(list, "/a.pdf")
+    assert list.len() == 2u64 && list[0u64] == "/a.pdf"
+    for i in 0..8 {
+        list = push_recent(list, "/doc-${i}.pdf")
+    }
+    assert list.len() == RECENTS_CAP
+    assert list[0u64] == "/doc-7.pdf"
+}
+
+test "recents round-trip through text, trimming blank and duplicate lines" {
+    let text = "  /a.pdf \n\n/b.pdf\n/a.pdf\n"
+    let list = parse_recents(text)
+    assert list.len() == 2u64 && list[0u64] == "/a.pdf" && list[1u64] == "/b.pdf"
+    let again = parse_recents(recents_text(list))
+    assert again.len() == 2u64 && again[0u64] == "/a.pdf"
+    assert recents_text(Vec.new<str>()) == ""
+}
+
+test "recent paths split into name and folder" {
+    let (name, dir) = split_path("/docs/guia.pdf")
+    assert name == "guia.pdf" && dir == "/docs"
+    let (bare, bare_dir) = split_path("guia.pdf")
+    assert bare == "guia.pdf"
+    assert bare_dir.len() == 0u64
+}
+
+test "dropping a stale recent keeps the rest and repersists" {
+    let s = bare_screen()
+    s.recents = push_recent(Vec.new<str>(), "/docs/guia.pdf")
+    s.recents = push_recent(s.recents, "/docs/outro.pdf")
+    s.drop_recent("/docs/guia.pdf")
+    assert s.recents.len() == 1u64 && s.recents[0u64] == "/docs/outro.pdf"
+    match s.take_recents_request() {
+        .Some(text) => assert text == "/docs/outro.pdf\n",
+        .None => assert false,
+    }
+}
+
+test "status note shows in the status bar until cleared" {
+    let s = bare_screen()
+    assert status_marks_text(s) == "Marcação: nenhuma"
+    s.note_status("Não foi possível abrir /docs/x.pdf.")
+    assert status_marks_text(s) == "Não foi possível abrir /docs/x.pdf."
+}

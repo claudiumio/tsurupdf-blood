@@ -42,6 +42,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
+    screen.recents = parse_recents(read_recents())
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
@@ -51,6 +52,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         }
         service_open_requests(mut screen)
         service_save(mut screen)
+        service_recents(mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
@@ -83,8 +85,13 @@ fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
 fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     if s.take_open_file_request() is .Some(path) {
         if load_doc(mut s, path) is .Some(message) {
-            s.open_error = .Some(message)
-            s.dirty = true
+            if s.open_dialog {
+                s.open_error = .Some(message)
+                s.dirty = true
+            } else {
+                s.drop_recent(path)
+                s.note_status("Não foi possível abrir ${path}.")
+            }
         }
     }
     if s.take_open_list_request() is .Some(request) {
@@ -98,9 +105,47 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     }
 }
 
+/// `$TSURO_RECENTS`, else `~/.local/share/tsurupdf/recents.txt`.
+fn recents_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_RECENTS")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "recents.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/recents.txt")
+}
+
+fn read_recents() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = recents_path()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+    text
+}
+
+/// Persists the recent list after a successful open.
+fn service_recents(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(text) = s.take_recents_request() else { return }
+    let path = recents_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+}
+
+/// First `<name>-marcado.pdf`, `<name>-marcado-2.pdf`… that does not exist yet.
+fn unique_save_target(path: str) -> str needs { std.sys.Fs } {
+    let out = path.clone()
+    let _ = loop (n: u64 = 1u64) {
+        let taken = try { std.sys.Fs.exists(out)? } catch { _ => false }
+        if !taken { break n }
+        if n > 99u64 { break n }
+        out = numbered_target(path, n + 1u64)
+        continue(n + 1u64)
+    }
+    out
+}
+
 /// Writes a copy of the document with the session marks as real annotations.
 fn service_save(mut s: Screen) needs { std.sys.Fs } {
-    let .Some(target) = s.take_save_request() else { return }
+    let .Some(requested) = s.take_save_request() else { return }
+    let target = unique_save_target(requested)
     if s.marks.is_empty() {
         s.fail_save("Nenhuma marcação para salvar.")
         return
@@ -158,6 +203,7 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
     s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
     s.path = path.clone()
+    s.note_recent(path)
     .None
 }
 

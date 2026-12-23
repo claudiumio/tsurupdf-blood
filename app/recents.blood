@@ -1,0 +1,44 @@
+namespace tsuro
+
+// Recently opened documents: a plain text file with one absolute path per line,
+// newest first, capped. Pure list rules here; the filesystem lives in main.blood.
+
+pub const RECENTS_CAP: u64 = 6u64
+
+/// Newest first, no duplicates, capped.
+pub fn push_recent(list: Vec<str>, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(path.clone())
+    for p in list {
+        if p != path && out.len() < RECENTS_CAP && !out.contains(p.clone()) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+pub fn parse_recents(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let item = line.trim()
+        if !item.is_empty() && out.len() < RECENTS_CAP && !out.contains(item.clone()) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+pub fn recents_text(list: Vec<str>) -> str {
+    let out = ""
+    for p in list {
+        out = "${out}${p}\n"
+    }
+    out
+}
+
+/// File name and folder of a recent path, for the empty-state list.
+pub fn split_path(path: str) -> (str, str) {
+    let name = try { std.path.file_name(path)? } catch { _ => path.clone() }
+    let dir = try { std.path.parent(path)? } catch { _ => "".clone() }
+    (name, dir)
+}
