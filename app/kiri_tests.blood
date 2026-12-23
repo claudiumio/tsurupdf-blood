@@ -1,0 +1,12 @@
+namespace tsuro
+
+test "dark and light tokens differ where the theme flips" {
+    assert Tokens.dark().chrome.r != Tokens.light().chrome.r
+    assert Tokens.dark().bg.r != Tokens.light().bg.r
+}
+
+test "roles parse to opaque srgb" {
+    assert rgb("#ffffff").a == 1.0
+    assert rgb("#000000").r == 0.0
+    assert rgb("#ff4747").r > rgb("#ff4747").g
+}

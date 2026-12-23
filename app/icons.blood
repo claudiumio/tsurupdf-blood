@@ -1,0 +1,38 @@
+namespace tsuro
+
+// Ori: 16×16 de traço neutro (`currentColor`). O desenho vem do diretório de
+// assets; o tom entra aqui. Nenhuma lista paralela de ícones.
+
+pub const ORI_DIR: str = "assets/icons/ori"
+
+// 16 pt em 2x: sobra nitidez em tela Retina e reduz bem fora dela.
+pub const ICON_PX: u64 = 32u64
+
+const CURRENT_COLOR: str = "currentColor"
+
+/// Troca cada `currentColor` pelo hex do papel; o resto do SVG fica intacto.
+pub fn tint(doc: str, hex: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = doc.len()
+    let _ = loop (at: u64 = 0) {
+        if at >= end { break }
+        let hit = std.bytes.find(doc, at, end, CURRENT_COLOR)
+        out.push_str_range(doc, at, hit - at)
+        if hit >= end { break }
+        out.push_str(hex)
+        continue(hit + CURRENT_COLOR.len())
+    }
+    out.into_str_lossy()
+}
+
+/// Borda: lê o SVG do disco, pinta, rasteriza e sobe para a GPU.
+pub fn upload_icon(
+    mut sh: ui.Window,
+    name: str,
+    hex: str,
+    px: u64,
+) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } {
+    let doc = std.sys.Fs.read_text("${ORI_DIR}/${name}.svg") ?? ""
+    let surface = try { svg.render(tint(doc, hex), px, px)? } catch { _ => return ui.ImageId.none() }
+    sh.upload_image(surface.pixels, px, px)
+}

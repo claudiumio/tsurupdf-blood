@@ -1,0 +1,167 @@
+# Ori — catálogo. Fonte única da taxonomia: nome (kebab-case, igual ao arquivo),
+# categoria, estado. O gerador (scripts/icons/gen.ts) recusa SVG fora daqui e
+# nome `drawn` sem desenho; o teste (crates/tsuro/tests/ori_language.rs) cobra o
+# mesmo do outro lado. `pending` é nome reservado, ainda sem traço.
+#
+# nav-directional  navegação de traço: chevron e seta, painel, tela cheia, alça, link
+# nav-command      navegação de comando; sem faixa até a cobertura trazer mais nomes
+# overflow         três pontos; sem faixa até o balde ter amostra
+# file       arquivo e biblioteca
+# page       páginas e documento
+# view       visualização e zoom
+# annotate   anotação e marcação
+# edit       edição e histórico
+# search     busca e filtro
+#                  print           pending
+# sign       assinatura e segurança
+# status     estado e aviso
+# shape      objetos e formas
+# action     ações genéricas
+#
+# nome             categoria       estado
+home               nav-command     drawn
+chevron-left       nav-directional drawn
+chevron-right      nav-directional drawn
+chevron-up         nav-directional drawn
+chevron-down       nav-directional drawn
+arrow-left         nav-directional drawn
+arrow-right        nav-directional drawn
+arrow-up           nav-directional drawn
+arrow-down         nav-directional drawn
+panel-left         nav-directional drawn
+panel-right        nav-directional drawn
+external-link      nav-command     drawn
+fullscreen         nav-directional drawn
+fullscreen-exit    nav-directional drawn
+menu               nav-command     drawn
+more               overflow        drawn
+more-vertical      overflow        drawn
+drag-handle        nav-directional drawn
+link               nav-directional drawn
+folder             file            drawn
+folder-open        file            drawn
+folder-plus        file            drawn
+file               file            drawn
+file-text          file            drawn
+file-plus          file            drawn
+file-image         file            drawn
+save               file            drawn
+save-as            file            drawn
+open               file            drawn
+recent             file            drawn
+bookmark           file            drawn
+bookmark-plus      file            drawn
+archive            file            drawn
+download           file            drawn
+upload             file            drawn
+copy               file            drawn
+trash              file            drawn
+duplicate          file            drawn
+pin                file            drawn
+page-single        page            drawn
+pages              page            drawn
+continuous         page            drawn
+thumbnails         page            drawn
+page-plus          page            drawn
+page-minus         page            drawn
+page-first         page            drawn
+page-last          page            drawn
+page-rotate        page            drawn
+page-crop          page            drawn
+page-split         page            drawn
+page-merge         page            drawn
+page-select        page            drawn
+page-number        page            drawn
+zoom-in            view            drawn
+zoom-out           view            drawn
+fit-page           view            drawn
+fit-width          view            drawn
+fit-selection      view            drawn
+rotate             view            drawn
+rotate-left        view            drawn
+rotate-right       view            drawn
+two-page           page            drawn
+scroll             view            drawn
+grid               view            drawn
+outline            view            drawn
+reading            view            drawn
+highlighter        annotate        drawn
+underline          annotate        drawn
+strike             annotate        drawn
+note               annotate        drawn
+pencil             annotate        drawn
+marker             annotate        drawn
+text-box           annotate        drawn
+comment            annotate        drawn
+swatch             annotate        drawn
+eraser             annotate        drawn
+ink                annotate        drawn
+undo               edit            drawn
+redo               edit            drawn
+select             edit            drawn
+select-all         edit            drawn
+text-select        edit            drawn
+edit-text          edit            drawn
+align-left         edit            drawn
+align-center       edit            drawn
+align-right        edit            drawn
+search             search          drawn
+search-plus        search          pending
+search-minus       search          pending
+filter             search          pending
+replace            search          pending
+find-next          search          pending
+find-prev          search          pending
+match-case         search          pending
+print              print           drawn
+print-preview      print           drawn
+print-range        print           drawn
+print-color        print           pending
+print-duplex       print           pending
+page-setup         print           pending
+printer            print           drawn
+printer-off        print           pending
+copies             print           drawn
+shield             sign            drawn
+shield-check       sign            drawn
+signature          sign            drawn
+certificate        sign            drawn
+stamp              sign            drawn
+lock               sign            drawn
+lock-open          sign            drawn
+verified           sign            drawn
+seal               sign            drawn
+redact             sign            drawn
+encrypted          sign            drawn
+info               status          drawn
+warning            status          drawn
+error              status          drawn
+success            status          drawn
+question           status          drawn
+progress           status          drawn
+spinner            status          drawn
+offline            status          drawn
+unsaved            status          drawn
+square             shape           pending
+circle             shape           drawn
+triangle           shape           pending
+diamond            shape           pending
+hexagon            shape           pending
+line               shape           pending
+frame              shape           pending
+cross              shape           pending
+star               shape           pending
+arrow              shape           pending
+check              action          drawn
+x                  action          drawn
+plus               action          drawn
+minus              action          drawn
+refresh            action          drawn
+settings           action          drawn
+help               action          drawn
+keyboard           action          drawn
+sun                action          drawn
+moon               action          drawn
+system             action          drawn
+share              action          drawn
+flag               action          drawn

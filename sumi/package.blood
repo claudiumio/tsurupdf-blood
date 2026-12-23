@@ -1,0 +1,7 @@
+Package {
+    name: "sumi"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pdf", source: .Blood }
+    ]
+}

@@ -1,0 +1,33 @@
+namespace tsuro
+
+@derive(Copy)
+pub struct ZoomFactor { priv raw: f32 }
+
+pub fn ZoomFactor.new(raw: f32) -> ZoomFactor { ZoomFactor { raw: raw.clamp(0.25, 8.0) } }
+
+pub fn ZoomFactor.get(z: ZoomFactor) -> f32 { z.raw }
+
+@derive(Copy)
+pub enum Zoom {
+    Width,
+    Page,
+    // Abertura: ajusta à largura, mas nunca amplia além de 100% — página que
+    // cabe na janela abre em tamanho nominal, não em fator que ninguém reconhece.
+    Open,
+    Manual(ZoomFactor),
+}
+
+// Fator único para render, desenho, rótulo e escala.
+pub fn Zoom.factor(z: Zoom, avail: Viewport, media: MediaBox) -> f32 {
+    let fit = avail.width.max(1.0) / media.width.max(1.0)
+    match z {
+        .Width => fit,
+        .Page => fit.min(avail.height.max(1.0) / media.height.max(1.0)),
+        .Open => fit.min(1.0),
+        .Manual(f) => f.get(),
+    }
+}
+
+pub fn Zoom.scale(z: Zoom, viewport: Viewport, media: MediaBox) -> Scale {
+    Scale.from_factor(z.factor(viewport, media))
+}

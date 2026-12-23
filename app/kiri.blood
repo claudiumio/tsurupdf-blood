@@ -1,0 +1,96 @@
+namespace tsuro
+
+// Papéis de cor do kiri (espelho de crates/tsuro/src/kiri.rs). O hex é a fonte
+// única: vira ui.Color para pintar e alimenta o tint dos ícones Ori.
+
+pub struct Roles {
+    pub label: str
+    pub label_2: str
+    pub label_3: str
+    pub fill_1: str
+    pub fill_3: str
+    pub separator: str
+    pub window_bg: str
+    pub under_page: str
+    pub accent: str
+    pub accent_bg: str
+    pub red: str
+    pub green: str
+    pub orange: str
+    pub hover: str
+    pub elevated: str
+    pub page: str
+    pub on_ink: str
+}
+
+pub fn Roles.dark() -> Roles {
+    Roles {
+        label: "#ffffff", label_2: "#9d9d9d", label_3: "#565656",
+        fill_1: "#353535", fill_3: "#292929", separator: "#353535",
+        window_bg: "#1e1e1e", under_page: "#181818",
+        accent: "#4db8b0", accent_bg: "#1e3331",
+        red: "#ff4747", green: "#3bdb63", orange: "#ff9e33",
+        hover: "#2a2a2a", elevated: "#303030", page: "#ffffff", on_ink: "#eceae2",
+    }
+}
+
+pub fn Roles.light() -> Roles {
+    Roles {
+        label: "#262626", label_2: "#666666", label_3: "#bfbfbf",
+        fill_1: "#e6e6e6", fill_3: "#f2f2f2", separator: "#c6c6c8",
+        window_bg: "#ffffff", under_page: "#efefed",
+        accent: "#1f7d76", accent_bg: "#dff1ef",
+        red: "#ff383c", green: "#34c759", orange: "#ff8d28",
+        hover: "#eeeeee", elevated: "#ffffff", page: "#ffffff", on_ink: "#eceae2",
+    }
+}
+
+@derive(Copy)
+pub struct Tokens {
+    pub bg: ui.Color
+    pub chrome: ui.Color
+    pub ink: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub line: ui.Color
+    pub accent: ui.Color
+    pub accent_bg: ui.Color
+    pub hover: ui.Color
+    pub elevated: ui.Color
+    pub danger: ui.Color
+    pub page: ui.Color
+    pub on_ink: ui.Color
+}
+
+pub fn Tokens.from_roles(r: Roles) -> Tokens {
+    Tokens {
+        bg: rgb(r.under_page),
+        chrome: rgb(r.window_bg),
+        ink: rgb(r.label),
+        muted: rgb(r.label_2),
+        faint: rgb(r.label_3),
+        line: rgb(r.separator),
+        accent: rgb(r.accent),
+        accent_bg: rgb(r.accent_bg),
+        hover: rgb(r.hover),
+        elevated: rgb(r.elevated),
+        danger: rgb(r.red),
+        page: rgb(r.page),
+        on_ink: rgb(r.on_ink),
+    }
+}
+
+pub fn Tokens.dark() -> Tokens { Tokens.from_roles(Roles.dark()) }
+
+pub fn Tokens.light() -> Tokens { Tokens.from_roles(Roles.light()) }
+
+/// "#rrggbb" -> ui.Color sRGB opaco.
+pub fn rgb(hex: str) -> ui.Color {
+    ui.Color.srgb(pair(hex.byte(1u64), hex.byte(2u64)), pair(hex.byte(3u64), hex.byte(4u64)), pair(hex.byte(5u64), hex.byte(6u64)), 1.0)
+}
+
+fn pair(hi: u8, lo: u8) -> u8 { nibble(hi) * 16u8 + nibble(lo) }
+
+fn nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}

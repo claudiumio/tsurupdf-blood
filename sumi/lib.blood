@@ -1,0 +1,6 @@
+namespace sumi
+
+pub fn page_count(data: [u8]) -> u64 fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    pdf.collect_pages(data, mut doc)?.len()
+}

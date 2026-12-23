@@ -1,0 +1,152 @@
+namespace tsuro
+
+// Rótulos de página do PDF (/PageLabels) separados da posição física.
+// O rótulo é metadado: nunca é inferido por OCR nem escrito de volta no
+// arquivo. A sessão continua em PageNo (base 0); o que a tela mostra e
+// aceita digitado é sempre base 1.
+
+const MAX_LABEL_CHARS: u64 = 32
+
+pub struct PageLabels { priv labels: Vec<Option<str>> }
+
+@derive(Eq)
+pub enum PageQuery {
+    Page(PageNo)
+    NotFound
+    Ambiguous { physical: Option<PageNo>, labels: Vec<PageNo> }
+}
+
+pub fn PageLabels.from_labels(move labels: Vec<Option<str>>) -> PageLabels { PageLabels { labels } }
+
+pub fn PageLabels.empty() -> PageLabels { PageLabels { labels: [] } }
+
+// Alguma página tem rótulo exibível? Sem rótulos o leitor usa a posição física.
+pub fn PageLabels.has_any(p: PageLabels) -> bool {
+    for label in p.labels {
+        if label is .Some(text) {
+            if usable(text) { return true }
+        }
+    }
+    false
+}
+
+// Rótulo original da página (None sem rótulo ou com rótulo inválido).
+pub fn PageLabels.label(p: PageLabels, page: PageNo) -> Option<str> {
+    let index = page.index().to_u64()
+    let .Some(entry) = p.labels.get_view(index) else { return .None }
+    let .Some(text) = entry else { return .None }
+    if usable(text) { .Some(text.trim()) } else { .None }
+}
+
+// Maior rótulo exibível em caracteres (0 sem rótulos).
+pub fn PageLabels.longest_chars(p: PageLabels) -> u64 {
+    let best: u64 = 0
+    for label in p.labels {
+        if label is .Some(text) {
+            if usable(text) {
+                let chars: u64 = 0
+                for _c in text.trim().chars() { chars += 1 }
+                if chars > best { best = chars }
+            }
+        }
+    }
+    best
+}
+
+// Texto para a tela: o rótulo quando existe, senão a posição física base 1.
+pub fn PageLabels.display(p: PageLabels, page: PageNo) -> str {
+    match p.label(page) {
+        .Some(label) => label,
+        .None => std.text.show(page.index() + 1),
+    }
+}
+
+// Rótulo + posição física juntos: `iv · 4`. Sem rótulo, só `4`.
+pub fn PageLabels.titled(p: PageLabels, page: PageNo) -> str {
+    match p.label(page) {
+        .Some(label) => "${label} · ${page.index() + 1}",
+        .None => "${page.index() + 1}",
+    }
+}
+
+// Resolve a consulta do campo de página. Um número digitado é ambíguo
+// quando também é rótulo de outra página; p/l na frente forçam a leitura.
+pub fn PageLabels.find(p: PageLabels, query: str, page_count: u32) -> PageQuery {
+    let q = query.trim()
+    if q.is_empty() || page_count == 0 { return PageQuery.NotFound }
+    let matched = p.matching(q)
+    let physical = physical_target(q, page_count)
+    if matched.is_empty() {
+        if physical is .Some(page) { return PageQuery.Page(page) }
+        if explicit_label(p, q) is .Some(found) { return resolve(found, .None) }
+        return PageQuery.NotFound
+    }
+    resolve(move matched, physical)
+}
+
+// Páginas cujo rótulo é exatamente query, em ordem física.
+fn PageLabels.matching(p: PageLabels, query: str) -> Vec<PageNo> {
+    let found = Vec.new<PageNo>()
+    let index: u64 = 0
+    for label in p.labels {
+        if label is .Some(text) {
+            if usable(text) && text.trim() == query {
+                found.push(PageNo.from_index(index.to_u32()))
+            }
+        }
+        index += 1
+    }
+    found
+}
+
+fn resolve(move matched: Vec<PageNo>, physical: Option<PageNo>) -> PageQuery {
+    if matched.len() == 1 {
+        let only = matched[0]
+        let agrees = match physical {
+            .Some(page) => page == only,
+            .None => true,
+        }
+        if agrees { return PageQuery.Page(only) }
+    }
+    PageQuery.Ambiguous { physical, labels: matched }
+}
+
+// Rótulo exibível e casável: não vazio, sem controles e dentro do teto.
+fn usable(label: str) -> bool {
+    let text = label.trim()
+    if text.is_empty() { return false }
+    let chars: u64 = 0
+    for c in text.chars() {
+        if c < 0x20 || (c >= 0x7f && c <= 0x9f) { return false }
+        chars += 1
+    }
+    chars <= MAX_LABEL_CHARS
+}
+
+// `p` + número força a posição física; sem prefixo, qualquer número digitado
+// é uma leitura física (as duas aparecem quando também há rótulo).
+fn physical_target(query: str, page_count: u32) -> Option<PageNo> {
+    let digits = query
+    if digits.starts_with("p") { digits = digits[1..] }
+    if digits.is_empty() { return .None }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    // Mesmo clamp de antes: 0 e 1 vão para a primeira, acima do total vai
+    // para a última. Overflow não inventa salto.
+    let parsed = try { std.num.parse_u64(digits)? } catch { _ => return .None }
+    match parsed {
+        0 => .Some(PageNo.first()),
+        one_based => {
+            let last = page_count.to_u64() - 1
+            .Some(PageNo.from_index(std.num.min(one_based - 1, last).to_u32()))
+        },
+    }
+}
+
+fn explicit_label(labels: PageLabels, query: str) -> Option<Vec<PageNo>> {
+    if !query.starts_with("l") { return .None }
+    let found = labels.matching(query[1..])
+    if found.is_empty() { .None } else { .Some(found) }
+}

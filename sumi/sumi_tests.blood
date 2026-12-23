@@ -1,0 +1,14 @@
+namespace sumi
+
+fn one_page_pdf() -> str {
+    "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>\nendobj\n4 0 obj\n<< /Length 25 >>\nstream\n0 0 1 rg 10 10 50 30 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000219 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n294\n%%EOF\n"
+}
+
+test "page count reads one page" {
+    assert page_count(one_page_pdf())? == 1u64
+}
+
+test "page count refuses non pdf bytes" {
+    let count = try { page_count("not a pdf")? } catch { _ => 0u64 }
+    assert count == 0u64
+}

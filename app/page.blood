@@ -1,0 +1,29 @@
+namespace tsuro
+
+// Posição física da página, sempre base 0 (a tela mostra base 1).
+@derive(Copy, Eq, Ord, Hash)
+pub struct PageNo { priv index: u32 }
+
+pub fn PageNo.first() -> PageNo { PageNo { index: 0 } }
+
+pub fn PageNo.from_index(i: u32) -> PageNo { PageNo { index: i } }
+
+pub fn PageNo.index(p: PageNo) -> u32 { p.index }
+
+// PDF user space, 1 unidade = 1 pt.
+@derive(Copy)
+pub struct MediaBox { pub width: f32, pub height: f32 }
+
+@derive(Copy)
+pub struct Viewport { pub width: f32, pub height: f32 }
+
+// Escala discreta (milésimos) para a chave de cache ser exata.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Scale { priv thousandths: u16 }
+
+pub fn Scale.from_factor(f: f32) -> Scale {
+    let q = (f * 1000.0).round().clamp(1.0, 65000.0)
+    Scale { thousandths: q.to_u16() }
+}
+
+pub fn Scale.factor(s: Scale) -> f32 { s.thousandths.to_f32() / 1000.0 }

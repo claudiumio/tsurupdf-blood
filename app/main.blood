@@ -1,0 +1,36 @@
+namespace tsuro
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } { run() }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    register_fonts(mut sh)
+    let roles = Roles.dark()
+    let icons = Icons {
+        open: upload_icon(mut sh, "folder-open", roles.label, ICON_PX),
+        find: upload_icon(mut sh, "search", roles.label, ICON_PX),
+        print: upload_icon(mut sh, "print", roles.label, ICON_PX),
+        sign: upload_icon(mut sh, "signature", roles.label, ICON_PX),
+        more: upload_icon(mut sh, "more-vertical", roles.label, ICON_PX),
+    }
+    let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
+    let screen = Screen.new(Tokens.from_roles(roles), icons)
+    ui.Window.run_app(mut sh, mut scene, mut screen, 16u64)
+    0u8
+}
+
+fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(FACE_REGULAR, "assets/fonts/Inter-Regular.ttf", 0u8)
+    let _ = sh.font(FACE_MEDIUM, "assets/fonts/Inter-Medium.ttf", 0u8)
+    let _ = sh.font(FACE_SEMIBOLD, "assets/fonts/Inter-SemiBold.ttf", 0u8)
+    let _ = sh.font(FACE_BOLD, "assets/fonts/Inter-Bold.ttf", 0u8)
+}
+
+test "page no is zero based" {
+    assert PageNo.first().index() == 0
+    assert PageNo.from_index(4).index() == 4
+}

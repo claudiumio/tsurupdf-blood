@@ -1,0 +1,40 @@
+namespace tsuro
+
+fn vp(width: f32, height: f32) -> Viewport { Viewport { width, height } }
+
+fn box_(width: f32, height: f32) -> MediaBox { MediaBox { width, height } }
+
+test "width zoom uses media box" {
+    let scale = Zoom.Width.scale(vp(800.0, 600.0), box_(400.0, 800.0))
+    assert (scale.factor() - 2.0).abs() < 0.002
+}
+
+fn percent(z: Zoom, avail: Viewport, media: MediaBox) -> i32 { (z.factor(avail, media) * 100.0).round().to_i32() }
+
+test "open zoom caps width fit at 100" {
+    let avail = vp(1026.0 - 8.0 - 2.0 * 24.0, 776.0)
+    let a4 = box_(595.2756, 841.8898)
+    assert percent(Zoom.Width, avail, a4) == 163
+    assert percent(Zoom.Open, avail, a4) == 100
+    let wide = box_(1190.5512, 841.8898)
+    let factor = Zoom.Open.factor(avail, wide)
+    assert factor < 1.0 && factor > 0.8
+}
+
+test "manual zoom clamps between 25 and 800 percent" {
+    assert ZoomFactor.new(0.1).get() == 0.25
+    assert ZoomFactor.new(9.0).get() == 8.0
+    assert ZoomFactor.new(1.5).get() == 1.5
+}
+
+test "page zoom fits the taller axis" {
+    let avail = vp(800.0, 400.0)
+    let media = box_(400.0, 800.0)
+    assert (Zoom.Page.factor(avail, media) - 0.5).abs() < 0.002
+}
+
+test "scale rounds to thousandths and keeps a nonzero floor" {
+    let s = Scale.from_factor(0.0001)
+    assert s.factor() == 0.001
+    assert Scale.from_factor(1.23456).factor() == 1.235
+}

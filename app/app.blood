@@ -1,0 +1,116 @@
+namespace tsuro
+
+pub const WINDOW_TITLE: str = "TsuruPDF"
+pub const WINDOW_W: f32 = 960.0
+pub const WINDOW_H: f32 = 600.0
+
+// Inter registrada em main.blood nos quartos faces de usuário.
+pub const FACE_REGULAR: u8 = ui.FACE_USER
+pub const FACE_MEDIUM: u8 = ui.FACE_USER + 1u8
+pub const FACE_SEMIBOLD: u8 = ui.FACE_USER + 2u8
+pub const FACE_BOLD: u8 = ui.FACE_USER + 3u8
+
+const TEXT_PT: f32 = 13.0
+const TITLE_PT: f32 = 15.0
+const TOOLBAR_H: f32 = 44.0
+const ICON_BOX: f32 = 16.0
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Open
+    Find
+    Print
+    Sign
+    More
+}
+
+pub struct Icons {
+    pub open: ui.ImageId
+    pub find: ui.ImageId
+    pub print: ui.ImageId
+    pub sign: ui.ImageId
+    pub more: ui.ImageId
+}
+
+pub struct Screen {
+    tokens: Tokens
+    icons: Icons
+}
+
+pub fn Screen.new(move tokens: Tokens, move icons: Icons) -> Screen {
+    Screen { tokens, icons }
+}
+
+impl ui.App<Msg> for Screen {
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let _ = s
+        let _ = msg
+        let _ = cmds
+    }
+
+    fn draw(s: Screen, mut v: ui.View<Msg>) {
+        let t = s.tokens
+        let root = v.style(ui.Style { bg: .Some(t.bg) })
+        v.col("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
+            v.row("toolbar", ui.Box {
+                style: v.style(ui.Style { bg: .Some(t.chrome), color: .Some(t.ink) }),
+                w: .Fill,
+                h: .Fixed(TOOLBAR_H),
+                pad: ui.Insets.xy(12.0, 0.0),
+                gap: 2.0,
+                align: .Center,
+            }) { mut v =>
+                v.text("brand", WINDOW_TITLE, v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+                v.spacer("push", .Fill, .Fixed(1.0))
+                icon_button(mut v, t, "open", s.icons.open, Msg.Open)
+                icon_button(mut v, t, "find", s.icons.find, Msg.Find)
+                icon_button(mut v, t, "print", s.icons.print, Msg.Print)
+                icon_button(mut v, t, "sign", s.icons.sign, Msg.Sign)
+                icon_button(mut v, t, "more", s.icons.more, Msg.More)
+            }
+            v.rect("rule", ui.Box {
+                style: v.style(ui.Style { bg: .Some(t.line) }),
+                w: .Fill,
+                h: .Fixed(1.0),
+            })
+            v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                v.text("empty_title", "Nenhum PDF aberto", v.style(ui.Style {
+                    font: ui.Font.sized(TITLE_PT, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+                v.text("empty_hint", "Abra um arquivo para ler, anotar e imprimir", v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                    color: .Some(t.muted),
+                }))
+            }
+        }
+    }
+}
+
+fn icon_button<Msg: Copy>(
+    mut v: ui.View<Msg>,
+    t: Tokens,
+    key: str,
+    image: ui.ImageId,
+    move msg: Msg,
+) {
+    let button = v.style(ui.Style {
+        hover_bg: .Some(t.hover),
+        pressed_bg: .Some(t.line),
+        radius: 6.0,
+    })
+    v.row(key, ui.Box {
+        style: button,
+        w: .Hug,
+        h: .Hug,
+        pad: ui.Insets.all(7.0),
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        v.on_click(move msg)
+        v.image(key, ui.Size { w: ICON_BOX, h: ICON_BOX }, image)
+    }
+}

@@ -1,0 +1,78 @@
+namespace tsuro
+
+fn labels(entries: [Option<str>]) -> PageLabels {
+    let out = Vec.new<Option<str>>()
+    for entry in entries { out.push(entry.clone()) }
+    PageLabels.from_labels(move out)
+}
+
+test "roman label is shown with physical position" {
+    let l = labels([.Some("i"), .Some("ii"), .Some("iii")])
+    assert l.display(PageNo.from_index(1)) == "ii"
+    assert l.titled(PageNo.from_index(1)) == "ii · 2"
+}
+
+test "absent labels keep base one positions" {
+    let l = PageLabels.empty()
+    assert !l.has_any()
+    assert l.display(PageNo.first()) == "1"
+    assert l.titled(PageNo.from_index(4)) == "5"
+    assert l.find("2", 5) == PageQuery.Page(PageNo.from_index(1))
+}
+
+test "query hits a unique label" {
+    let l = labels([.Some("i"), .Some("ii"), .Some("iii")])
+    assert l.find("iii", 3) == PageQuery.Page(PageNo.from_index(2))
+    // Caixa não se junta: "III" não é "iii".
+    assert l.find("III", 3) == PageQuery.NotFound
+}
+
+test "numeric query that is also a label is ambiguous" {
+    let l = labels([.None, .None, .Some("7"), .None])
+    assert l.find("7", 4) == PageQuery.Ambiguous { physical: .Some(PageNo.from_index(3)), labels: [PageNo.from_index(2)] }
+    assert l.find("p7", 4) == PageQuery.Page(PageNo.from_index(3))
+    assert l.find("l7", 4) == PageQuery.Page(PageNo.from_index(2))
+}
+
+test "numeric query agreeing with its label is not ambiguous" {
+    let l = labels([.Some("1"), .Some("2")])
+    assert l.find("2", 2) == PageQuery.Page(PageNo.from_index(1))
+}
+
+test "repeated label lists every physical candidate" {
+    let l = labels([.Some("i"), .Some("i"), .Some("iii")])
+    assert l.find("i", 3) == PageQuery.Ambiguous { physical: .None, labels: [PageNo.first(), PageNo.from_index(1)] }
+}
+
+test "labels differing only in case stay distinct" {
+    let l = labels([.None, .Some("i"), .None, .Some("I")])
+    assert l.find("i", 4) == PageQuery.Page(PageNo.from_index(1))
+    assert l.find("I", 4) == PageQuery.Page(PageNo.from_index(3))
+}
+
+test "invalid labels fall back to physical position" {
+    let long = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    let l = labels([.Some("\u{1}"), .Some(long.clone()), .Some("  "), .Some("iv")])
+    assert l.display(PageNo.first()) == "1"
+    assert l.display(PageNo.from_index(1)) == "2"
+    assert l.display(PageNo.from_index(2)) == "3"
+    assert l.label(PageNo.first()).is_none()
+    assert l.find("\u{1}", 4) == PageQuery.NotFound
+    assert l.find(long, 4) == PageQuery.NotFound
+    assert l.find("iv", 4) == PageQuery.Page(PageNo.from_index(3))
+}
+
+test "physical query clamps like before" {
+    let l = PageLabels.empty()
+    assert l.find("0", 3) == PageQuery.Page(PageNo.first())
+    assert l.find("9999", 3) == PageQuery.Page(PageNo.from_index(2))
+    assert l.find("p9999", 3) == PageQuery.Page(PageNo.from_index(2))
+    assert l.find("  ", 3) == PageQuery.NotFound
+    assert l.find("abc", 3) == PageQuery.NotFound
+    assert l.find("l2", 3) == PageQuery.NotFound
+}
+
+test "label prefix with repeated label stays ambiguous" {
+    let l = labels([.Some("1"), .Some("1")])
+    assert l.find("l1", 2) == PageQuery.Ambiguous { physical: .None, labels: [PageNo.first(), PageNo.from_index(1)] }
+}
