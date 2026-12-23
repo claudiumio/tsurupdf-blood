@@ -1,0 +1,32 @@
+namespace sumi
+
+test "ascii85 decodes full and final partial groups" {
+    let hello = ascii85_decode("87cURDZ~>", 100u64)?
+    assert std.text.from_utf8_lossy(hello.view_of()) == "Hello"
+    let zeros = ascii85_decode("z~>", 100u64)?
+    assert zeros.len() == 4u64
+    let partial = ascii85_decode("87cURD]j~>", 100u64)?
+    assert partial.len() == 5u64
+}
+
+test "ascii85 rejects bad input and respects the limit" {
+    let bad = try { ascii85_decode("v~>", 100u64)?; true } catch { _ => false }
+    assert !bad
+    let capped = try { ascii85_decode("87cURDZ~>", 4u64)?; true } catch { _ => false }
+    assert !capped
+}
+
+test "ascii hex decodes with odd nibble and ignores whitespace" {
+    let out = ascii_hex_decode("48 65 6c 6c 6f 2>", 100u64)?
+    assert std.text.from_utf8_lossy(out.view_of()) == "Hello "
+    let bad = try { ascii_hex_decode("4g>", 100u64)?; true } catch { _ => false }
+    assert !bad
+}
+
+test "decode stream handles ASCII85 plus Flate content filter" {
+    let filtered = render_page(A85_FLATE_PDF, 0u64, 1.0)?
+    let inside = rp_pixel(filtered, 5u64, 5u64)
+    assert inside.r > 200u8 && inside.g < 30u8 && inside.b < 30u8
+    let outside = rp_pixel(filtered, 0u64, 0u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}

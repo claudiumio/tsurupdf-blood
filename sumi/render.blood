@@ -98,7 +98,7 @@ fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: 
     match pdf.arena_get(doc.arena, crid) {
         .Stream { dict, data_src: .Main, data_start, data_len } => {
             let raw = data[data_start..(data_start + data_len)]
-            let bytes = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)?
+            let bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
             out.push_bytes(bytes.view_of())
         },
         .Array { start, len } => {
@@ -110,7 +110,7 @@ fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: 
                 match pdf.arena_get(doc.arena, rid) {
                     .Stream { dict, data_src: .Main, data_start, data_len } => {
                         let raw = data[data_start..(data_start + data_len)]
-                        let bytes = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)?
+                        let bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
                         out.push_bytes(bytes.view_of())
                         out.push_byte('\n')
                     },
@@ -400,7 +400,7 @@ fn run_stream(
                                             .None => resources,
                                         }
                                         let raw = data[data_start..(data_start + data_len)]
-                                        let decoded = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, raw, pdf.MAX_STREAM_DECODE)?
+                                        let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
                                         let saved_gs = gs
                                         gs.ctm = Matrix.multiply(fm, gs.ctm)
                                         run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, depth + 1u64)?
