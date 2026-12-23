@@ -1,0 +1,187 @@
+namespace tsuro
+
+// Open picker model: entry filtering/sorting, labels and selection movement.
+// Pure: directory reads and document loads stay at the edge in main.blood.
+
+pub const OPEN_PANEL_W: f32 = 620.0
+pub const OPEN_LIST_H: f32 = 300.0
+pub const OPEN_ROW_H: f32 = 30.0
+
+@derive(Eq, Copy)
+pub enum OpenKind {
+    Parent
+    Dir
+    File
+}
+
+pub struct OpenEntry {
+    pub name: str
+    pub path: str
+    pub kind: OpenKind
+}
+
+/// Case-insensitive `.pdf` suffix.
+pub fn is_pdf_name(name: str) -> bool {
+    std.text.ascii_lower_str(name).ends_with(".pdf")
+}
+
+pub fn is_hidden_name(name: str) -> bool {
+    name.starts_with(".")
+}
+
+/// Parent directory, or None at a root or for relative paths without one.
+pub fn parent_path(dir: str) -> Option<str> {
+    if dir.is_empty() { return .None }
+    let up = try { std.path.parent(dir)? } catch { _ => "" }
+    if up.is_empty() { return .None }
+    .Some(up)
+}
+
+/// Builds the picker rows: parent first, then directories, then PDF files.
+/// Dot-prefixed entries, hidden files, non-PDF files and symlinks/other kinds are skipped.
+/// Directories and files are sorted case-insensitively by name.
+pub fn open_entries(dir: str, listed: Vec<std.sys.DirEntry>) -> Vec<OpenEntry> {
+    let dirs = Vec.new<OpenEntry>()
+    let files = Vec.new<OpenEntry>()
+    for entry in listed {
+        if entry.hidden || is_hidden_name(entry.name) { continue }
+        match entry.kind {
+            std.sys.FileKind.Dir => dirs.push(OpenEntry {
+                name: entry.name.clone(),
+                path: std.path.join(dir, entry.name),
+                kind: OpenKind.Dir,
+            }),
+            std.sys.FileKind.File => {
+                if is_pdf_name(entry.name) {
+                    files.push(OpenEntry {
+                        name: entry.name.clone(),
+                        path: std.path.join(dir, entry.name),
+                        kind: OpenKind.File,
+                    })
+                }
+            }
+            _ => ()
+        }
+    }
+    dirs.sort_by(|a: OpenEntry, b: OpenEntry| -> std.Ordering {
+        compare_open_names(a.name, b.name)
+    })
+    files.sort_by(|a: OpenEntry, b: OpenEntry| -> std.Ordering {
+        compare_open_names(a.name, b.name)
+    })
+    let out = Vec.new<OpenEntry>()
+    if parent_path(dir) is .Some(up) {
+        out.push(OpenEntry { name: "..", path: up, kind: OpenKind.Parent })
+    }
+    for entry in move dirs { out.push(entry) }
+    for entry in move files { out.push(entry) }
+    out
+}
+
+fn compare_open_names(a: str, b: str) -> std.Ordering {
+    std.text.cmp(std.text.ascii_lower_str(a), std.text.ascii_lower_str(b))
+}
+
+pub fn open_entry_label(entry: OpenEntry) -> str {
+    match entry.kind {
+        OpenKind.Parent => "..".clone(),
+        OpenKind.Dir => "${entry.name}/",
+        OpenKind.File => entry.name.clone(),
+    }
+}
+
+/// Moves the selected row by `delta`, clamped to `0..total-1` (0 when empty).
+pub fn move_open_selection(current: u64, total: u64, delta: i64) -> u64 {
+    if total == 0u64 { return 0u64 }
+    let next = std.num.clamp(current.to_i64() + delta, 0i64, (total - 1u64).to_i64())
+    next.to_u64()
+}
+
+/// Opens the modal picker and asks the main loop to list the working directory.
+pub fn Screen.open_picker(mut s: Screen) {
+    if s.open_dialog { return }
+    s.open_dialog = true
+    s.open_dir = ""
+    s.open_entries = Vec.new<OpenEntry>()
+    s.open_selected = 0u64
+    s.open_error = .None
+    s.open_file_request = .None
+    s.open_list_request = .Some(".")
+    s.dirty = true
+}
+
+/// Closes the picker and drops any pending filesystem request.
+pub fn Screen.close_picker(mut s: Screen) {
+    if !s.open_dialog { return }
+    s.open_dialog = false
+    s.open_dir = ""
+    s.open_entries = Vec.new<OpenEntry>()
+    s.open_selected = 0u64
+    s.open_error = .None
+    s.open_list_request = .None
+    s.open_file_request = .None
+    s.dirty = true
+}
+
+/// Installs a directory listing produced by the main loop.
+pub fn Screen.finish_open_listing(mut s: Screen, dir: str, move entries: Vec<OpenEntry>) {
+    if !s.open_dialog { return }
+    s.open_dir = dir.clone()
+    s.open_entries = entries
+    s.open_selected = 0u64
+    s.open_error = .None
+    s.dirty = true
+}
+
+/// Keeps the current listing visible and shows a directory read failure inside the picker.
+pub fn Screen.fail_open_listing(mut s: Screen, dir: str) {
+    if !s.open_dialog { return }
+    s.open_error = .Some("Não foi possível listar \"${dir}\".")
+    s.dirty = true
+}
+
+pub fn Screen.move_open(mut s: Screen, delta: i64) {
+    if !s.open_dialog { return }
+    let next = move_open_selection(s.open_selected, s.open_entries.len(), delta)
+    if next != s.open_selected {
+        s.open_selected = next
+        s.dirty = true
+    }
+}
+
+pub fn Screen.enter_open_selected(mut s: Screen) {
+    let index = s.open_selected
+    s.choose_open_entry(index)
+}
+
+/// Requests a directory listing for parent/directory rows, or a document load for a file row.
+pub fn Screen.choose_open_entry(mut s: Screen, index: u64) {
+    if !s.open_dialog || index >= s.open_entries.len() { return }
+    let kind = s.open_entries[index].kind
+    let path = s.open_entries[index].path.clone()
+    match kind {
+        OpenKind.Parent => s.request_open_dir(move path),
+        OpenKind.Dir => s.request_open_dir(move path),
+        OpenKind.File => {
+            s.open_list_request = .None
+            s.open_file_request = .Some(move path)
+            s.open_error = .None
+            s.dirty = true
+        }
+    }
+}
+
+fn Screen.request_open_dir(mut s: Screen, move path: str) {
+    s.open_file_request = .None
+    s.open_list_request = .Some(move path)
+    s.open_error = .None
+    s.dirty = true
+}
+
+pub fn Screen.take_open_list_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.open_list_request, .None)
+}
+
+pub fn Screen.take_open_file_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.open_file_request, .None)
+}

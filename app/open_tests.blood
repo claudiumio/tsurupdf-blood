@@ -1,0 +1,197 @@
+namespace tsuro
+
+fn ot_dir(name: str, hidden: bool) -> std.sys.DirEntry {
+    std.sys.DirEntry { name: name.clone(), kind: std.sys.FileKind.Dir, hidden }
+}
+
+fn ot_file(name: str) -> std.sys.DirEntry {
+    std.sys.DirEntry { name: name.clone(), kind: std.sys.FileKind.File, hidden: false }
+}
+
+test "open picker filters listing to parent, dirs and pdfs sorted" {
+    assert is_pdf_name("guia.pdf") && is_pdf_name("GUIA.PDF") && is_pdf_name("Guia.Pdf")
+    assert !is_pdf_name("guia.txt") && !is_pdf_name("pdf") && !is_pdf_name("guia.pdf.bak")
+    assert is_hidden_name(".git") && !is_hidden_name("git")
+
+    let listed = Vec.new<std.sys.DirEntry>()
+    listed.push(ot_dir("zeta", false))
+    listed.push(ot_dir("Alpha", false))
+    listed.push(ot_dir(".git", false))
+    listed.push(ot_dir("Hidden", true))
+    listed.push(ot_file("b.pdf"))
+    listed.push(ot_file("A.PDF"))
+    listed.push(ot_file("notes.txt"))
+    listed.push(std.sys.DirEntry { name: "link.pdf", kind: std.sys.FileKind.Symlink, hidden: false })
+    let entries = open_entries("/docs", listed)
+    assert entries.len() == 5u64
+    assert entries[0u64].kind is OpenKind.Parent && entries[0u64].path == "/"
+    assert entries[1u64].name == "Alpha" && entries[1u64].kind is OpenKind.Dir
+    assert entries[1u64].path == "/docs/Alpha" && open_entry_label(entries[1u64]) == "Alpha/"
+    assert entries[2u64].name == "zeta"
+    assert entries[3u64].name == "A.PDF" && entries[3u64].kind is OpenKind.File
+    assert entries[4u64].name == "b.pdf" && entries[4u64].path == "/docs/b.pdf"
+    assert open_entry_label(entries[0u64]) == ".."
+
+    let no_parent = open_entries("/", Vec.new<std.sys.DirEntry>())
+    assert no_parent.is_empty()
+    let only_parent = open_entries("/docs", Vec.new<std.sys.DirEntry>())
+    assert only_parent.len() == 1u64 && only_parent[0u64].kind is OpenKind.Parent
+}
+
+test "open picker parent path and selection movement" {
+    match parent_path("/tmp/x.pdf") {
+        .Some(p) => assert p == "/tmp",
+        .None => assert false,
+    }
+    match parent_path("/tmp") {
+        .Some(p) => assert p == "/",
+        .None => assert false,
+    }
+    assert parent_path("/") is .None
+    assert parent_path(".") is .None
+    assert parent_path("") is .None
+
+    assert move_open_selection(0u64, 0u64, 1i64) == 0u64
+    assert move_open_selection(0u64, 3u64, -1i64) == 0u64
+    assert move_open_selection(0u64, 3u64, 1i64) == 1u64
+    assert move_open_selection(2u64, 3u64, 1i64) == 2u64
+    assert move_open_selection(5u64, 3u64, -1i64) == 2u64
+}
+
+test "open picker ignores missing rows and empty movement" {
+    let s = bare_screen()
+    s.open_dialog = true
+    s.choose_open_entry(0u64)
+    assert s.open_list_request is .None && s.open_file_request is .None
+    s.move_open(1i64)
+    assert s.open_selected == 0u64
+}
+
+test "open picker choice requests directory or file exclusively" {
+    let s = bare_screen()
+    s.open_dialog = true
+    let entries = Vec.new<OpenEntry>()
+    entries.push(OpenEntry { name: "..", path: "/", kind: OpenKind.Parent })
+    entries.push(OpenEntry { name: "samples", path: "/samples", kind: OpenKind.Dir })
+    entries.push(OpenEntry { name: "a.pdf", path: "/a.pdf", kind: OpenKind.File })
+    s.open_entries = move entries
+
+    s.choose_open_entry(2u64)
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/a.pdf",
+        .None => assert false,
+    }
+    assert s.open_list_request is .None
+
+    s.choose_open_entry(0u64)
+    match s.take_open_list_request() {
+        .Some(path) => assert path == "/",
+        .None => assert false,
+    }
+    assert s.open_file_request is .None
+
+    s.choose_open_entry(1u64)
+    match s.take_open_list_request() {
+        .Some(path) => assert path == "/samples",
+        .None => assert false,
+    }
+}
+
+test "open picker modal opens, navigates and closes through Scene input" {
+    let s = bare_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 111u32 }, mods: ui.Mods { cmd: true } })
+    assert s.open_dialog
+    match s.take_open_list_request() {
+        .Some(request) => assert request == ".",
+        .None => assert false,
+    }
+
+    let listed = Vec.new<std.sys.DirEntry>()
+    listed.push(ot_dir("samples", false))
+    listed.push(ot_file("a.pdf"))
+    s.finish_open_listing("/work", open_entries("/work", listed))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    assert s.open_entries.len() == 3u64 && s.open_selected == 0u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    assert !s.find_open
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+    assert s.open_selected == 1u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+    assert s.open_selected == 2u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Up, mods: ui.Mods {} })
+    assert s.open_selected == 1u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    match s.take_open_list_request() {
+        .Some(request) => assert request == "/work/samples",
+        .None => assert false,
+    }
+
+    let listed2 = Vec.new<std.sys.DirEntry>()
+    listed2.push(ot_file("guia.pdf"))
+    s.finish_open_listing("/work/samples", open_entries("/work/samples", listed2))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    assert s.open_entries.len() == 2u64 && s.open_selected == 0u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/work/samples/guia.pdf",
+        .None => assert false,
+    }
+    assert s.open_dialog
+
+    let doc = Vec.new<u8>()
+    doc.push(37u8)
+    s.adopt_document("guia.pdf", move doc, 1u64, PageLabels.empty())
+    assert !s.open_dialog && s.open_entries.is_empty() && s.filename == "guia.pdf"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 111u32 }, mods: ui.Mods { cmd: true } })
+    assert s.open_dialog
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.open_dialog && s.open_list_request is .None && s.open_file_request is .None
+}
+
+test "adopting a document resets pages, find, selection and dialog state" {
+    let s = bare_screen()
+    s.filename = "old.pdf"
+    s.data.push(1u8)
+    s.pages = 3u64
+    let labels = Vec.new<Option<str>>()
+    labels.push(.Some("i"))
+    s.labels = PageLabels.from_labels(labels)
+    s.page = PageNo.from_index(2)
+    s.rendered_page = .Some(PageNo.from_index(1))
+    s.find_open = true
+    s.find_field.set("needle")
+    s.find_hits.push(FindHit { page: 0u32, rect: sumi.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
+    s.find_current = 1u64
+    s.error = .Some("old error")
+    s.open_dialog = true
+    s.open_dir = "/old"
+    s.open_error = .Some("old list error")
+    s.open_entries.push(OpenEntry { name: "x", path: "/old/x", kind: OpenKind.File })
+    s.open_list_request = .Some("/old")
+    s.open_file_request = .Some("/old/x.pdf")
+
+    let doc = Vec.new<u8>()
+    doc.push(42u8)
+    s.adopt_document("novo.pdf", move doc, 2u64, PageLabels.empty())
+    assert s.filename == "novo.pdf"
+    assert s.pages == 2u64 && s.data.len() == 1u64 && s.data[0u64] == 42u8
+    assert s.page.index() == 0u32
+    assert s.rendered_page is .None
+    assert !s.find_open && s.find_field.value == "" && s.find_hits.is_empty() && s.find_current == 0u64
+    assert s.labels.longest_chars() == 0u64
+    assert s.error is .None
+    assert !s.open_dialog && s.open_dir == "" && s.open_entries.is_empty() && s.open_error is .None
+    assert s.open_list_request is .None && s.open_file_request is .None
+    assert s.dirty
+}

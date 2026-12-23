@@ -21,6 +21,11 @@ const ICON_BOX: f32 = 16.0
 
 pub enum Msg {
     Open
+    OpenChoose { index: u64 }
+    OpenUp
+    OpenDown
+    OpenEnter
+    OpenCancel
     Find
     FindClose
     FindNext
@@ -74,6 +79,13 @@ pub struct Screen {
     rendered_page: Option<PageNo>
     rendered_scale: Scale
     dirty: bool
+    open_dialog: bool
+    open_dir: str
+    open_entries: Vec<OpenEntry>
+    open_selected: u64
+    open_error: Option<str>
+    open_list_request: Option<str>
+    open_file_request: Option<str>
     find_open: bool
     find_field: ui.TextField
     find_hits: Vec<FindHit>
@@ -104,6 +116,13 @@ pub fn Screen.new(
         rendered_page: .None,
         rendered_scale: Scale.from_factor(1.0),
         dirty: false,
+        open_dialog: false,
+        open_dir: "",
+        open_entries: Vec.new<OpenEntry>(),
+        open_selected: 0u64,
+        open_error: .None,
+        open_list_request: .None,
+        open_file_request: .None,
         find_open: false,
         find_field: ui.TextField {},
         find_hits: Vec.new<FindHit>(),
@@ -161,6 +180,15 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .FitPage => s.go_zoom(Zoom.Page),
         .FitWidth => s.go_zoom(Zoom.Width),
+        .Open => {
+            s.open_picker()
+            cmds.focus(ui.Id.none())
+        },
+        .OpenChoose { index } => s.choose_open_entry(index),
+        .OpenUp => s.move_open(-1i64),
+        .OpenDown => s.move_open(1i64),
+        .OpenEnter => s.enter_open_selected(),
+        .OpenCancel => s.close_picker(),
         .Find => s.open_find(mut cmds),
         .FindClose => s.close_find(mut cmds),
         .FindNext => s.step_find(true),
@@ -183,7 +211,7 @@ pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.find_open = true
     s.find_field.select_all()
     s.invalidate_render()
-    cmds.focus(ui.key("window").child("find_bar").child("find_row").child("find_input"))
+    cmds.focus(ui.key("window").child("content").child("find_bar").child("find_row").child("find_input"))
 }
 
 pub fn Screen.close_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
@@ -216,33 +244,64 @@ pub fn Screen.step_find(mut s: Screen, forward: bool) {
     s.invalidate_render()
 }
 
+/// Installs a loaded document and resets all viewer and find state tied to the old one.
+pub fn Screen.adopt_document(
+    mut s: Screen,
+    filename: str,
+    move data: Vec<u8>,
+    pages: u64,
+    move labels: PageLabels,
+) {
+    s.filename = filename.clone()
+    s.data = data
+    s.pages = pages
+    s.labels = labels
+    s.page = PageNo.first()
+    s.media = MediaBox { width: 612.0, height: 792.0 }
+    s.factor = 0.0
+    s.rendered_page = .None
+    s.find_open = false
+    s.find_field.set("")
+    s.find_hits = Vec.new<FindHit>()
+    s.find_current = 0u64
+    s.error = .None
+    if s.open_dialog { s.close_picker() }
+    s.dirty = true
+}
+
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let root = v.style(ui.Style { bg: .Some(t.bg) })
-    v.col("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
-        bind_keys(mut v, s.find_open)
-        toolbar(mut v, s)
-        if s.find_open { find_bar(mut v, s) }
-        v.rect("rule", ui.Box {
-            style: v.style(ui.Style { bg: .Some(t.line) }),
-            w: .Fill,
-            h: .Fixed(RULE_H),
-        })
-        stage(mut v, s)
-        v.rect("status_rule", ui.Box {
-            style: v.style(ui.Style { bg: .Some(t.line) }),
-            w: .Fill,
-            h: .Fixed(RULE_H),
-        })
-        status_bar(mut v, s)
+    v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box.fill()) { mut v =>
+            bind_keys(mut v, s.find_open, s.open_dialog)
+            toolbar(mut v, s)
+            if s.find_open { find_bar(mut v, s) }
+            v.rect("rule", ui.Box {
+                style: v.style(ui.Style { bg: .Some(t.line) }),
+                w: .Fill,
+                h: .Fixed(RULE_H),
+            })
+            stage(mut v, s)
+            v.rect("status_rule", ui.Box {
+                style: v.style(ui.Style { bg: .Some(t.line) }),
+                w: .Fill,
+                h: .Fixed(RULE_H),
+            })
+            status_bar(mut v, s)
+        }
+        if s.open_dialog { open_modal(mut v, s) }
     }
 }
 
-fn bind_keys(mut v: ui.View<Msg>, find_open: bool) {
+fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
+    if picker_open { return }
     let plain = ui.Mods {}
     let cmd = ui.Mods { cmd: true }
     let ctrl = ui.Mods { ctrl: true }
     let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Char { ch: 111u32 }, cmd, Msg.Open)
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ctrl, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.Find)
     v.key(ui.KeyIn.Char { ch: 102u32 }, ctrl, Msg.Find)
     v.key(ui.KeyIn.Char { ch: 45u32 }, cmd, Msg.ZoomOut)
@@ -299,7 +358,7 @@ fn toolbar(mut v: ui.View<Msg>, s: Screen) {
         icon_button(mut v, t, "fit_page", s.icons.fit_page, "Ajustar à página", has_doc, Msg.FitPage)
         icon_button(mut v, t, "fit_width", s.icons.fit_width, "Ajustar à largura", has_doc, Msg.FitWidth)
         v.spacer("push", .Fill, .Fixed(1.0))
-        icon_button(mut v, t, "open", s.icons.open, "Abrir (em breve)", false, Msg.Open)
+        icon_button(mut v, t, "open", s.icons.open, "Abrir", true, Msg.Open)
         icon_button(mut v, t, "find", s.icons.find, "Buscar", has_doc, Msg.Find)
         icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, Msg.Print)
         icon_button(mut v, t, "sign", s.icons.sign, "Assinar (em breve)", false, Msg.Sign)
@@ -331,6 +390,159 @@ fn find_bar(mut v: ui.View<Msg>, s: Screen) {
                     color: .Some(t.muted),
                 }))
             }
+        }
+    }
+}
+
+fn open_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.bg.with_alpha(0.72))
+    })
+    v.stack("open_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("open_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.OpenCancel)
+        v.decorative()
+        v.col("open_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.elevated)
+                border_w: 1.0
+                border: .Some(t.line)
+                radius: 8.0
+                pad: ui.Insets.all(20.0)
+            })
+            v.col("open_panel", ui.Box {
+                style: panel,
+                w: .Fixed(OPEN_PANEL_W),
+                h: .Hug,
+                gap: 12.0,
+            }) { mut v =>
+                bind_open_keys(mut v)
+                v.describe_dialog()
+                v.text("open_title", "Abrir PDF", v.style(ui.Style {
+                    font: ui.Font.sized(TITLE_PT, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+                open_path(mut v, s)
+                open_list(mut v, s)
+                if s.open_error is .Some(message) {
+                    v.text("open_error", message, v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.danger),
+                    }))
+                }
+                open_footer(mut v, t)
+            }
+        }
+    }
+}
+
+fn bind_open_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.OpenCancel)
+    v.key(ui.KeyIn.Up, plain, Msg.OpenUp)
+    v.key(ui.KeyIn.Down, plain, Msg.OpenDown)
+    v.key(ui.KeyIn.Enter, plain, Msg.OpenEnter)
+}
+
+fn open_path(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let label = if s.open_dir.is_empty() { "…" } else { s.open_dir }
+    v.text("open_path", label, v.style(ui.Style {
+        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+        color: .Some(t.muted),
+    }))
+}
+
+fn open_list(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let count = s.open_entries.len()
+    if count == 0u64 {
+        let message = if s.open_list_request is .Some(_) {
+            "Carregando…"
+        } else {
+            "Nenhum PDF encontrado nesta pasta."
+        }
+        v.col("open_empty", ui.Box {
+            w: .Fill, h: .Fixed(OPEN_LIST_H), align: .Center, justify: .Center,
+        }) { mut v =>
+            v.text("open_empty_label", message, v.style(ui.Style {
+                font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                color: .Some(t.muted),
+            }))
+        }
+        return
+    }
+    v.scroll("open_list", ui.Box {
+        w: .Fill,
+        h: .Fixed(OPEN_LIST_H),
+        gap: 2.0,
+    }) { mut v =>
+        for i in 0..count {
+            open_row(mut v, t, s, i)
+        }
+    }
+}
+
+fn open_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
+    let selected = index == s.open_selected
+    let label = open_entry_label(s.open_entries[index])
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(t.accent_bg) } else { .None },
+        hover_bg: .Some(t.hover),
+        pressed_bg: .Some(t.line),
+        radius: 6.0,
+    })
+    v.row_ix(index, ui.Box {
+        style: style,
+        w: .Fill,
+        h: .Fixed(OPEN_ROW_H),
+        pad: ui.Insets.xy(10.0, 0.0),
+        align: .Center,
+        gap: 8.0,
+    }) { mut v =>
+        v.on_click(Msg.OpenChoose { index })
+        v.text("open_row_label", label, v.style(ui.Style {
+            font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            color: .Some(if selected { t.accent } else { t.ink }),
+        }))
+    }
+}
+
+fn open_footer(mut v: ui.View<Msg>, t: Tokens) {
+    v.row("open_footer", ui.Box {
+        w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+    }) { mut v =>
+        v.text("open_hint", "↑/↓ navegar · Enter abrir · Esc fechar", v.style(ui.Style {
+            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+            color: .Some(t.faint),
+        }))
+        v.spacer("open_push", .Fill, .Fixed(1.0))
+        let button = v.style(ui.Style {
+            bg: .Some(t.hover),
+            hover_bg: .Some(t.line),
+            pressed_bg: .Some(t.muted),
+            radius: 6.0,
+        })
+        v.row("open_cancel", ui.Box {
+            style: button,
+            w: .Hug,
+            h: .Hug,
+            pad: ui.Insets.xy(14.0, 7.0),
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.on_click(Msg.OpenCancel)
+            v.text("open_cancel_label", "Cancelar", v.style(ui.Style {
+                font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                color: .Some(t.ink),
+            }))
         }
     }
 }

@@ -36,10 +36,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
-    load_doc(mut screen, path)
+    if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
     let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
+        service_open_requests(mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
         let dirty = screen.take_dirty()
@@ -67,27 +68,40 @@ fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     let _ = sh.font(FACE_BOLD, "assets/fonts/Inter-Bold.ttf", 0u8)
 }
 
-/// Reads and validates the PDF; errors land on the screen state, never crash.
-fn load_doc(mut s: Screen, path: str) needs { std.sys.Fs } {
-    s.filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
+/// Satisfies picker filesystem requests from the pure Screen state.
+fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
+    if s.take_open_file_request() is .Some(path) {
+        if load_doc(mut s, path) is .Some(message) {
+            s.open_error = .Some(message)
+            s.dirty = true
+        }
+    }
+    if s.take_open_list_request() is .Some(request) {
+        let dir = try { std.sys.Fs.resolve(request)? } catch { _ => request.clone() }
+        let listed = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => {
+            s.fail_open_listing(dir)
+            return
+        } }
+        let entries = open_entries(dir, listed)
+        s.finish_open_listing(dir, move entries)
+    }
+}
+
+/// Reads and validates the PDF; returns an error message without touching the screen on failure.
+fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
+    let filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
-        s.error = .Some("Não foi possível abrir \"${path}\".")
-        return
+        return .Some("Não foi possível abrir \"${path}\".")
     } }
     let pages = try { sumi.page_count(bytes.view_of())? } catch { _ => {
-        s.error = .Some("O arquivo não é um PDF válido.")
-        return
+        return .Some("O arquivo não é um PDF válido.")
     } }
     if pages == 0u64 {
-        s.error = .Some("O PDF não tem páginas.")
-        return
+        return .Some("O PDF não tem páginas.")
     }
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
-    s.data = bytes
-    s.pages = pages
-    s.labels = PageLabels.from_labels(entries)
-    s.error = .None
-    s.dirty = true
+    s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
+    .None
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
