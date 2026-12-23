@@ -1,0 +1,67 @@
+namespace sumi
+
+// PDF text strings shared by annotations and the outline. Arena strings already
+// have literal/hex escapes decoded; the bytes are PDFDocEncoding/ASCII, UTF-16BE
+// with a FE FF BOM, or UTF-8 with an EF BB BF BOM.
+
+fn pdf_span_text(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> str {
+    let b = std.bytes.Bytes.new()
+    pdf.push_span(mut b, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    let raw = b.view_of()
+    let n = raw.len()
+    if n >= 2u64 && raw[0] == 0xFEu8 && raw[1] == 0xFFu8 {
+        return pdf_utf16be_to_utf8(raw[2..n])
+    }
+    if n >= 3u64 && raw[0] == 0xEFu8 && raw[1] == 0xBBu8 && raw[2] == 0xBFu8 {
+        return std.text.from_utf8_lossy(raw[3..n])
+    }
+    let utf8 = std.bytes.Bytes.new()
+    utf8.push_bytes(raw)
+    let text = try { std.bytes.Bytes.into_str(move utf8)? } catch { _ => return pdf_latin1_to_utf8(raw) }
+    text
+}
+
+// PDFDocEncoding is Latin-1 outside two small ranges with its own glyphs.
+fn pdf_latin1_to_utf8(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in raw { out.push_scalar(pdfdoc_cp(b)) }
+    out.into_str_lossy()
+}
+
+fn pdfdoc_cp(b: u8) -> u32 {
+    let low = [0x02D8u32, 0x02C7u32, 0x02C6u32, 0x02D9u32, 0x02DDu32, 0x02DBu32, 0x02DAu32, 0x02DCu32]
+    let high = [
+        0x2022u32, 0x2020u32, 0x2021u32, 0x2026u32, 0x2014u32, 0x2013u32, 0x0192u32, 0x2044u32,
+        0x2039u32, 0x203Au32, 0x2212u32, 0x2030u32, 0x201Eu32, 0x201Cu32, 0x201Du32, 0x2018u32,
+        0x2019u32, 0x201Au32, 0x2122u32, 0xFB01u32, 0xFB02u32, 0x0141u32, 0x0152u32, 0x0160u32,
+        0x0178u32, 0x017Du32, 0x0131u32, 0x0142u32, 0x0153u32, 0x0161u32, 0x017Eu32, 0xFFFDu32,
+        0x20ACu32,
+    ]
+    let v = b.to_u32()
+    if b >= 0x18u8 && b <= 0x1Fu8 { return low[(v - 0x18u32).to_u64()] }
+    if b >= 0x80u8 && b <= 0xA0u8 { return high[(v - 0x80u32).to_u64()] }
+    if b == 0x7Fu8 { return 0xFFFDu32 }
+    v
+}
+
+fn pdf_utf16be_to_utf8(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = raw.len()
+    let _ = loop (i: u64 = 0u64) {
+        if i + 2u64 > n { break 0u64 }
+        let unit = (raw[i].to_u32() << 8u32) | raw[i + 1u64].to_u32()
+        if unit >= 0xD800u32 && unit <= 0xDBFFu32 && i + 4u64 <= n {
+            let lo = (raw[i + 2u64].to_u32() << 8u32) | raw[i + 3u64].to_u32()
+            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                let cp = 0x10000u32 + ((unit - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+                out.push_scalar(cp)
+                continue(i + 4u64)
+            }
+        }
+        // Unpaired surrogates are not Unicode scalars; emit the replacement char.
+        let safe = if unit >= 0xD800u32 && unit <= 0xDFFFu32 { 0xFFFDu32 } else { unit }
+        out.push_scalar(safe)
+        continue(i + 2u64)
+    }
+    out.into_str_lossy()
+}

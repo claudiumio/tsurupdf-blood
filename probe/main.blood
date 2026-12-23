@@ -4,10 +4,12 @@ namespace probe
 //   probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts]
 //   probe <input.pdf> --text <page>
 //   probe <input.pdf> --find <query>
+//   probe <input.pdf> --outline
 pub enum ProbeCommand {
     Render { output: str, page: u64, zoom: f32, fonts: bool },
     Text { page: u64 },
     Find { query: str },
+    Outline,
 }
 
 pub struct ProbeArgs {
@@ -25,7 +27,7 @@ fn arg_error_text(err: ArgError) -> str {
     }
 }
 
-const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query>"
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline"
 
 pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() == 0u64 { fail .Msg { text: USAGE } }
@@ -38,6 +40,10 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() >= 2u64 && args[1] == "--find" {
         if args.len() != 3u64 { fail .Msg { text: "usage: probe <input.pdf> --find <query>" } }
         return ProbeArgs { input, command: .Find { query: args[2].clone() } }
+    }
+    if args.len() >= 2u64 && args[1] == "--outline" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --outline" } }
+        return ProbeArgs { input, command: .Outline }
     }
     if args.len() < 2u64 { fail .Msg { text: USAGE } }
     let output = args[1].clone()
@@ -107,6 +113,14 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
                 }
             }
             say("pages=${count} query=\"${query}\" total=${total}\n")
+            0u8
+        },
+        .Outline => {
+            let items = try { sumi.outline(data.view_of(), count)? } catch { err => return bad("outline: ${err}") }
+            for item in items {
+                say("depth=${item.depth} page=${item.page} title=${item.title}\n")
+            }
+            say("pages=${count} items=${items.len()}\n")
             0u8
         },
         .Render { output, page, zoom, fonts } => {

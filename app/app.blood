@@ -29,7 +29,8 @@ const BUTTON_BOX: f32 = 28.0
 const SMALL_BUTTON: f32 = 24.0
 const CONTROL_H: f32 = 28.0
 const SEARCH_W: f32 = 196.0
-const SIDE_TAB_W: f32 = 101.0
+const SIDE_TAB_W: f32 = 66.0
+const OUTLINE_INDENT: f32 = 12.0
 const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 
@@ -130,6 +131,7 @@ pub struct Screen {
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
+    outline: Vec<sumi.OutlineItem>
 }
 
 pub fn Screen.new(
@@ -176,6 +178,7 @@ pub fn Screen.new(
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
+        outline: Vec.new<sumi.OutlineItem>(),
     }
 }
 
@@ -239,7 +242,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dirty = true
         },
         .SideTab { tab } => {
-            if tab < 2u64 && tab != s.side_tab {
+            if tab < 3u64 && tab != s.side_tab {
                 s.side_tab = tab
                 s.dirty = true
             }
@@ -452,6 +455,7 @@ pub fn Screen.adopt_document(
     s.marks = Vec.new<Mark>()
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
+    s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
     s.error = .None
     if s.open_dialog { s.close_picker() }
     s.dirty = true
@@ -783,10 +787,10 @@ fn sidebar(mut v: ui.View<Msg>, s: Screen) {
             color: .Some(t.muted),
         }))
         side_tabs(mut v, s)
-        if s.side_tab == 0u64 {
-            thumb_list(mut v, s)
-        } else {
-            marks_list(mut v, s)
+        match s.side_tab {
+            0u64 => thumb_list(mut v, s),
+            1u64 => outline_list(mut v, s),
+            _ => marks_list(mut v, s),
         }
     }
 }
@@ -802,7 +806,8 @@ fn side_tabs(mut v: ui.View<Msg>, s: Screen) {
         align: .Center,
     }) { mut v =>
         side_tab(mut v, t, "pages_tab", "Páginas", s.side_tab == 0u64, 0u64)
-        side_tab(mut v, t, "marks_tab", "Marcações", s.side_tab == 1u64, 1u64)
+        side_tab(mut v, t, "outline_tab", "Sumário", s.side_tab == 1u64, 1u64)
+        side_tab(mut v, t, "marks_tab", "Marcações", s.side_tab == 2u64, 2u64)
     }
 }
 
@@ -882,6 +887,46 @@ fn thumb_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
         }
         v.text("thumb_label", label, v.style(ui.Style {
             font: ui.Font.sized(STATUS_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            color: .Some(if selected { t.ink } else { t.muted }),
+        }))
+    }
+}
+
+fn outline_list(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    if s.outline.is_empty() {
+        v.col("outline_empty", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0),
+        }) { mut v =>
+            v.text("outline_empty_label", "Este documento não tem sumário.", v.style(ui.Style {
+                font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                color: .Some(t.muted),
+            }))
+        }
+        return
+    }
+    v.scroll("outline_list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..s.outline.len() {
+            outline_row(mut v, t, s, i)
+        }
+    }
+}
+
+fn outline_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
+    let item = s.outline[index]
+    let selected = s.page.index().to_u64() == item.page
+    v.row_ix(index, ui.Box {
+        style: v.style(ui.Style { hover_bg: .Some(t.hover), pressed_bg: .Some(t.line), radius: 6.0 }),
+        w: .Fill,
+        h: .Fixed(26.0),
+        pad: ui.Insets { left: 8.0 + OUTLINE_INDENT * item.depth.to_f32(), top: 0.0, right: 8.0, bottom: 0.0, specified: true },
+        gap: 6.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.OpenPage { index: item.page })
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, item.title)
+        v.text("outline_title", item.title, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
             color: .Some(if selected { t.ink } else { t.muted }),
         }))
     }

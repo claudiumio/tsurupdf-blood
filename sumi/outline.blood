@@ -1,0 +1,240 @@
+namespace sumi
+
+// /Outlines as PDF defines them: a tree of titled items, each pointing at a page
+// through /Dest or a /GoTo action. `page` is 0-based; `depth` is the nesting level
+// so the UI can indent. Named destinations resolve through /Dests and /Names.
+
+pub struct OutlineItem {
+    pub title: str
+    pub page: u64
+    pub depth: u64,
+}
+
+const OL_MAX_ITEMS: u64 = 2048u64
+const OL_MAX_DEPTH: u64 = 24u64
+
+fn ol_key(data: [u8], doc: pdf.Doc, obj: pdf.ObjId, key: str) -> Option<pdf.ObjId> {
+    pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), obj, key)
+}
+
+fn ol_index_of(page_nums: Vec<u32>, num: u32) -> Option<u64> {
+    let i = 0u64
+    for p in page_nums {
+        if p == num { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+// A destination array starts with a page reference or a direct page number.
+fn ol_page_of(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId, page_nums: Vec<u32>, page_count: u64) -> Option<u64> fails { pdf.Error } {
+    match pdf.arena_get(doc.arena, item) {
+        .Ref { num, .. } => ol_index_of(page_nums, num),
+        .Int(k) => {
+            if k < 0i64 { return .None }
+            let p = k.to_u64()
+            if p < page_count { .Some(p) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+fn ol_array_dest(data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, page_nums: Vec<u32>, page_count: u64) -> Option<u64> fails { pdf.Error } {
+    let arr = pdf.resolve_obj(data, mut doc, raw)?
+    match pdf.arena_get(doc.arena, arr) {
+        .Array { start, len } => {
+            if len == 0u32 { return .None }
+            let item = doc.arena.items()[start.to_u64()]
+            ol_page_of(data, mut doc, item, page_nums, page_count)?
+        },
+        _ => .None,
+    }
+}
+
+fn ol_named_dest(data: [u8], mut doc: pdf.Doc, name: str, names: Vec<(str, pdf.ObjId)>, page_nums: Vec<u32>, page_count: u64) -> Option<u64> fails { pdf.Error } {
+    for entry in names {
+        if entry.0 == name {
+            return ol_array_dest(data, mut doc, entry.1, page_nums, page_count)?
+        }
+    }
+    .None
+}
+
+// Destination of one outline item: /Dest, or the /D of a /GoTo action.
+fn ol_dest_of(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<pdf.ObjId> fails { pdf.Error } {
+    match ol_key(data, doc, item, "Dest") {
+        .Some(raw) => .Some(raw),
+        .None => match ol_key(data, doc, item, "A") {
+            .Some(action_raw) => {
+                let action = pdf.resolve_obj(data, mut doc, action_raw)?
+                match ol_key(data, doc, action, "D") {
+                    .Some(raw) => .Some(raw),
+                    .None => .None,
+                }
+            },
+            .None => .None,
+        },
+    }
+}
+
+fn ol_target_page(
+    data: [u8],
+    mut doc: pdf.Doc,
+    item: pdf.ObjId,
+    names: Vec<(str, pdf.ObjId)>,
+    page_nums: Vec<u32>,
+    page_count: u64,
+) -> Option<u64> fails { pdf.Error } {
+    let .Some(raw) = ol_dest_of(data, mut doc, item)? else { return .None }
+    let dest = pdf.resolve_obj(data, mut doc, raw)?
+    match pdf.arena_get(doc.arena, dest) {
+        .Array { .. } => ol_array_dest(data, mut doc, dest, page_nums, page_count)?,
+        .Str(sp) | .Name(sp) => {
+            let name = pdf_span_text(data, doc, sp)
+            ol_named_dest(data, mut doc, name, names, page_nums, page_count)?
+        },
+        _ => .None,
+    }
+}
+
+// One destination name tree: /Names pairs and/or /Kids, recursively.
+fn ol_names_walk(data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, depth: u64, mut out: Vec<(str, pdf.ObjId)>) fails { pdf.Error } {
+    if depth > OL_MAX_DEPTH || out.len() >= OL_MAX_ITEMS { return }
+    let node = pdf.resolve_obj(data, mut doc, raw)?
+    if ol_key(data, doc, node, "Names") is .Some(pairs_raw) {
+        let pairs = pdf.resolve_obj(data, mut doc, pairs_raw)?
+        match pdf.arena_get(doc.arena, pairs) {
+            .Array { start, len } => {
+                let s = start.to_u64()
+                let n = len.to_u64()
+                let _ = loop (at: u64 = 0u64) {
+                    if at + 1u64 >= n { break at }
+                    let key_item = doc.arena.items()[s + at]
+                    let val = doc.arena.items()[s + at + 1u64]
+                    let key = pdf.resolve_obj(data, mut doc, key_item)?
+                    match pdf.arena_get(doc.arena, key) {
+                        .Str(sp) | .Name(sp) => out.push((pdf_span_text(data, doc, sp), val)),
+                        _ => {}
+                    }
+                    continue(at + 2u64)
+                }
+            },
+            _ => {}
+        }
+    }
+    if ol_key(data, doc, node, "Kids") is .Some(kids_raw) {
+        let kids = pdf.resolve_obj(data, mut doc, kids_raw)?
+        match pdf.arena_get(doc.arena, kids) {
+            .Array { start, len } => {
+                let s = start.to_u64()
+                for k in 0..len.to_u64() {
+                    let kid = doc.arena.items()[s + k]
+                    ol_names_walk(data, mut doc, kid, depth + 1u64, mut out)?
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+// Every named destination the catalog knows: legacy /Dests and the /Names tree.
+fn ol_collect_names(data: [u8], mut doc: pdf.Doc, catalog: pdf.ObjId, mut out: Vec<(str, pdf.ObjId)>) fails { pdf.Error } {
+    if ol_key(data, doc, catalog, "Dests") is .Some(dests_raw) {
+        let dests = pdf.resolve_obj(data, mut doc, dests_raw)?
+        match pdf.arena_get(doc.arena, dests) {
+            .Dict { start, len } => {
+                let s = start.to_u64()
+                for k in 0..len.to_u64() {
+                    let entry = doc.arena.entries()[s + k]
+                    out.push((pdf_span_text(data, doc, entry.key), entry.val))
+                }
+            },
+            _ => {}
+        }
+    }
+    if ol_key(data, doc, catalog, "Names") is .Some(names_raw) {
+        let names = pdf.resolve_obj(data, mut doc, names_raw)?
+        if ol_key(data, doc, names, "Dests") is .Some(tree) {
+            ol_names_walk(data, mut doc, tree, 0u64, mut out)?
+        }
+    }
+}
+
+fn ol_chain(data: [u8], mut doc: pdf.Doc, first: pdf.ObjId, mut out: Vec<pdf.ObjId>) fails { pdf.Error } {
+    let _ = loop (cur: pdf.ObjId = first, n: u64 = 0u64) {
+        if n >= OL_MAX_ITEMS { break n }
+        out.push(cur)
+        let node = pdf.resolve_obj(data, mut doc, cur)?
+        let .Some(next) = ol_key(data, doc, node, "Next") else { break n }
+        continue(next, n + 1u64)
+    }
+}
+
+fn ol_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
+    for s in seen {
+        if s == id { return true }
+    }
+    seen.push(id)
+    false
+}
+
+pub fn outline(data: [u8], page_count: u64) -> Vec<OutlineItem> fails { pdf.Error } {
+    let out: Vec<OutlineItem> = Vec.new<OutlineItem>()
+    let doc = pdf.parse_doc(data)?
+    let .Some((root_num, _gen)) = doc.root_ref else { return out }
+    let root_id = pdf.get_obj(data, mut doc, root_num)?
+    let root = pdf.resolve_obj(data, mut doc, root_id)?
+    let .Some(outlines_raw) = ol_key(data, doc, root, "Outlines") else { return out }
+    let outlines = pdf.resolve_obj(data, mut doc, outlines_raw)?
+    let .Some(first) = ol_key(data, doc, outlines, "First") else { return out }
+    let pages = pdf.collect_pages(data, mut doc)?
+    let page_nums: Vec<u32> = []
+    for p in pages { page_nums.push(p.obj_num) }
+    let names: Vec<(str, pdf.ObjId)> = []
+    ol_collect_names(data, mut doc, root, mut names)?
+    let stack: Vec<(pdf.ObjId, u64)> = []
+    stack.push((first, 0u64))
+    let seen: Vec<pdf.ObjId> = []
+    let _ = loop (guard: u64 = 0u64) {
+        if stack.is_empty() || out.len() >= OL_MAX_ITEMS || guard >= OL_MAX_ITEMS * 4u64 { break guard }
+        let (item_raw, depth) = stack.pop() ?? (first, 0u64)
+        let item = pdf.resolve_obj(data, mut doc, item_raw)?
+        if !ol_seen(mut seen, item) {
+            let title = match ol_key(data, doc, item, "Title") {
+                .Some(raw) => {
+                    let t = pdf.resolve_obj(data, mut doc, raw)?
+                    match pdf.arena_get(doc.arena, t) {
+                        .Str(sp) | .Name(sp) => pdf_span_text(data, doc, sp),
+                        _ => "",
+                    }
+                },
+                .None => "",
+            }
+            match ol_target_page(data, mut doc, item, names, page_nums, page_count)? {
+                .Some(page) => {
+                    if page < page_count && !title.is_empty() {
+                        out.push(OutlineItem { title, page, depth })
+                    }
+                },
+                .None => {}
+            }
+            if ol_key(data, doc, item, "Next") is .Some(next) {
+                stack.push((next, depth))
+            }
+            if depth + 1u64 <= OL_MAX_DEPTH {
+                if ol_key(data, doc, item, "First") is .Some(first_kid) {
+                    let kids: Vec<pdf.ObjId> = []
+                    ol_chain(data, mut doc, first_kid, mut kids)?
+                    let _ = loop (at: u64 = kids.len()) {
+                        if at == 0u64 { break at }
+                        let k = at - 1u64
+                        stack.push((kids[k], depth + 1u64))
+                        continue(k)
+                    }
+                }
+            }
+        }
+        continue(guard + 1u64)
+    }
+    out
+}

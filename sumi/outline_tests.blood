@@ -1,0 +1,91 @@
+namespace sumi
+
+fn ot_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn ot_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn ot_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        ot_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two pages, a nested outline and every destination flavour: array of refs,
+/// a legacy /Dests dict name and a /Names tree name, plus a UTF-16BE title.
+fn ot_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(ot_obj("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Dests 9 0 R /Names 10 0 R >>"))
+    objs.push(ot_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(ot_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>"))
+    objs.push(ot_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>"))
+    objs.push(ot_obj("<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 3 >>"))
+    objs.push(ot_obj("<< /Title (Um) /Parent 5 0 R /Next 7 0 R /First 8 0 R /Dest [3 0 R /XYZ 0 200 0] >>"))
+    objs.push(ot_obj("<< /Title (Dois) /Parent 5 0 R /Prev 6 0 R /A << /S /GoTo /D (legado) >> >>"))
+    objs.push(ot_obj("<< /Title <FEFF0055006D002E0031> /Parent 6 0 R /Dest (arvore) >>"))
+    objs.push(ot_obj("<< /legado [4 0 R /Fit] >>"))
+    objs.push(ot_obj("<< /Dests 11 0 R >>"))
+    objs.push(ot_obj("<< /Names [(arvore) [4 0 R /XYZ 0 0 0]] >>"))
+    ot_pdf(objs)
+}
+
+fn ot_doc_no_outline() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(ot_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(ot_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(ot_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>"))
+    ot_pdf(objs)
+}
+
+test "outline keeps document order, nesting and destination pages" {
+    let doc = ot_doc()
+    let items = outline(doc.view_of(), 2u64)?
+    assert items.len() == 3u64
+    assert items[0u64].title == "Um" && items[0u64].page == 0u64 && items[0u64].depth == 0u64
+    assert items[1u64].title == "Um.1" && items[1u64].page == 1u64 && items[1u64].depth == 1u64
+    assert items[2u64].title == "Dois" && items[2u64].page == 1u64 && items[2u64].depth == 0u64
+}
+
+test "outline is empty without /Outlines and rejects a broken file" {
+    let doc = ot_doc_no_outline()
+    assert outline(doc.view_of(), 1u64)?.is_empty()
+    let ok = try {
+        outline("not a pdf", 1u64)?
+        true
+    } catch { _ => false }
+    assert !ok
+}

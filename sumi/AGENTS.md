@@ -13,7 +13,14 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 
 ## Files
 
-- `lib.blood` — package entry and public API; currently `page_count(data: [u8]) -> u64 fails { pdf.Error }`, which parses the document and counts the collected pages.
+- `lib.blood` — package entry; `page_count(data: [u8]) -> u64 fails { pdf.Error }` parses the document and counts the collected pages.
+- `outline.blood` — `/Outlines` parsing: `OutlineItem { title, page, depth }` and `outline(data, page_count)`, resolving `/Dest`, `/GoTo` actions and named destinations (`/Dests`, `/Names` name trees).
+- `pdftext.blood` — `pdf_span_text`: PDF text strings as PDFDocEncoding, UTF-16BE with BOM or UTF-8, shared by annotations and the outline.
+- `page_labels.blood` — `/PageLabels` number tree: style, prefix and start number per physical page.
+- `annot.blood`, `annot_draw.blood` — page annotations: parsing (highlight, underline, strikeout, ink, shapes, text) and painting, with `/AP` appearance streams.
+- `extract.blood`, `text.blood`, `font.blood` — text extraction, hit testing and search matchers; fonts, encodings and ToUnicode.
+- `stream.blood`, `image.blood` — stream filters (Flate, ASCII85, ASCIIHex, RunLength, LZW, predictors) and image XObjects.
+- `render.blood` — page renderer: content tokens, graphics state, paths, text, forms, images, clipping.
 - `geometry.blood` — `Point`, `Rect`, `Matrix` and the page matrix.
 - `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.
 - `content.blood` — `Token` and the pure content-stream tokenizer (`parse_tokens`).
@@ -22,7 +29,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `text.blood`, `font.blood` — TrueType parsing, encodings/ToUnicode and shared font helpers.
 - `extract.blood` — page text extraction (`extract_text`, `TextChar`), search counts (`find_text`) and highlight rectangles (`match_rects`, `find_matches`).
 - `annot.blood`, `annot_draw.blood` — page annotation parsing and drawing.
-- `sumi_tests.blood`, `geometry_tests.blood`, `path_tests.blood`, `content_tests.blood`, `raster_tests.blood` — tests, same namespace.
+- `*_tests.blood` — one test file per module, same namespace.
 
 ## Commands
 

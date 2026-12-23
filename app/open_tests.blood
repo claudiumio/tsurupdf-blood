@@ -149,6 +149,7 @@ test "open picker modal opens, navigates and closes through Scene input" {
     doc.push(37u8)
     s.adopt_document("guia.pdf", move doc, 1u64, PageLabels.empty())
     assert !s.open_dialog && s.open_entries.is_empty() && s.filename == "guia.pdf"
+    assert s.outline.is_empty() && s.side_tab == 0u64
     w.invalidate()
     let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
 

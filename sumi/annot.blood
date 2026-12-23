@@ -57,50 +57,12 @@ fn an_num_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<f32> fails {
     }
 }
 
-// Arena strings already have literal/hex escapes decoded; PDF text strings are
-// PDFDocEncoding/ASCII, UTF-16BE with a FE FF BOM, or UTF-8 with an EF BB BF BOM.
-fn an_span_text(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> str {
-    let b = std.bytes.Bytes.new()
-    pdf.push_span(mut b, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
-    let raw = b.view_of()
-    let n = raw.len()
-    if n >= 2u64 && raw[0] == 0xFEu8 && raw[1] == 0xFFu8 {
-        return an_utf16be_to_utf8(raw[2..n])
-    }
-    if n >= 3u64 && raw[0] == 0xEFu8 && raw[1] == 0xBBu8 && raw[2] == 0xBFu8 {
-        return std.text.from_utf8_lossy(raw[3..n])
-    }
-    std.text.from_utf8_lossy(raw)
-}
-
-fn an_utf16be_to_utf8(raw: [u8]) -> str {
-    let out = std.bytes.Bytes.new()
-    let n = raw.len()
-    let _ = loop (i: u64 = 0u64) {
-        if i + 2u64 > n { break 0u64 }
-        let unit = (raw[i].to_u32() << 8u32) | raw[i + 1u64].to_u32()
-        if unit >= 0xD800u32 && unit <= 0xDBFFu32 && i + 4u64 <= n {
-            let lo = (raw[i + 2u64].to_u32() << 8u32) | raw[i + 3u64].to_u32()
-            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
-                let cp = 0x10000u32 + ((unit - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
-                out.push_scalar(cp)
-                continue(i + 4u64)
-            }
-        }
-        // Unpaired surrogates are not Unicode scalars; emit the replacement char.
-        let safe = if unit >= 0xD800u32 && unit <= 0xDFFFu32 { 0xFFFDu32 } else { unit }
-        out.push_scalar(safe)
-        continue(i + 2u64)
-    }
-    out.into_str_lossy()
-}
-
 fn an_dict_text(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
     let raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
     let .Some(vid) = raw else { return .None }
     let rid = pdf.resolve_obj(data, mut doc, vid)?
     match pdf.arena_get(doc.arena, rid) {
-        .Str(sp) | .Name(sp) => .Some(an_span_text(data, doc, sp)),
+        .Str(sp) | .Name(sp) => .Some(pdf_span_text(data, doc, sp)),
         _ => .None,
     }
 }

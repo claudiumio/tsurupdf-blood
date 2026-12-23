@@ -131,8 +131,11 @@ test "sidebar toggles, tabs switch and thumbnail rows open pages" {
     assert s.pages_open
     app_step(mut w, s)
 
-    app_click(mut w, mut s, sidebar.child("side_tabs").child("marks_tab"))
+    app_click(mut w, mut s, sidebar.child("side_tabs").child("outline_tab"))
     assert s.side_tab == 1u64
+    app_step(mut w, s)
+    app_click(mut w, mut s, sidebar.child("side_tabs").child("marks_tab"))
+    assert s.side_tab == 2u64
     app_step(mut w, s)
     app_click(mut w, mut s, sidebar.child("side_tabs").child("pages_tab"))
     assert s.side_tab == 0u64
@@ -140,4 +143,17 @@ test "sidebar toggles, tabs switch and thumbnail rows open pages" {
 
     app_click(mut w, mut s, sidebar.child("thumb_list").index(1u64))
     assert s.page.index() == 1u32
+}
+
+test "outline tab lists entries and a row opens its page" {
+    let s = bare_screen()
+    s.pages = 4u64
+    s.outline.push(sumi.OutlineItem { title: "Capítulo 1", page: 2u64, depth: 0u64 })
+    s.outline.push(sumi.OutlineItem { title: "Seção 1.1", page: 3u64, depth: 1u64 })
+    s.side_tab = 1u64
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    let list = ui.key("window").child("content").child("body").child("sidebar").child("outline_list")
+    app_click(mut w, mut s, list.index(1u64))
+    assert s.page.index() == 3u32
 }
