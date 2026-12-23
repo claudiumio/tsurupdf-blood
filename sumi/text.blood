@@ -1,0 +1,939 @@
+namespace sumi
+
+// PDF text: font resources (embedded TrueType via FontFile2, or the standard 14
+// fallback faces), WinAnsi / Differences / ToUnicode code mapping, AFM widths for
+// standard fonts, and glyph outline emission through the existing path rasterizer.
+
+@derive(Copy)
+pub struct TextState {
+    pub font_size: f32,
+    pub char_space: f32,
+    pub word_space: f32,
+    pub h_scale: f32,
+    pub leading: f32,
+    pub rise: f32,
+    pub render_mode: i64,
+}
+
+fn TextState.new() -> TextState {
+    TextState {
+        font_size: 0.0,
+        char_space: 0.0,
+        word_space: 0.0,
+        h_scale: 1.0,
+        leading: 0.0,
+        rise: 0.0,
+        render_mode: 0i64,
+    }
+}
+
+@derive(Copy, Eq)
+enum StdKind { Other, Helvetica, HelveticaBold, Courier, Times, TimesBold }
+
+struct LoadedFont {
+    face_idx: i64,
+    widths: Vec<f32>,
+    first_char: i64,
+    cp_table: Vec<u32>,
+    std_kind: StdKind,
+    direct_code: bool,
+}
+
+struct FontBank {
+    faces: Vec<Face>,
+    fonts: Vec<LoadedFont>,
+    keys: Vec<(pdf.ObjId, i64)>,
+    regular_face: i64,
+    bold_face: i64,
+}
+
+fn FontBank.new(regular: [u8], bold: [u8]) -> FontBank {
+    let faces = Vec.new<Face>()
+    let regular_face: i64 = -1
+    let bold_face: i64 = -1
+    if regular.len() > 0u64 {
+        match Face.parse(regular) {
+            .Some(f) => {
+                regular_face = faces.len().to_i64()
+                faces.push(f)
+            },
+            .None => {}
+        }
+    }
+    if bold.len() > 0u64 {
+        match Face.parse(bold) {
+            .Some(f) => {
+                bold_face = faces.len().to_i64()
+                faces.push(f)
+            },
+            .None => {}
+        }
+    }
+    FontBank {
+        faces,
+        fonts: Vec.new<LoadedFont>(),
+        keys: Vec.new<(pdf.ObjId, i64)>(),
+        regular_face,
+        bold_face,
+    }
+}
+
+// WinAnsiEncoding byte -> Unicode code point (0x80..0x9F specials + Latin-1).
+pub fn win_ansi_cp(b: u8) -> u32 {
+    if b >= 0x20u8 && b <= 0x7Eu8 { return b.to_u32() }
+    if b == 0xADu8 { return 0x2Du32 }
+    if b >= 0xA0u8 { return b.to_u32() }
+    match b {
+        0x80u8 => 0x20ACu32,
+        0x82u8 => 0x201Au32,
+        0x83u8 => 0x0192u32,
+        0x84u8 => 0x201Eu32,
+        0x85u8 => 0x2026u32,
+        0x86u8 => 0x2020u32,
+        0x87u8 => 0x2021u32,
+        0x88u8 => 0x02C6u32,
+        0x89u8 => 0x2030u32,
+        0x8Au8 => 0x0160u32,
+        0x8Bu8 => 0x2039u32,
+        0x8Cu8 => 0x0152u32,
+        0x8Eu8 => 0x017Du32,
+        0x91u8 => 0x2018u32,
+        0x92u8 => 0x2019u32,
+        0x93u8 => 0x201Cu32,
+        0x94u8 => 0x201Du32,
+        0x95u8 => 0x2022u32,
+        0x96u8 => 0x2013u32,
+        0x97u8 => 0x2014u32,
+        0x98u8 => 0x02DCu32,
+        0x99u8 => 0x2122u32,
+        0x9Au8 => 0x0161u32,
+        0x9Bu8 => 0x203Au32,
+        0x9Cu8 => 0x0153u32,
+        0x9Eu8 => 0x017Eu32,
+        0x9Fu8 => 0x0178u32,
+        _ => b.to_u32(),
+    }
+}
+
+fn hex_digit_u32(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a' + 10u8).to_u32()) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A' + 10u8).to_u32()) }
+    .None
+}
+
+// Glyph name -> Unicode for /Differences (common WinAnsi and Latin-1 names).
+fn glyph_name_cp(name: str) -> Option<u32> {
+    let n = name.len()
+    if n == 0u64 { return .None }
+    if n == 1u64 { return .Some(name.byte(0).to_u32()) }
+    if n == 7u64 && name.byte(0) == 'u' && name.byte(1) == 'n' && name.byte(2) == 'i' {
+        let v = 0u32
+        for i in 3..7u64 {
+            let .Some(d) = hex_digit_u32(name.byte(i)) else { return .None }
+            v = v * 16u32 + d
+        }
+        return .Some(v)
+    }
+    let cp: u32 = match name {
+        "space" => 32u32,
+        "exclam" => 33u32,
+        "quotedbl" => 34u32,
+        "numbersign" => 35u32,
+        "dollar" => 36u32,
+        "percent" => 37u32,
+        "ampersand" => 38u32,
+        "quotesingle" => 39u32,
+        "parenleft" => 40u32,
+        "parenright" => 41u32,
+        "asterisk" => 42u32,
+        "plus" => 43u32,
+        "comma" => 44u32,
+        "hyphen" => 45u32,
+        "period" => 46u32,
+        "slash" => 47u32,
+        "zero" => 48u32,
+        "one" => 49u32,
+        "two" => 50u32,
+        "three" => 51u32,
+        "four" => 52u32,
+        "five" => 53u32,
+        "six" => 54u32,
+        "seven" => 55u32,
+        "eight" => 56u32,
+        "nine" => 57u32,
+        "colon" => 58u32,
+        "semicolon" => 59u32,
+        "less" => 60u32,
+        "equal" => 61u32,
+        "greater" => 62u32,
+        "question" => 63u32,
+        "at" => 64u32,
+        "bracketleft" => 91u32,
+        "backslash" => 92u32,
+        "bracketright" => 93u32,
+        "asciicircum" => 94u32,
+        "underscore" => 95u32,
+        "grave" => 96u32,
+        "braceleft" => 123u32,
+        "bar" => 124u32,
+        "braceright" => 125u32,
+        "asciitilde" => 126u32,
+        "nbspace" => 0xA0u32,
+        "nonbreakingspace" => 0xA0u32,
+        "exclamdown" => 0xA1u32,
+        "cent" => 0xA2u32,
+        "sterling" => 0xA3u32,
+        "currency" => 0xA4u32,
+        "yen" => 0xA5u32,
+        "brokenbar" => 0xA6u32,
+        "section" => 0xA7u32,
+        "dieresis" => 0xA8u32,
+        "copyright" => 0xA9u32,
+        "ordfeminine" => 0xAAu32,
+        "guillemotleft" => 0xABu32,
+        "logicalnot" => 0xACu32,
+        "registered" => 0xAEu32,
+        "macron" => 0xAFu32,
+        "degree" => 0xB0u32,
+        "plusminus" => 0xB1u32,
+        "twosuperior" => 0xB2u32,
+        "threesuperior" => 0xB3u32,
+        "acute" => 0xB4u32,
+        "mu" => 0xB5u32,
+        "paragraph" => 0xB6u32,
+        "periodcentered" => 0xB7u32,
+        "cedilla" => 0xB8u32,
+        "onesuperior" => 0xB9u32,
+        "ordmasculine" => 0xBAu32,
+        "guillemotright" => 0xBBu32,
+        "onequarter" => 0xBCu32,
+        "onehalf" => 0xBDu32,
+        "threequarters" => 0xBEu32,
+        "questiondown" => 0xBFu32,
+        "Agrave" => 0xC0u32,
+        "Aacute" => 0xC1u32,
+        "Acircumflex" => 0xC2u32,
+        "Atilde" => 0xC3u32,
+        "Adieresis" => 0xC4u32,
+        "Aring" => 0xC5u32,
+        "AE" => 0xC6u32,
+        "Ccedilla" => 0xC7u32,
+        "Egrave" => 0xC8u32,
+        "Eacute" => 0xC9u32,
+        "Ecircumflex" => 0xCAu32,
+        "Edieresis" => 0xCBu32,
+        "Igrave" => 0xCCu32,
+        "Iacute" => 0xCDu32,
+        "Icircumflex" => 0xCEu32,
+        "Idieresis" => 0xCFu32,
+        "Eth" => 0xD0u32,
+        "Ntilde" => 0xD1u32,
+        "Ograve" => 0xD2u32,
+        "Oacute" => 0xD3u32,
+        "Ocircumflex" => 0xD4u32,
+        "Otilde" => 0xD5u32,
+        "Odieresis" => 0xD6u32,
+        "multiply" => 0xD7u32,
+        "Oslash" => 0xD8u32,
+        "Ugrave" => 0xD9u32,
+        "Uacute" => 0xDAu32,
+        "Ucircumflex" => 0xDBu32,
+        "Udieresis" => 0xDCu32,
+        "Yacute" => 0xDDu32,
+        "Thorn" => 0xDEu32,
+        "germandbls" => 0xDFu32,
+        "agrave" => 0xE0u32,
+        "aacute" => 0xE1u32,
+        "acircumflex" => 0xE2u32,
+        "atilde" => 0xE3u32,
+        "adieresis" => 0xE4u32,
+        "aring" => 0xE5u32,
+        "ae" => 0xE6u32,
+        "ccedilla" => 0xE7u32,
+        "egrave" => 0xE8u32,
+        "eacute" => 0xE9u32,
+        "ecircumflex" => 0xEAu32,
+        "edieresis" => 0xEBu32,
+        "igrave" => 0xECu32,
+        "iacute" => 0xEDu32,
+        "icircumflex" => 0xEEu32,
+        "idieresis" => 0xEFu32,
+        "eth" => 0xF0u32,
+        "ntilde" => 0xF1u32,
+        "ograve" => 0xF2u32,
+        "oacute" => 0xF3u32,
+        "ocircumflex" => 0xF4u32,
+        "otilde" => 0xF5u32,
+        "odieresis" => 0xF6u32,
+        "divide" => 0xF7u32,
+        "oslash" => 0xF8u32,
+        "ugrave" => 0xF9u32,
+        "uacute" => 0xFAu32,
+        "ucircumflex" => 0xFBu32,
+        "udieresis" => 0xFCu32,
+        "yacute" => 0xFDu32,
+        "thorn" => 0xFEu32,
+        "ydieresis" => 0xFFu32,
+        "quoteleft" => 0x2018u32,
+        "quoteright" => 0x2019u32,
+        "quotedblleft" => 0x201Cu32,
+        "quotedblright" => 0x201Du32,
+        "quotesinglbase" => 0x201Au32,
+        "quotedblbase" => 0x201Eu32,
+        "guilsinglleft" => 0x2039u32,
+        "guilsinglright" => 0x203Au32,
+        "endash" => 0x2013u32,
+        "emdash" => 0x2014u32,
+        "bullet" => 0x2022u32,
+        "ellipsis" => 0x2026u32,
+        "dagger" => 0x2020u32,
+        "daggerdbl" => 0x2021u32,
+        "perthousand" => 0x2030u32,
+        "trademark" => 0x2122u32,
+        "Euro" => 0x20ACu32,
+        "florin" => 0x0192u32,
+        "circumflex" => 0x02C6u32,
+        "tilde" => 0x02DCu32,
+        "OE" => 0x0152u32,
+        "oe" => 0x0153u32,
+        "Scaron" => 0x0160u32,
+        "scaron" => 0x0161u32,
+        "Zcaron" => 0x017Du32,
+        "zcaron" => 0x017Eu32,
+        "Ydieresis" => 0x0178u32,
+        "minus" => 0x2212u32,
+        _ => 0u32,
+    }
+    if cp == 0u32 { .None } else { .Some(cp) }
+}
+
+// --- Standard 14 AFM widths (code 32..126) ---------------------------------
+
+const HELV: [f32; 95] = [
+    278.0, 278.0, 355.0, 556.0, 556.0, 889.0, 667.0, 191.0, 333.0, 333.0, 389.0, 584.0, 278.0, 333.0, 278.0, 278.0,
+    556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 278.0, 278.0, 584.0, 584.0, 584.0, 556.0,
+    1015.0, 667.0, 667.0, 722.0, 722.0, 667.0, 611.0, 778.0, 722.0, 278.0, 500.0, 667.0, 556.0, 833.0, 722.0, 778.0,
+    667.0, 778.0, 722.0, 667.0, 611.0, 722.0, 667.0, 944.0, 667.0, 667.0, 611.0, 278.0, 278.0, 278.0, 469.0, 556.0,
+    333.0, 556.0, 556.0, 500.0, 556.0, 556.0, 278.0, 556.0, 556.0, 222.0, 222.0, 500.0, 222.0, 833.0, 556.0, 556.0,
+    556.0, 556.0, 333.0, 500.0, 278.0, 556.0, 500.0, 722.0, 500.0, 500.0, 500.0, 334.0, 260.0, 334.0, 584.0,
+]
+
+const HELV_BOLD: [f32; 95] = [
+    278.0, 333.0, 474.0, 556.0, 556.0, 889.0, 722.0, 238.0, 333.0, 333.0, 389.0, 584.0, 278.0, 333.0, 278.0, 278.0,
+    556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 556.0, 333.0, 333.0, 584.0, 584.0, 584.0, 611.0,
+    975.0, 722.0, 722.0, 722.0, 722.0, 667.0, 611.0, 778.0, 722.0, 278.0, 556.0, 722.0, 611.0, 833.0, 722.0, 778.0,
+    667.0, 778.0, 722.0, 667.0, 611.0, 722.0, 667.0, 944.0, 667.0, 667.0, 611.0, 333.0, 278.0, 333.0, 584.0, 556.0,
+    333.0, 556.0, 611.0, 556.0, 611.0, 556.0, 333.0, 611.0, 611.0, 278.0, 278.0, 556.0, 278.0, 889.0, 611.0, 611.0,
+    611.0, 611.0, 389.0, 556.0, 333.0, 611.0, 556.0, 778.0, 556.0, 556.0, 500.0, 389.0, 280.0, 389.0, 584.0,
+]
+
+const TIMES: [f32; 95] = [
+    250.0, 333.0, 408.0, 500.0, 500.0, 833.0, 778.0, 180.0, 333.0, 333.0, 500.0, 564.0, 250.0, 333.0, 250.0, 278.0,
+    500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 278.0, 278.0, 564.0, 564.0, 564.0, 444.0,
+    921.0, 722.0, 667.0, 667.0, 722.0, 611.0, 556.0, 722.0, 722.0, 333.0, 389.0, 722.0, 611.0, 889.0, 722.0, 722.0,
+    556.0, 722.0, 667.0, 556.0, 611.0, 722.0, 722.0, 944.0, 722.0, 722.0, 611.0, 333.0, 278.0, 333.0, 469.0, 500.0,
+    333.0, 444.0, 500.0, 444.0, 500.0, 444.0, 333.0, 500.0, 500.0, 278.0, 278.0, 500.0, 278.0, 778.0, 500.0, 500.0,
+    500.0, 500.0, 333.0, 389.0, 278.0, 500.0, 500.0, 722.0, 500.0, 500.0, 444.0, 480.0, 200.0, 480.0, 541.0,
+]
+
+const TIMES_BOLD: [f32; 95] = [
+    250.0, 333.0, 555.0, 500.0, 500.0, 1000.0, 833.0, 278.0, 333.0, 333.0, 500.0, 570.0, 250.0, 333.0, 250.0, 278.0,
+    500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 333.0, 333.0, 570.0, 570.0, 570.0, 500.0,
+    930.0, 722.0, 667.0, 722.0, 722.0, 667.0, 611.0, 778.0, 778.0, 389.0, 500.0, 778.0, 667.0, 944.0, 722.0, 778.0,
+    611.0, 778.0, 722.0, 556.0, 667.0, 722.0, 722.0, 1000.0, 722.0, 722.0, 667.0, 333.0, 278.0, 333.0, 581.0, 500.0,
+    333.0, 500.0, 556.0, 444.0, 556.0, 444.0, 333.0, 500.0, 556.0, 278.0, 333.0, 556.0, 278.0, 833.0, 556.0, 500.0,
+    556.0, 556.0, 444.0, 389.0, 333.0, 556.0, 500.0, 722.0, 500.0, 500.0, 444.0, 394.0, 220.0, 394.0, 520.0,
+]
+
+fn classify_std(base_font: str) -> StdKind {
+    if base_font.contains("Courier") { return .Courier }
+    if base_font.contains("Times") {
+        if base_font.contains("Bold") { return .TimesBold }
+        return .Times
+    }
+    if base_font.contains("Helvetica") || base_font.contains("Arial") {
+        if base_font.contains("Bold") { return .HelveticaBold }
+        return .Helvetica
+    }
+    .Other
+}
+
+fn latin_base(cp: u32) -> u8 {
+    if cp >= 0xC0u32 && cp <= 0xC5u32 { return 'A' }
+    if cp == 0xC7u32 { return 'C' }
+    if cp >= 0xC8u32 && cp <= 0xCBu32 { return 'E' }
+    if cp >= 0xCCu32 && cp <= 0xCFu32 { return 'I' }
+    if cp == 0xD1u32 { return 'N' }
+    if cp >= 0xD2u32 && cp <= 0xD6u32 { return 'O' }
+    if cp >= 0xD9u32 && cp <= 0xDCu32 { return 'U' }
+    if cp == 0xDDu32 || cp == 0x178u32 { return 'Y' }
+    if cp >= 0xE0u32 && cp <= 0xE5u32 { return 'a' }
+    if cp == 0xE7u32 { return 'c' }
+    if cp >= 0xE8u32 && cp <= 0xEBu32 { return 'e' }
+    if cp >= 0xECu32 && cp <= 0xEFu32 { return 'i' }
+    if cp == 0xF1u32 { return 'n' }
+    if cp >= 0xF2u32 && cp <= 0xF6u32 { return 'o' }
+    if cp >= 0xF9u32 && cp <= 0xFCu32 { return 'u' }
+    if cp == 0xFDu32 || cp == 0xFFu32 { return 'y' }
+    0u8
+}
+
+fn std_ascii_width(kind: StdKind, b: u8) -> f32 {
+    if b < 32u8 || b > 126u8 { return -1.0 }
+    let i = (b - 32u8).to_u64()
+    match kind {
+        .Helvetica => HELV[i],
+        .HelveticaBold => HELV_BOLD[i],
+        .Times => TIMES[i],
+        .TimesBold => TIMES_BOLD[i],
+        .Courier => 600.0,
+        .Other => 500.0,
+    }
+}
+
+fn std_width(kind: StdKind, code: u8) -> f32 {
+    if kind is .Courier { return 600.0 }
+    if code >= 32u8 && code <= 126u8 { return std_ascii_width(kind, code) }
+    let base = latin_base(win_ansi_cp(code))
+    if base >= 65u8 && base <= 122u8 {
+        let w = std_ascii_width(kind, base)
+        if w > 0.0 { return w }
+    }
+    match kind {
+        .Helvetica => 556.0,
+        .HelveticaBold => 611.0,
+        .Times => 500.0,
+        .TimesBold => 500.0,
+        .Courier => 600.0,
+        .Other => 500.0,
+    }
+}
+
+// --- ToUnicode CMap parsing -------------------------------------------------
+
+fn skip_ws_bytes(text: [u8], p0: u64) -> u64 {
+    let n = text.len()
+    loop (p: u64 = p0) {
+        if p >= n { break p }
+        let b = text[p]
+        if b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 {
+            continue(p + 1u64)
+        }
+        break p
+    }
+}
+
+fn find_bytes(text: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    let n = text.len()
+    let m = needle.len()
+    if m == 0u64 || m > n { return .None }
+    let last = n - m
+    let found = loop (i: u64 = from) {
+        if i > last { break last + 1u64 }
+        let ok = true
+        for k in 0..m {
+            if text[i + k] != needle[k] {
+                ok = false
+                break
+            }
+        }
+        if ok { break i }
+        continue(i + 1u64)
+    }
+    if found > last { .None } else { .Some(found) }
+}
+
+fn read_angle_hex(text: [u8], p0: u64) -> Option<(u32, u64, u64)> {
+    let n = text.len()
+    let p = skip_ws_bytes(text, p0)
+    if p >= n || text[p] != '<' { return .None }
+    if p + 1u64 < n && text[p + 1u64] == '<' { return .None }
+    let v = 0u32
+    let digits = 0u64
+    let (val, ndig, end) = loop (q: u64 = p + 1u64) {
+        if q >= n { return .None }
+        let b = text[q]
+        if b == '>' { break (v, digits, q + 1u64) }
+        if b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 {
+            continue(q + 1u64)
+        }
+        let .Some(d) = hex_digit_u32(b) else { return .None }
+        if digits >= 8u64 { return .None }
+        v = v * 16u32 + d
+        digits = digits + 1u64
+        continue(q + 1u64)
+    }
+    .Some((val, ndig, end))
+}
+
+fn parse_bfchar_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start: u64) -> u64 {
+    let n = text.len()
+    loop (p: u64 = start, count: u64 = 0u64) {
+        if p >= n || count >= 4096u64 { break p }
+        let q = skip_ws_bytes(text, p)
+        if q >= n || text[q] != '<' { break q }
+        let .Some((src, src_digits, q1)) = read_angle_hex(text, q) else { break q }
+        let .Some((dst, _, q2)) = read_angle_hex(text, q1) else { break q1 }
+        if src_digits <= 2u64 && src <= 255u32 {
+            table[src.to_u64()] = dst
+            mask[src.to_u64()] = 1u8
+        }
+        continue(q2, count + 1u64)
+    }
+}
+
+fn parse_bfrange_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start: u64) -> u64 {
+    let n = text.len()
+    loop (p: u64 = start, count: u64 = 0u64) {
+        if p >= n || count >= 1024u64 { break p }
+        let q = skip_ws_bytes(text, p)
+        if q >= n || text[q] != '<' { break q }
+        let .Some((lo, lo_digits, q1)) = read_angle_hex(text, q) else { break q }
+        let .Some((hi, hi_digits, q2)) = read_angle_hex(text, q1) else { break q1 }
+        let q3 = skip_ws_bytes(text, q2)
+        if q3 >= n { break q3 }
+        let in_range = lo_digits <= 2u64 && hi_digits <= 2u64 && lo <= hi && lo <= 255u32
+        if text[q3] == '<' {
+            let .Some((dst, _, q4)) = read_angle_hex(text, q3) else { break q3 }
+            if in_range {
+                let last = std.num.min<u32>(hi, 255u32)
+                loop (code: u32 = lo, off: u32 = 0u32) {
+                    if code > last { break }
+                    if dst < 0xFFFF0000u32 {
+                        table[code.to_u64()] = dst + off
+                        mask[code.to_u64()] = 1u8
+                    }
+                    continue(code + 1u32, off + 1u32)
+                }
+            }
+            continue(q4, count + 1u64)
+        }
+        if text[q3] == '[' {
+            let next = loop (q: u64 = q3 + 1u64, code: u32 = lo) {
+                let w = skip_ws_bytes(text, q)
+                if w >= n { break w }
+                if text[w] == ']' { break w + 1u64 }
+                if text[w] != '<' { break w }
+                let .Some((dst, _, w1)) = read_angle_hex(text, w) else { break w }
+                if in_range && code <= 255u32 {
+                    table[code.to_u64()] = dst
+                    mask[code.to_u64()] = 1u8
+                }
+                continue(w1, code + 1u32)
+            }
+            continue(next, count + 1u64)
+        }
+        break q3
+    }
+}
+
+fn parse_tounicode(text: [u8]) -> (Vec<u32>, Vec<u8>) {
+    let table = Vec.new<u32>()
+    let mask = Vec.new<u8>()
+    for _ in 0..256u64 {
+        table.push(0u32)
+        mask.push(0u8)
+    }
+    let n = text.len()
+    let sentinel = 0xFFFF_FFFFu64
+    loop (pos: u64 = 0u64, guard: u64 = 0u64) {
+        if pos >= n || guard > 512u64 { break }
+        let pa = find_bytes(text, pos, b"beginbfchar")
+        let pb = find_bytes(text, pos, b"beginbfrange")
+        if pa.is_none() && pb.is_none() { break }
+        let a = pa ?? sentinel
+        let b = pb ?? sentinel
+        if a <= b {
+            let next = parse_bfchar_block(text, mut table, mut mask, a + 11u64)
+            continue(next, guard + 1u64)
+        }
+        let next = parse_bfrange_block(text, mut table, mut mask, b + 12u64)
+        continue(next, guard + 1u64)
+    }
+    (table, mask)
+}
+
+// --- PDF object helpers -----------------------------------------------------
+
+fn tx_dict_name(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Name(sp) => .Some(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)),
+        _ => .None,
+    }
+}
+
+fn tx_dict_int(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: str) -> Option<i64> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Int(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+fn read_array_numbers(data: [u8], mut doc: pdf.Doc, rid: pdf.ObjId) -> Option<Vec<f32>> fails { pdf.Error } {
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return .None }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let items_len = doc.arena.items().len()
+    if n > 100000u64 || s > items_len || n > items_len - s { return .None }
+    let out = Vec.new<f32>()
+    for i in 0..n {
+        let item = doc.arena.items()[s + i]
+        let v = num_of(data, mut doc, item)?
+        match v {
+            .Some(x) => out.push(x),
+            .None => out.push(0.0),
+        }
+    }
+    .Some(out)
+}
+
+fn apply_differences(
+    data: [u8],
+    mut doc: pdf.Doc,
+    dict_id: pdf.ObjId,
+    mut cp_table: Vec<u32>,
+    mut cp_mask: Vec<u8>,
+) fails { pdf.Error } {
+    let .Some(diff_ref) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, "Differences") else {
+        return
+    }
+    let dres = pdf.resolve_obj(data, mut doc, diff_ref)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, dres) else { return }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let items_len = doc.arena.items().len()
+    if s > items_len || n > items_len - s { return }
+    let code: i64 = 0
+    for i in 0..n {
+        let item = doc.arena.items()[s + i]
+        let ires = pdf.resolve_obj(data, mut doc, item)?
+        match pdf.arena_get(doc.arena, ires) {
+            .Int(v) => { code = v },
+            .Name(sp) => {
+                let nm = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+                if code >= 0i64 && code < 256i64 {
+                    match glyph_name_cp(nm) {
+                        .Some(cp) => {
+                            cp_table[code.to_u64()] = cp
+                            cp_mask[code.to_u64()] = 1u8
+                        },
+                        .None => {}
+                    }
+                }
+                code = code + 1i64
+            },
+            _ => {}
+        }
+    }
+}
+
+fn resource_font_dict(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(res_id) = resources else { return .None }
+    let rrid = pdf.resolve_obj(data, mut doc, res_id)?
+    let rdict = match pdf.arena_get(doc.arena, rrid) {
+        .Dict { .. } => rrid,
+        .Stream { dict, .. } => dict,
+        _ => return .None,
+    }
+    let .Some(fref) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rdict, "Font") else { return .None }
+    let frid = pdf.resolve_obj(data, mut doc, fref)?
+    match pdf.arena_get(doc.arena, frid) {
+        .Dict { .. } => .Some(frid),
+        _ => .None,
+    }
+}
+
+fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: FontBank) -> i64 fails { pdf.Error } {
+    let base_font_name = tx_dict_name(data, mut doc, font_dict_id, "BaseFont")?
+    let base_font: str = match base_font_name {
+        .Some(v) => v,
+        .None => "",
+    }
+    let bold = base_font.contains("Bold")
+    let std_kind = classify_std(base_font)
+
+    let face_idx: i64 = -1
+    let direct_code = false
+    let desc_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "FontDescriptor")
+    match desc_opt {
+        .Some(desc_ref) => {
+            let dres = pdf.resolve_obj(data, mut doc, desc_ref)?
+            let ff_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dres, "FontFile2")
+            match ff_opt {
+                .Some(ff_ref) => {
+                    let fres = pdf.resolve_obj(data, mut doc, ff_ref)?
+                    match pdf.arena_get(doc.arena, fres) {
+                        .Stream { dict, data_src: .Main, data_start, data_len } => {
+                            let raw = data[data_start..(data_start + data_len)]
+                            let font_bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+                            match Face.parse(font_bytes.view_of()) {
+                                .Some(face) => {
+                                    if !face.cmap_is_unicode() { direct_code = true }
+                                    let idx = bank.faces.len().to_i64()
+                                    bank.faces.push(face)
+                                    face_idx = idx
+                                },
+                                .None => {}
+                            }
+                        },
+                        _ => {}
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    if face_idx < 0i64 {
+        if bold {
+            face_idx = bank.bold_face
+        } else {
+            face_idx = bank.regular_face
+        }
+    }
+
+    let widths = Vec.new<f32>()
+    let first_fc = tx_dict_int(data, mut doc, font_dict_id, "FirstChar")?
+    let first_char: i64 = match first_fc {
+        .Some(v) => v,
+        .None => 0i64,
+    }
+    let w_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "Widths")
+    match w_opt {
+        .Some(wid_ref) => {
+            let wres = pdf.resolve_obj(data, mut doc, wid_ref)?
+            match read_array_numbers(data, mut doc, wres)? {
+                .Some(ws) => { widths = ws },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+
+    let cp_table = Vec.new<u32>()
+    let cp_mask = Vec.new<u8>()
+    for b in 0..256u64 {
+        cp_table.push(win_ansi_cp(b.to_u8()))
+        cp_mask.push(0u8)
+    }
+    let enc_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "Encoding")
+    match enc_opt {
+        .Some(enc_ref) => {
+            let eres = pdf.resolve_obj(data, mut doc, enc_ref)?
+            match pdf.arena_get(doc.arena, eres) {
+                .Dict { .. } => apply_differences(data, mut doc, eres, mut cp_table, mut cp_mask)?,
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+    let tu_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "ToUnicode")
+    match tu_opt {
+        .Some(tu_ref) => {
+            let tres = pdf.resolve_obj(data, mut doc, tu_ref)?
+            match pdf.arena_get(doc.arena, tres) {
+                .Stream { dict, data_src: .Main, data_start, data_len } => {
+                    let raw = data[data_start..(data_start + data_len)]
+                    let cmap_bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+                    let (tu_tab, tu_mask) = parse_tounicode(cmap_bytes.view_of())
+                    for i in 0..256u64 {
+                        if tu_mask[i] != 0u8 { cp_table[i] = tu_tab[i] }
+                    }
+                },
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+
+    let idx = bank.fonts.len().to_i64()
+    bank.fonts.push(LoadedFont { face_idx, widths, first_char, cp_table, std_kind, direct_code })
+    idx
+}
+
+fn bank_load_font(
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+    name: str,
+    mut bank: FontBank,
+) -> i64 fails { pdf.Error } {
+    let .Some(fdict) = resource_font_dict(data, mut doc, resources)? else { return -1i64 }
+    let .Some(fref) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), fdict, name) else { return -1i64 }
+    let frid = pdf.resolve_obj(data, mut doc, fref)?
+    match pdf.arena_get(doc.arena, frid) {
+        .Dict { .. } => {},
+        _ => return -1i64,
+    }
+    for i in 0..bank.keys.len() {
+        if bank.keys[i].0 == frid { return bank.keys[i].1 }
+    }
+    let idx = load_font(data, mut doc, frid, mut bank)?
+    bank.keys.push((frid, idx))
+    idx
+}
+
+// --- Glyph rendering --------------------------------------------------------
+
+fn bank_face_upem(bank: FontBank, face_idx: i64) -> f32 {
+    if face_idx < 0i64 { return 1000.0 }
+    match bank.faces.get_view(face_idx.to_u64()) {
+        .Some(face) => face.units_per_em().to_f32(),
+        .None => 1000.0,
+    }
+}
+
+fn bank_face_advance(bank: FontBank, face_idx: i64, gid: u16) -> u16 {
+    if face_idx < 0i64 { return 0u16 }
+    match bank.faces.get_view(face_idx.to_u64()) {
+        .Some(face) => face.advance_units(gid),
+        .None => 0u16,
+    }
+}
+
+fn bank_gid(bank: FontBank, font_idx: u64, cp: u32) -> Option<u16> {
+    if cp == 0u32 { return .None }
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return .None }
+    if font.face_idx < 0i64 { return .None }
+    let .Some(face) = bank.faces.get_view(font.face_idx.to_u64()) else { return .None }
+    face.glyph_index(cp)
+}
+
+fn bank_gid_code(bank: FontBank, font_idx: u64, code: u8) -> Option<u16> {
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return .None }
+    if font.face_idx < 0i64 { return .None }
+    let .Some(face) = bank.faces.get_view(font.face_idx.to_u64()) else { return .None }
+    face.glyph_index(code.to_u32())
+}
+
+fn bank_outline(bank: FontBank, face_idx: i64, gid: u16) -> Vec<PathSeg> {
+    let empty = Vec.new<PathSeg>()
+    if face_idx < 0i64 { return empty }
+    let .Some(face) = bank.faces.get_view(face_idx.to_u64()) else { return empty }
+    face.outline(gid)
+}
+
+fn font_width(bank: FontBank, font_idx: u64, code: u8, gid: Option<u16>) -> f32 {
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return 500.0 }
+    let code_i = code.to_i64()
+    if !font.widths.is_empty() {
+        let wi = code_i - font.first_char
+        if wi >= 0i64 && wi.to_u64() < font.widths.len() {
+            let w = font.widths[wi.to_u64()]
+            if w > 0.0 { return w }
+        }
+    }
+    if !(font.std_kind is .Other) { return std_width(font.std_kind, code) }
+    match gid {
+        .Some(g) => {
+            let upem = bank_face_upem(bank, font.face_idx)
+            if upem > 0.0 {
+                return bank_face_advance(bank, font.face_idx, g).to_f32() * 1000.0 / upem
+            }
+            500.0
+        },
+        .None => 500.0,
+    }
+}
+
+fn tp(p: Pt, m: Matrix) -> Pt {
+    let q = m.apply(Point { x: p.x, y: p.y })
+    Pt { x: q.x, y: q.y }
+}
+
+fn show_bytes(
+    mut canvas: Canvas,
+    bank: FontBank,
+    font_idx: i64,
+    gs: GfxState,
+    tm: Matrix,
+    page_matrix: Matrix,
+    bytes: [u8],
+) -> f32 {
+    if font_idx < 0i64 || bytes.len() == 0u64 { return 0.0 }
+    let fi = font_idx.to_u64()
+    let .Some(font) = bank.fonts.get_view(fi) else { return 0.0 }
+    let ts = gs.text
+    let visible = ts.render_mode != 3i64 && ts.render_mode != 7i64
+    let screen = Matrix.multiply(gs.ctm, page_matrix)
+    let upem = bank_face_upem(bank, font.face_idx)
+    let gmat = Matrix {
+        a: ts.font_size * ts.h_scale / upem,
+        b: 0.0,
+        c: 0.0,
+        d: ts.font_size / upem,
+        e: 0.0,
+        f: ts.rise,
+    }
+    let cur_tm = tm
+    let total: f32 = 0.0
+    let subs = Vec.new<Subpath>()
+    for i in 0..bytes.len() {
+        let code = bytes[i]
+        let cp = font.cp_table[code.to_u64()]
+        let gid_opt = if font.direct_code {
+            bank_gid_code(bank, fi, code)
+        } else {
+            bank_gid(bank, fi, cp)
+        }
+        let w = font_width(bank, fi, code, gid_opt)
+        let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
+        let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
+        if visible && ts.font_size > 0.0 {
+            match gid_opt {
+                .Some(gid) => {
+                    let segs = bank_outline(bank, font.face_idx, gid)
+                    if !segs.is_empty() {
+                        let trm = Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))
+                        let p = Path.new()
+                        for seg in segs {
+                            match seg {
+                                .Move(q) => p.move_to(tp(q, trm)),
+                                .Line(q) => p.line_to(tp(q, trm)),
+                                .Cubic { c1, c2, end } => p.curve_to(tp(c1, trm), tp(c2, trm), tp(end, trm)),
+                                .Close => p.close(),
+                            }
+                        }
+                        let gsubs = flatten(p, FLATTEN_TOLERANCE)
+                        for sp in move gsubs { subs.push(sp) }
+                    }
+                },
+                .None => {}
+            }
+        }
+        cur_tm = Matrix.multiply(Matrix.translate(dx, 0.0), cur_tm)
+        total = total + dx
+    }
+    // shortcut: Tr 1/5 stroke-only text is filled solid (same coverage); upgrade when outline-only text matters.
+    if visible && !subs.is_empty() {
+        fill(mut canvas, subs, gs.fill, .NonZero)
+    }
+    total
+}
+
+// Advances the text matrix by one shown string and returns the new matrix.
+fn show_text(
+    mut canvas: Canvas,
+    bank: FontBank,
+    font_idx: i64,
+    gs: GfxState,
+    tm: Matrix,
+    page_matrix: Matrix,
+    bytes: [u8],
+) -> Matrix {
+    let dx = show_bytes(mut canvas, bank, font_idx, gs, tm, page_matrix, bytes)
+    if dx == 0.0 { return tm }
+    Matrix.multiply(Matrix.translate(dx, 0.0), tm)
+}
+
+// TJ number adjustment: subtracts n/1000 em from the text position.
+fn kern_text(tm: Matrix, n: f64, ts: TextState) -> Matrix {
+    let tx = (0.0f64 - n / 1000.0).to_f32() * ts.font_size * ts.h_scale
+    if tx == 0.0 { return tm }
+    Matrix.multiply(Matrix.translate(tx, 0.0), tm)
+}

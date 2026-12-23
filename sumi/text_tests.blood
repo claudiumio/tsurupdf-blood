@@ -1,0 +1,339 @@
+namespace sumi
+
+// Inline PDF builders and text rendering tests. Synthetic TrueType comes from
+// font_tests.blood (ttf_font): gid1 rectangle, gid2 quadratic triangle.
+
+fn tpdf_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn tpdf_stream_obj(dict_extra: str, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<< /Length ")
+    b.push_u64(data.len())
+    if dict_extra.len() > 0u64 {
+        b.push_byte(' ')
+        b.push_str(dict_extra)
+    }
+    b.push_str(" >>\nstream\n")
+    b.push_bytes(data)
+    b.push_str("\nendstream")
+    b.into_vec()
+}
+
+fn tpdf_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn tpdf_bytes(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        tpdf_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+// Objects 1..4 = catalog, pages, page (100x100, /F1 -> 5 0 R), content.
+// If font_stream is non-empty: 6 = descriptor, 7 = FontFile2 stream, and if
+// tounicode is non-empty: 8 = ToUnicode stream.
+fn tpdf_doc_text(content: [u8], font_body: str, font_stream: [u8], tounicode: [u8]) -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", content))
+    objs.push(tpdf_obj(font_body))
+    if font_stream.len() > 0u64 {
+        objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>"))
+        objs.push(tpdf_stream_obj("", font_stream))
+        if tounicode.len() > 0u64 {
+            objs.push(tpdf_stream_obj("", tounicode))
+        }
+    }
+    tpdf_bytes(objs)
+}
+
+fn tcontent(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn tdark(c: Canvas, x: u64, y: u64) -> bool {
+    let p = rp_pixel(c, x, y)
+    p.r < 100u8 && p.g < 100u8 && p.b < 100u8
+}
+
+fn twhite(c: Canvas, x: u64, y: u64) -> bool {
+    let p = rp_pixel(c, x, y)
+    p.r > 200u8 && p.g > 200u8 && p.b > 200u8
+}
+
+fn tembedded_font_body(widths: bool) -> str {
+    if widths {
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Test /FirstChar 65 /LastChar 66 /Widths [600 500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    } else {
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    }
+}
+
+test "text renders embedded TrueType glyph inside expected box" {
+    let font = ttf_font(false, false)
+    let content = tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET")
+    let doc = tpdf_doc_text(content.view_of(), tembedded_font_body(true), font.view_of(), [])
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert c.width == 100u64 && c.height == 100u64
+    assert tdark(c, 27u64, 52u64)
+    assert tdark(c, 24u64, 58u64)
+    assert tdark(c, 31u64, 45u64)
+    assert twhite(c, 20u64, 52u64)
+    assert twhite(c, 35u64, 52u64)
+    assert twhite(c, 27u64, 40u64)
+    assert twhite(c, 27u64, 64u64)
+}
+
+test "text advances by Widths and TJ number adjustments" {
+    let font = ttf_font(false, false)
+    let body = tembedded_font_body(true)
+    let d1 = tpdf_doc_text(tcontent("BT /F1 20 Tf 10 50 Td (AA) Tj ET").view_of(), body, font.view_of(), [])
+    let c1 = render_page(d1.view_of(), 0u64, 1.0)?
+    assert tdark(c1, 16u64, 44u64)
+    assert tdark(c1, 28u64, 44u64)
+    assert twhite(c1, 22u64, 44u64)
+
+    let d2 = tpdf_doc_text(tcontent("BT /F1 20 Tf 10 50 Td [(A) -1000 (A)] TJ ET").view_of(), body, font.view_of(), [])
+    let c2 = render_page(d2.view_of(), 0u64, 1.0)?
+    assert tdark(c2, 16u64, 44u64)
+    assert tdark(c2, 48u64, 44u64)
+    assert twhite(c2, 28u64, 44u64)
+    assert twhite(c2, 38u64, 44u64)
+}
+
+test "text matrix rotates and scales glyphs" {
+    let font = ttf_font(false, false)
+    let body = tembedded_font_body(true)
+    let d1 = tpdf_doc_text(tcontent("BT /F1 20 Tf 0 1 -1 0 50 20 Tm (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c1 = render_page(d1.view_of(), 0u64, 1.0)?
+    assert tdark(c1, 43u64, 74u64)
+    assert twhite(c1, 56u64, 73u64)
+    assert twhite(c1, 43u64, 40u64)
+
+    let d2 = tpdf_doc_text(tcontent("BT /F1 10 Tf 2 0 0 2 10 10 Tm (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c2 = render_page(d2.view_of(), 0u64, 1.0)?
+    assert tdark(c2, 16u64, 83u64)
+    assert twhite(c2, 16u64, 70u64)
+}
+
+test "WinAnsi accented text maps through cmap" {
+    assert win_ansi_cp(0xE7u8) == 0xE7u32
+    assert win_ansi_cp(0xE3u8) == 0xE3u32
+    assert win_ansi_cp(0xE9u8) == 0xE9u32
+    assert win_ansi_cp(0x80u8) == 0x20ACu32
+    assert win_ansi_cp(0x97u8) == 0x2014u32
+    assert win_ansi_cp(0xADu8) == 0x2Du32
+
+    let font = ttf_font(false, false)
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 10 40 Td (")
+    cb.push_byte(0xE7u8)
+    cb.push_byte(0xE3u8)
+    cb.push_byte(0xE9u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), tembedded_font_body(true), font.view_of(), [])
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // ccedilla (triangle, hmtx 500): x 12.4..22
+    assert tdark(c, 17u64, 55u64)
+    assert twhite(c, 17u64, 46u64)
+    // atilde (triangle): x 24.4..34
+    assert tdark(c, 29u64, 55u64)
+    // eacute (rectangle, hmtx 600): x 36.4..46, reaches higher than triangle
+    assert tdark(c, 41u64, 46u64)
+    assert tdark(c, 41u64, 55u64)
+}
+
+test "Differences encoding resolves glyph names" {
+    let font = ttf_font(false, false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [ 65 /ccedilla 66 /eacute ] >> /FontDescriptor 6 0 R >>"
+    let doc = tpdf_doc_text(tcontent("BT /F1 24 Tf 10 40 Td (AB) Tj ET").view_of(), body, font.view_of(), [])
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // A -> ccedilla (triangle): upper part stays white.
+    assert tdark(c, 17u64, 55u64)
+    assert twhite(c, 17u64, 46u64)
+    // B -> eacute (rectangle): upper part is dark.
+    assert tdark(c, 29u64, 46u64)
+    assert tdark(c, 29u64, 55u64)
+}
+
+test "ToUnicode CMap overrides byte encoding" {
+    let font = ttf_font(false, false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Test /ToUnicode 8 0 R /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    let cmap = tcontent("beginbfchar <01> <0041> <02> <0042> endbfchar")
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 10 40 Td (")
+    cb.push_byte(1u8)
+    cb.push_byte(2u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), body, font.view_of(), cmap.view_of())
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // code 1 -> U+0041 -> rectangle (upper dark)
+    assert tdark(c, 17u64, 46u64)
+    assert tdark(c, 17u64, 55u64)
+    // code 2 -> U+0042 -> triangle (upper white)
+    assert tdark(c, 29u64, 55u64)
+    assert twhite(c, 29u64, 46u64)
+}
+
+test "standard Helvetica uses AFM widths and fallback face" {
+    let font = ttf_font(false, false)
+    let empty = Vec.new<u8>()
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+    let doc = tpdf_doc_text(tcontent("BT /F1 20 Tf 10 50 Td (AA) Tj ET").view_of(), body, empty.view_of(), empty.view_of())
+    let c = render_page_with_fonts(doc.view_of(), 0u64, 1.0, font.view_of(), empty.view_of())?
+    // Helvetica A = 667/1000 * 20 = 13.34
+    assert tdark(c, 16u64, 44u64)
+    assert tdark(c, 29u64, 44u64)
+    assert twhite(c, 22u64, 44u64)
+    // Without a fallback face, standard text draws nothing.
+    let none = render_page(doc.view_of(), 0u64, 1.0)?
+    assert twhite(none, 16u64, 44u64)
+}
+
+test "standard bold maps to bold fallback only" {
+    let font = ttf_font(false, false)
+    let empty = Vec.new<u8>()
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    let doc = tpdf_doc_text(tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET").view_of(), body, empty.view_of(), empty.view_of())
+    let c = render_page_with_fonts(doc.view_of(), 0u64, 1.0, empty.view_of(), font.view_of())?
+    assert tdark(c, 27u64, 52u64)
+    let c2 = render_page_with_fonts(doc.view_of(), 0u64, 1.0, font.view_of(), empty.view_of())?
+    assert twhite(c2, 27u64, 52u64)
+}
+
+test "q Q restores text state and fill color" {
+    let font = ttf_font(false, false)
+    let body = tembedded_font_body(true)
+    let content = tcontent("BT /F1 12 Tf 10 60 Td (A) Tj ET q 0 0 1 rg BT /F1 24 Tf 60 10 Td (A) Tj ET Q BT 10 20 Td (A) Tj ET")
+    let doc = tpdf_doc_text(content.view_of(), body, font.view_of(), [])
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // first glyph at 12pt (black)
+    assert tdark(c, 14u64, 34u64)
+    // blue 24pt glyph inside q..Q
+    let blue = rp_pixel(c, 67u64, 74u64)
+    assert blue.b > 200u8 && blue.r < 100u8
+    // third glyph restored to 12pt and black at (10,20)
+    assert tdark(c, 14u64, 75u64)
+    assert twhite(c, 18u64, 75u64)
+}
+
+test "Tc Tz Ts TD T* TL and invisible text mode" {
+    let font = ttf_font(false, false)
+    let body = tembedded_font_body(true)
+    // Tc 5 shifts the second A right: advance 12 + 5 = 17.
+    let d1 = tpdf_doc_text(tcontent("BT /F1 20 Tf 10 50 Td 5 Tc (AA) Tj ET").view_of(), body, font.view_of(), [])
+    let c1 = render_page(d1.view_of(), 0u64, 1.0)?
+    assert tdark(c1, 16u64, 44u64)
+    assert tdark(c1, 33u64, 44u64)
+    assert twhite(c1, 26u64, 44u64)
+
+    // Tz 200% doubles the horizontal extent.
+    let d2 = tpdf_doc_text(tcontent("BT /F1 20 Tf 200 Tz 10 50 Td (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c2 = render_page(d2.view_of(), 0u64, 1.0)?
+    assert tdark(c2, 22u64, 44u64)
+    assert twhite(c2, 11u64, 44u64)
+
+    // Ts 10 lifts the glyph 10 units.
+    let d3 = tpdf_doc_text(tcontent("BT /F1 20 Tf 10 50 Td 10 Ts (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c3 = render_page(d3.view_of(), 0u64, 1.0)?
+    assert tdark(c3, 16u64, 34u64)
+    assert twhite(c3, 16u64, 44u64)
+
+    // TD sets leading = -ty; T* moves down by it.
+    let d4 = tpdf_doc_text(tcontent("BT /F1 18 Tf 10 80 Td 0 -20 TD (A) Tj T* (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c4 = render_page(d4.view_of(), 0u64, 1.0)?
+    assert tdark(c4, 16u64, 34u64)
+    assert tdark(c4, 16u64, 54u64)
+    assert twhite(c4, 16u64, 44u64)
+
+    // Tr 3 is invisible.
+    let d5 = tpdf_doc_text(tcontent("BT /F1 24 Tf 3 Tr 20 40 Td (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c5 = render_page(d5.view_of(), 0u64, 1.0)?
+    assert twhite(c5, 27u64, 52u64)
+}
+
+test "text inside Form XObject composes resources and matrix" {
+    let font = ttf_font(false, false)
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm1 6 0 R >> >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", tcontent("/Fm1 Do").view_of()))
+    objs.push(tpdf_obj("<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding /FontDescriptor 7 0 R >>"))
+    let form_dict = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 0 1 10 10] /Resources << /Font << /F1 5 0 R >> >>"
+    objs.push(tpdf_stream_obj(form_dict, tcontent("BT /F1 20 Tf 0 10 Td (A) Tj ET").view_of()))
+    objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>"))
+    objs.push(tpdf_stream_obj("", font.view_of()))
+    let doc = tpdf_bytes(objs)
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 16u64, 74u64)
+    assert twhite(c, 5u64, 74u64)
+}
+
+test "subset non-Unicode cmap resolves direct byte codes with ToUnicode accents" {
+    let font = ttf_font_direct(false)
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Subset /ToUnicode 8 0 R /FontDescriptor 6 0 R >>"
+    let cmap = tcontent("beginbfchar <01> <00E9> endbfchar")
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 10 40 Td (")
+    cb.push_byte(1u8)
+    cb.push_byte(65u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), body, font.view_of(), cmap.view_of())
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // code 1: ToUnicode U+00E9, direct cmap6 gid2 triangle (upper part white)
+    assert tdark(c, 17u64, 55u64)
+    assert twhite(c, 17u64, 46u64)
+    // code 65: direct cmap6 gid1 rectangle (upper part dark)
+    assert tdark(c, 29u64, 46u64)
+    assert tdark(c, 29u64, 55u64)
+}
+
+test "ToUnicode parses bfrange and ignores multi-byte sources" {
+    let cmap = tcontent("beginbfrange <01> <03> <0041> endbfrange beginbfrange <10> <11> [<0044> <0045>] endbfrange beginbfchar <04> <0058> <0005> <0059> endbfchar")
+    let (tab, mask) = parse_tounicode(cmap.view_of())
+    assert mask[1] == 1u8 && tab[1] == 0x41u32
+    assert mask[2] == 1u8 && tab[2] == 0x42u32
+    assert mask[3] == 1u8 && tab[3] == 0x43u32
+    assert mask[16] == 1u8 && tab[16] == 0x44u32
+    assert mask[17] == 1u8 && tab[17] == 0x45u32
+    assert mask[4] == 1u8 && tab[4] == 0x58u32
+    assert mask[5] == 0u8
+}

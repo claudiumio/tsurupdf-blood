@@ -239,6 +239,26 @@ fn ttf_cmap12() -> Vec<u8> {
     cmap.into_vec()
 }
 
+fn ttf_cmap6_direct() -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    sub.push_u16_be(6u16)
+    sub.push_u16_be(266u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(128u16)
+    for i in 0..128u64 {
+        if i == 1u64 || i == 66u64 { sub.push_u16_be(2u16) } else { sub.push_u16_be(1u16) }
+    }
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(0u16)
+    cmap.push_u32_be(12u32)
+    cmap.push_bytes(sub.view_of())
+    cmap.into_vec()
+}
+
 fn ttf_pad4(n: u64) -> u64 {
     ((n + 3u64) / 4u64) * 4u64
 }
@@ -257,11 +277,19 @@ fn ttf_append(mut out: std.bytes.Bytes, table: Vec<u8>, pad_to: u64) {
 }
 
 fn ttf_font(use12: bool, short_loca: bool) -> Vec<u8> {
+    ttf_font_impl(use12, short_loca, false)
+}
+
+fn ttf_font_direct(short_loca: bool) -> Vec<u8> {
+    ttf_font_impl(false, short_loca, true)
+}
+
+fn ttf_font_impl(use12: bool, short_loca: bool, direct: bool) -> Vec<u8> {
     let head = ttf_head(short_loca)
     let hhea = ttf_hhea()
     let maxp = ttf_maxp()
     let hmtx = ttf_hmtx()
-    let cmap = if use12 { ttf_cmap12() } else { ttf_cmap4() }
+    let cmap = if direct { ttf_cmap6_direct() } else if use12 { ttf_cmap12() } else { ttf_cmap4() }
     let loca = ttf_loca(short_loca)
     let glyf = ttf_glyf()
 
@@ -429,4 +457,16 @@ test "font parser rejects malformed and truncated bytes safely" {
     let _ = face2.outline(1u16)
     let _ = face2.outline(2u16)
     let _ = face2.outline(3u16)
+}
+
+test "font parses cmap format 6 on a non-Unicode platform" {
+    let bytes = ttf_font_direct(false)
+    let .Some(face) = Face.parse(bytes.view_of()) else { assert false; return }
+    assert !face.cmap_is_unicode()
+    assert face.glyph_index(1u32) == .Some(2u16)
+    assert face.glyph_index(65u32) == .Some(1u16)
+    assert face.glyph_index(66u32) == .Some(2u16)
+    let u4 = ttf_font(false, false)
+    let .Some(face4) = Face.parse(u4.view_of()) else { assert false; return }
+    assert face4.cmap_is_unicode()
 }

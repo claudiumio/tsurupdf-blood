@@ -16,6 +16,8 @@ struct GfxState {
     fill: Rgba,
     stroke: Rgba,
     line_width: f32,
+    text: TextState,
+    font_idx: i64,
 }
 
 // Extracts a numeric object (int or real) from the pdf arena.
@@ -190,6 +192,7 @@ fn run_stream(
     data: [u8],
     mut doc: pdf.Doc,
     resources: Option<pdf.ObjId>,
+    mut bank: FontBank,
     depth: u64,
 ) fails { pdf.Error } {
     let gs = init
@@ -201,12 +204,19 @@ fn run_stream(
     let cur = Pt { x: 0.0, y: 0.0 }
     let sub_start = cur
     let has_cur = false
+    let tm = Matrix.identity()
+    let tlm = Matrix.identity()
+    let last_str: Vec<u8> = []
+    let arr: Vec<Token> = []
 
     for tok in move toks {
         match tok {
             .Int(v) => nums.push(v.to_f64())
             .Real(v) => nums.push(v)
             .Name(s) => { name = s }
+            .Str(bytes) => { last_str = bytes }
+            .Hex(bytes) => { last_str = bytes }
+            .Array(items) => { arr = items }
             .Op(op) => {
                 let eff = Matrix.multiply(gs.ctm, page_matrix)
                 if op == "q" {
@@ -382,6 +392,82 @@ fn run_stream(
                             v(nums.view_of(), 1u64),
                         )
                     }
+                } else if op == "BT" {
+                    tm = Matrix.identity()
+                    tlm = Matrix.identity()
+                } else if op == "ET" {
+                } else if op == "Tf" {
+                    if nums.len() >= 1u64 {
+                        gs.text.font_size = v(nums.view_of(), 1u64)
+                        gs.font_idx = bank_load_font(data, mut doc, resources, name, mut bank)?
+                    }
+                } else if op == "Tm" {
+                    if nums.len() >= 6u64 {
+                        let m = Matrix {
+                            a: v(nums.view_of(), 6u64),
+                            b: v(nums.view_of(), 5u64),
+                            c: v(nums.view_of(), 4u64),
+                            d: v(nums.view_of(), 3u64),
+                            e: v(nums.view_of(), 2u64),
+                            f: v(nums.view_of(), 1u64),
+                        }
+                        tm = m
+                        tlm = m
+                    }
+                } else if op == "Td" || op == "TD" {
+                    if nums.len() >= 2u64 {
+                        let tx = v(nums.view_of(), 2u64)
+                        let ty = v(nums.view_of(), 1u64)
+                        if op == "TD" { gs.text.leading = 0.0 - ty }
+                        tlm = Matrix.multiply(Matrix.translate(tx, ty), tlm)
+                        tm = tlm
+                    }
+                } else if op == "TL" {
+                    if nums.len() >= 1u64 { gs.text.leading = v(nums.view_of(), 1u64) }
+                } else if op == "T*" {
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                } else if op == "Tc" {
+                    if nums.len() >= 1u64 { gs.text.char_space = v(nums.view_of(), 1u64) }
+                } else if op == "Tw" {
+                    if nums.len() >= 1u64 { gs.text.word_space = v(nums.view_of(), 1u64) }
+                } else if op == "Tz" {
+                    if nums.len() >= 1u64 { gs.text.h_scale = v(nums.view_of(), 1u64) / 100.0 }
+                } else if op == "Ts" {
+                    if nums.len() >= 1u64 { gs.text.rise = v(nums.view_of(), 1u64) }
+                } else if op == "Tr" {
+                    if nums.len() >= 1u64 { gs.text.render_mode = v(nums.view_of(), 1u64).to_i64() }
+                } else if op == "Tj" {
+                    if !last_str.is_empty() {
+                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                    }
+                } else if op == "'" {
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                    if !last_str.is_empty() {
+                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                    }
+                } else if op == "\"" {
+                    if nums.len() >= 2u64 {
+                        gs.text.word_space = v(nums.view_of(), 2u64)
+                        gs.text.char_space = v(nums.view_of(), 1u64)
+                    }
+                    tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
+                    tm = tlm
+                    if !last_str.is_empty() {
+                        tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                    }
+                } else if op == "TJ" {
+                    let items = std.mem.replace<Vec<Token>>(mut arr, [])
+                    for item in move items {
+                        match item {
+                            .Str(bytes) => { tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Hex(bytes) => { tm = show_text(mut canvas, bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Int(n) => { tm = kern_text(tm, n.to_f64(), gs.text) },
+                            .Real(x) => { tm = kern_text(tm, x, gs.text) },
+                            _ => {}
+                        }
+                    }
                 } else if op == "Do" {
                     if depth < MAX_FORM_DEPTH {
                         let xref = xobject_ref(data, mut doc, resources, name)?
@@ -403,7 +489,7 @@ fn run_stream(
                                         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
                                         let saved_gs = gs
                                         gs.ctm = Matrix.multiply(fm, gs.ctm)
-                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, depth + 1u64)?
+                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64)?
                                         gs = saved_gs
                                     }
                                 },
@@ -414,13 +500,20 @@ fn run_stream(
                 }
                 nums.clear()
                 name = ""
+                last_str.clear()
             },
             _ => {}
         }
     }
 }
 
-pub fn render_page(data: [u8], page_index: u64, zoom: f32) -> Canvas fails { pdf.Error } {
+fn render_page_impl(
+    data: [u8],
+    page_index: u64,
+    zoom: f32,
+    fallback_regular: [u8],
+    fallback_bold: [u8],
+) -> Canvas fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     let page = find_page(data, mut doc, page_index)?
     let mb = rect_of(data, mut doc, page.inh_mediabox)?
@@ -444,17 +537,25 @@ pub fn render_page(data: [u8], page_index: u64, zoom: f32) -> Canvas fails { pdf
         fill: PDF_BLACK,
         stroke: PDF_BLACK,
         line_width: 1.0,
+        text: TextState.new(),
+        font_idx: -1i64,
     }
-    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, 0u64)?
+    let bank = FontBank.new(fallback_regular, fallback_bold)
+    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64)?
     canvas
+}
+
+pub fn render_page(data: [u8], page_index: u64, zoom: f32) -> Canvas fails { pdf.Error } {
+    let empty = Vec.new<u8>()
+    render_page_impl(data, page_index, zoom, empty.view_of(), empty.view_of())?
 }
 
 pub fn render_page_with_fonts(
     data: [u8],
     page_index: u64,
     zoom: f32,
-    _fallback_regular: [u8],
-    _fallback_bold: [u8],
+    fallback_regular: [u8],
+    fallback_bold: [u8],
 ) -> Canvas fails { pdf.Error } {
-    render_page(data, page_index, zoom)?
+    render_page_impl(data, page_index, zoom, fallback_regular, fallback_bold)?
 }
