@@ -52,7 +52,7 @@ pub enum Msg {
     MarkHighlight
     MarkUnderline
     MarkStrikeOut
-    SelectDown { x: f32, y: f32 }
+    SelectDown { x: f32, y: f32, clicks: u32, extend: bool }
     SelectMove { x: f32, y: f32 }
     SelectUp
     SelectCancel
@@ -303,7 +303,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .MarkHighlight => s.apply_mark(MarkKind.Highlight),
         .MarkUnderline => s.apply_mark(MarkKind.Underline),
         .MarkStrikeOut => s.apply_mark(MarkKind.StrikeOut),
-        .SelectDown { x, y } => s.begin_selection(x, y),
+        .SelectDown { x, y, clicks, extend } => s.begin_selection(x, y, clicks, extend),
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
         .SelectCancel => s.cancel_selection(),
@@ -343,22 +343,40 @@ fn Screen.ensure_select_chars(mut s: Screen) -> bool {
     true
 }
 
-/// Starts a pointer drag selection on the current page at image-local `(x, y)`.
-pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32) {
+/// Starts a pointer selection on the current page at image-local `(x, y)`:
+/// a single click starts a char drag, double-click selects the word, triple-click
+/// the line, and Shift-click extends the existing selection to the hit char.
+pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32, clicks: u32, extend: bool) {
     if s.pages == 0u64 || s.factor <= 0.0 { return }
     if !s.ensure_select_chars() {
         s.clear_selection()
         return
     }
     let pt = display_point(x, y, s.factor)
-    match hit_char(s.select_chars, pt) {
-        .Some(index) => {
-            s.selection = .Some(Selection { page: s.page.index(), anchor: index, focus: index })
-            s.select_dragging = true
-            s.invalidate_render()
-        },
-        .None => s.clear_selection(),
+    let .Some(index) = hit_char(s.select_chars, pt) else {
+        if !extend { s.clear_selection() }
+        return
     }
+    if extend {
+        if s.selection is .Some(sel) {
+            if sel.page == s.page.index() {
+                s.selection = .Some(Selection { page: sel.page, anchor: sel.anchor, focus: index })
+                s.select_dragging = true
+                s.invalidate_render()
+                return
+            }
+        }
+    }
+    let (lo, hi) = if clicks >= 3u32 {
+        line_range(s.select_chars, index)
+    } else if clicks == 2u32 {
+        word_range(s.select_chars, index)
+    } else {
+        (index, index)
+    }
+    s.selection = .Some(Selection { page: s.page.index(), anchor: lo, focus: hi })
+    s.select_dragging = true
+    s.invalidate_render()
 }
 
 /// Extends the active drag selection to image-local `(x, y)`.
@@ -674,7 +692,7 @@ fn page_input(move e: ui.InputEvent, dragging: bool) -> ui.Reply<Msg> {
     let x = e.x
     let y = e.y
     match e.kind {
-        .Down { button: .Left, .. } => .Send(Msg.SelectDown { x, y }),
+        .Down { button: .Left, clicks } => .Send(Msg.SelectDown { x, y, clicks, extend: e.mods.shift }),
         .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
         .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
         .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },

@@ -109,6 +109,48 @@ pub fn selection_rects(chars: Vec<sumi.TextChar>, sel: Selection) -> Vec<sumi.Re
     range_rects(chars, lo, hi)
 }
 
+fn word_gap(cp: u32) -> bool {
+    cp == 32u32 || cp == 9u32 || cp == 10u32 || cp == 13u32 || cp == 160u32
+}
+
+/// Inclusive range of the whitespace-free run containing `index`; `(index, index)` on a gap.
+pub fn word_range(chars: Vec<sumi.TextChar>, index: u64) -> (u64, u64) {
+    if index >= chars.len() || word_gap(chars[index].cp) { return (index, index) }
+    let lo = loop (i: u64 = index) {
+        if i == 0u64 { break i }
+        if word_gap(chars[i - 1u64].cp) { break i }
+        continue(i - 1u64)
+    }
+    let hi = loop (i: u64 = index) {
+        if i + 1u64 >= chars.len() { break i }
+        if word_gap(chars[i + 1u64].cp) { break i }
+        continue(i + 1u64)
+    }
+    (lo, hi)
+}
+
+fn line_char(base: sumi.Rect, c: sumi.TextChar) -> bool {
+    if c.rect.is_empty() { return c.cp != 10u32 && c.cp != 13u32 }
+    same_line(base, c.rect)
+}
+
+/// Inclusive range of the visual line containing `index`; synthetic spaces stay on the line.
+pub fn line_range(chars: Vec<sumi.TextChar>, index: u64) -> (u64, u64) {
+    if index >= chars.len() || chars[index].rect.is_empty() { return (index, index) }
+    let base = chars[index].rect
+    let lo = loop (i: u64 = index) {
+        if i == 0u64 { break i }
+        if !line_char(base, chars[i - 1u64]) { break i }
+        continue(i - 1u64)
+    }
+    let hi = loop (i: u64 = index) {
+        if i + 1u64 >= chars.len() { break i }
+        if !line_char(base, chars[i + 1u64]) { break i }
+        continue(i + 1u64)
+    }
+    (lo, hi)
+}
+
 /// Closed polygon for `r` scaled by `factor`, shared by selection and mark painting.
 pub fn scaled_rect_path(r: sumi.Rect, factor: f32) -> sumi.Subpath {
     let x0 = r.x * factor

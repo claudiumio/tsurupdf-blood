@@ -277,6 +277,8 @@ test "drag selects text in reading order, click clears and escape clears" {
     assert s.selection is .Some(_)
     let page = sel_page_rect(w)
     let (x0, y0) = sel_char_point(page, chars, first, s.factor)
+    // Past the multi-click window, so the next press is a single click.
+    w.input(mut s, ui.Input.Tick { now_ns: 1_000_000_000u64 })
     w.input(mut s, ui.Input.Down { x: x0, y: y0 })
     w.input(mut s, ui.Input.Up { x: x0, y: y0 })
     assert s.selection is .None
@@ -313,4 +315,75 @@ test "cmd and ctrl c request clipboard text and find bar gates it" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } })
     assert s.clipboard_request is .None
     assert s.selection is .Some(_)
+}
+
+fn sel_click(mut w: ui.Scene<Msg>, mut s: Screen, x: f32, y: f32) {
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Up { x, y })
+}
+
+fn sel_local_point(chars: Vec<sumi.TextChar>, index: u64, factor: f32) -> (f32, f32) {
+    let r = chars[index].rect
+    ((r.x + r.w * 0.5) * factor, (r.y + r.h * 0.5) * factor)
+}
+
+test "word and line ranges follow spaces and line breaks" {
+    let chars = Vec.new<sumi.TextChar>()
+    chars.push(sel_tchar(72u32, 0.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(105u32, 5.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(32u32, 10.0, 0.0, 0.0, 0.0))
+    chars.push(sel_tchar(66u32, 13.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(121u32, 18.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(101u32, 23.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(10u32, 28.0, 0.0, 0.0, 0.0))
+    chars.push(sel_tchar(79u32, 0.0, 20.0, 5.0, 10.0))
+    chars.push(sel_tchar(107u32, 5.0, 20.0, 5.0, 10.0))
+
+    assert word_range(chars, 0u64) == (0u64, 1u64)
+    assert word_range(chars, 4u64) == (3u64, 5u64)
+    assert word_range(chars, 2u64) == (2u64, 2u64)
+    assert word_range(chars, 8u64) == (7u64, 8u64)
+    assert word_range(chars, 9u64) == (9u64, 9u64)
+
+    assert line_range(chars, 3u64) == (0u64, 5u64)
+    assert line_range(chars, 8u64) == (7u64, 8u64)
+    assert line_range(chars, 2u64) == (2u64, 2u64)
+}
+
+test "double click selects a word, triple click the line and shift-click extends" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let (first, last) = sel_visible_bounds(chars)
+    let page = sel_page_rect(w)
+    let (x0, y0) = sel_char_point(page, chars, first, s.factor)
+
+    sel_click(mut w, mut s, x0, y0)
+    assert s.selection is .None
+
+    sel_click(mut w, mut s, x0, y0)
+    assert s.selected_text() == "Hello"
+    assert s.selection is .Some(_)
+
+    sel_click(mut w, mut s, x0, y0)
+    assert s.selected_text() == "Hello World"
+
+    let (lx, ly) = sel_local_point(chars, last, s.factor)
+    s.begin_selection(lx, ly, 1u32, true)
+    assert s.selected_text() == ex.text
+}
+
+test "double click on the last word selects it alone" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let (_, last) = sel_visible_bounds(chars)
+    let page = sel_page_rect(w)
+    let (x, y) = sel_char_point(page, chars, last, s.factor)
+
+    sel_click(mut w, mut s, x, y)
+    sel_click(mut w, mut s, x, y)
+    assert s.selected_text() == "Line"
 }
