@@ -18,7 +18,7 @@ Before proposing or implementing a change, ask: does this make reading, annotati
 
 - **Workspace:** `workspace.blood` with two members:
   - `app/` — package `tsuro`, entry `tsuro.main`. Desktop UI built on the Blood `ui`, `ui.app` and `svg` packages. Chrome and UI state live here; no PDF parsing.
-  - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content and raster live here; no I/O.
+  - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content, raster, text extraction and search (`sumi/extract.blood`) live here; no I/O.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
 - `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`).

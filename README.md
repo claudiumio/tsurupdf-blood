@@ -14,16 +14,16 @@ If a feature does not make reading, annotating, marking or printing faster, ligh
 
 Early rewrite — opens a PDF and renders its pages; not yet a complete PDF reader.
 
-- **UI** (`app/`, package `tsuro`): a 960×600 window in the kiri theme built on Blood's `ui` and `svg` packages. It opens a PDF passed on the command line or `samples/guia-folio.pdf`, renders the current page with `sumi`, and supports page navigation, zoom and fit modes via toolbar, keyboard shortcuts and window resize. A status bar shows the file name, page label and zoom. Find, Print, Sign, More and Open are not wired yet.
-- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. It parses page geometry, content tokens, streams (Flate, ASCII85, ASCIIHex, RunLength, predictors), paths, fills, strokes, colors, text (TrueType subsets, WinAnsi/ToUnicode, standard 14 fallback), Form XObjects, image XObjects, clipping and page labels. Page annotations (highlight, underline, strikeout, ink, shapes, lines, text/stamp markers) are parsed and painted on top of rendered pages; in-progress work covers appearance streams, text search and desktop workflows.
+- **UI** (`app/`, package `tsuro`): a 960×600 window in the kiri theme built on Blood's `ui` and `svg` packages. It opens a PDF passed on the command line or `samples/guia-folio.pdf`, renders the current page with `sumi`, and supports page navigation, zoom and fit modes via toolbar, keyboard shortcuts and window resize. A status bar shows the file name, page label and zoom. Find is wired: `Cmd/Ctrl+F` opens a search bar, queries run across all pages, `Enter`/`Shift+Enter` walk hits, `Esc` closes, and matches are highlighted on the rendered page. Print, Sign, More and Open are not wired yet.
+- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. It parses page geometry, content tokens, streams (Flate, ASCII85, ASCIIHex, RunLength, predictors), paths, fills, strokes, colors, text (TrueType subsets, WinAnsi/ToUnicode, standard 14 fallback), Form XObjects, image XObjects, clipping and page labels. Page annotations (highlight, underline, strikeout, ink, shapes, lines, text/stamp markers) are parsed and painted on top of rendered pages. Text extraction feeds Find: `extract_text`, `find_text`, `match_rects` and `find_matches` return page text, hit counts and highlight rectangles; case folding covers ASCII and Latin-1. In-progress work covers appearance streams and desktop workflows.
 - **Probe** (`probe/`): headless CLI that renders a page to PNG, used to inspect engine output without the window.
 
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `app/` | Blood package `tsuro`, entry `tsuro.main`. Desktop UI: window, chrome, theme tokens, icon loading, page labels, zoom. |
-| `sumi/` | Blood package `sumi` (墨, ink). Pure-Blood PDF engine: page count, geometry, paths, content tokens, raster, streams, fonts, text, labels. No I/O. |
+| `app/` | Blood package `tsuro`, entry `tsuro.main`. Desktop UI: window, chrome, theme tokens, icon loading, page labels, zoom, find bar. |
+| `sumi/` | Blood package `sumi` (墨, ink). Pure-Blood PDF engine: page count, geometry, paths, content tokens, raster, streams, fonts, text extraction/search, labels. No I/O. |
 | `probe/` | Headless render CLI (`probe <pdf> <png> [page] [zoom] [--fonts]`). |
 | `assets/fonts/` | Inter Regular, Medium, SemiBold and Bold, with `OFL.txt`. |
 | `assets/icons/ori/` | Ori icon set (`*.svg`) and `catalog.tsv`. |
