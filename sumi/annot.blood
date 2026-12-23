@@ -18,6 +18,13 @@ pub enum AnnotKind {
     Other,
 }
 
+struct AnAppearance {
+    content: Vec<u8>,
+    bbox: Rect,
+    matrix: Matrix,
+    resources: Option<pdf.ObjId>,
+}
+
 pub struct Annotation {
     pub kind: AnnotKind,
     pub rect: Rect,
@@ -29,6 +36,7 @@ pub struct Annotation {
     pub quads: Vec<Pt>,
     pub ink: Vec<Vec<Pt>>,
     pub line: Vec<Pt>,
+    ap: Option<AnAppearance>,
 }
 
 const AN_DEFAULT_OPACITY: f32 = 1.0
@@ -266,6 +274,73 @@ fn an_find_annots(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId) -> Option<
     result
 }
 
+// Picks the normal appearance stream: /N may be a stream or a dict of state
+// streams selected by /AS, with the first usable stream as fallback.
+fn an_pick_n_stream(
+    data: [u8], mut doc: pdf.Doc, ap_dict: pdf.ObjId, annot_dict: pdf.ObjId,
+) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let n_raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), ap_dict, "N")
+    let .Some(n_id) = n_raw else { return .None }
+    let n_rid = pdf.resolve_obj(data, mut doc, n_id)?
+    match pdf.arena_get(doc.arena, n_rid) {
+        .Stream { .. } => .Some(n_rid),
+        .Dict { start, len } => {
+            let as_opt = an_dict_text(data, mut doc, annot_dict, "AS")?
+            let as_name = as_opt ?? ""
+            if as_name != "" {
+                let state_raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), n_rid, as_name)
+                if state_raw is .Some(state_id) {
+                    let state_rid = pdf.resolve_obj(data, mut doc, state_id)?
+                    match pdf.arena_get(doc.arena, state_rid) {
+                        .Stream { .. } => return .Some(state_rid),
+                        _ => {}
+                    }
+                }
+            }
+            let s = start.to_u64()
+            let n = len.to_u64()
+            let total = doc.arena.entries().len()
+            if s > total || n > total - s { return .None }
+            for i in 0..n {
+                let val = doc.arena.entries()[s + i].val
+                let rid = pdf.resolve_obj(data, mut doc, val)?
+                match pdf.arena_get(doc.arena, rid) {
+                    .Stream { .. } => return .Some(rid),
+                    _ => {}
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn an_appearance(data: [u8], mut doc: pdf.Doc, annot_dict: pdf.ObjId) -> Option<AnAppearance> fails { pdf.Error } {
+    let ap_raw = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), annot_dict, "AP")
+    let .Some(ap_id) = ap_raw else { return .None }
+    let ap_rid = pdf.resolve_obj(data, mut doc, ap_id)?
+    let is_dict = match pdf.arena_get(doc.arena, ap_rid) {
+        .Dict { .. } => true,
+        _ => false,
+    }
+    if !is_dict { return .None }
+    let stream_opt = an_pick_n_stream(data, mut doc, ap_rid, annot_dict)?
+    let .Some(sid) = stream_opt else { return .None }
+    match pdf.arena_get(doc.arena, sid) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let bbox_opt = an_dict_rect(data, mut doc, dict, "BBox")?
+            let .Some(bbox) = bbox_opt else { return .None }
+            if bbox.is_empty() { return .None }
+            let matrix = form_matrix(data, mut doc, dict)?
+            let resources = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources")
+            let raw = data[data_start..(data_start + data_len)]
+            let content = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+            .Some(AnAppearance { content, bbox, matrix, resources })
+        },
+        _ => .None,
+    }
+}
+
 fn an_parse_annotation(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<Annotation> fails { pdf.Error } {
     let rid = pdf.resolve_obj(data, mut doc, item)?
     let is_dict = match pdf.arena_get(doc.arena, rid) {
@@ -286,11 +361,12 @@ fn an_parse_annotation(data: [u8], mut doc: pdf.Doc, item: pdf.ObjId) -> Option<
     let quads = an_quads(data, mut doc, rid)?
     let ink = an_ink(data, mut doc, rid)?
     let line = an_line(data, mut doc, rid)?
-    .Some(Annotation { kind, rect, contents, author, name, color, opacity, quads, ink, line })
+    let ap = try { an_appearance(data, mut doc, rid)? } catch { _ => .None }
+    .Some(Annotation { kind, rect, contents, author, name, color, opacity, quads, ink, line, ap })
 }
 
-pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { pdf.Error } {
-    let doc = pdf.parse_doc(data)?
+// Same-document variant: appearance resource ObjIds stay valid in the caller's doc.
+fn an_page_annotations(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<Annotation> fails { pdf.Error } {
     let page = an_find_page(data, mut doc, page_index)?
     let page_id = pdf.get_obj(data, mut doc, page.obj_num)?
     let out = Vec.new<Annotation>()
@@ -308,4 +384,9 @@ pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { 
         if parsed is .Some(a) { out.push(a) }
     }
     out
+}
+
+pub fn page_annotations(data: [u8], page_index: u64) -> Vec<Annotation> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    an_page_annotations(data, mut doc, page_index)?
 }

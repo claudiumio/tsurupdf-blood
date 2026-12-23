@@ -254,51 +254,154 @@ fn ad_stroke_polyline(mut canvas: Canvas, m: Matrix, points: Vec<Pt>, clip: Rect
     ad_stroke_clipped(mut canvas, dev, clip, paint, width)
 }
 
-pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_matrix: Matrix, zoom: f32) {
+fn ad_draw_synthetic(mut canvas: Canvas, a: Annotation, page_matrix: Matrix, zoom: f32) {
     let unit = zoom.max(0.1)
+    let paint = ad_alpha(a.color, a.opacity, 1.0)
+    let clip = ad_device_rect(page_matrix, a.rect)
+    match a.kind {
+        .Text => {
+            let fill = ad_alpha(a.color, a.opacity, AD_TEXT_FILL_ALPHA)
+            ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
+        },
+        .FreeText => {
+            // No font bytes reach this layer, so draw the /Rect as a subtle text box.
+            let fill = ad_alpha(a.color, a.opacity, AD_FREETEXT_FILL_ALPHA)
+            ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
+        },
+        .Stamp => {
+            let fill = ad_alpha(a.color, a.opacity, AD_STAMP_FILL_ALPHA)
+            ad_box(mut canvas, clip, fill, paint, AD_STAMP_WIDTH * unit)
+        },
+        .Highlight => {
+            let tint = ad_alpha(a.color, a.opacity, AD_HIGHLIGHT_ALPHA)
+            ad_quad_fill(mut canvas, page_matrix, a.quads, clip, tint)
+        },
+        .Underline => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, false),
+        .StrikeOut => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, true),
+        .Ink => {
+            for stroke_pts in a.ink {
+                ad_stroke_polyline(mut canvas, page_matrix, stroke_pts, clip, paint, AD_INK_WIDTH * unit)
+            }
+        },
+        .Square => ad_stroke_rect(mut canvas, clip, paint, AD_UNDERLINE_WIDTH * unit),
+        .Circle => {
+            let subs = Vec.new<Subpath>()
+            subs.push(Subpath { points: ad_circle(clip), closed: true })
+            stroke(mut canvas, subs, paint, AD_UNDERLINE_WIDTH * unit)
+        },
+        .Line => {
+            if a.line.len() >= 2u64 {
+                let ends = Vec.new<Pt>()
+                ends.push(a.line[0])
+                ends.push(a.line[1])
+                ad_stroke_polyline(mut canvas, page_matrix, ends, clip, paint, AD_INK_WIDTH * unit)
+            }
+        },
+        _ => ()
+    }
+}
+
+pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_matrix: Matrix, zoom: f32) {
     for a in annotations {
-        let paint = ad_alpha(a.color, a.opacity, 1.0)
-        let clip = ad_device_rect(page_matrix, a.rect)
-        match a.kind {
-            .Text => {
-                let fill = ad_alpha(a.color, a.opacity, AD_TEXT_FILL_ALPHA)
-                ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
-            },
-            .FreeText => {
-                // No font bytes reach this layer, so draw the /Rect as a subtle text box.
-                let fill = ad_alpha(a.color, a.opacity, AD_FREETEXT_FILL_ALPHA)
-                ad_box(mut canvas, clip, fill, paint, AD_UNDERLINE_WIDTH * unit)
-            },
-            .Stamp => {
-                let fill = ad_alpha(a.color, a.opacity, AD_STAMP_FILL_ALPHA)
-                ad_box(mut canvas, clip, fill, paint, AD_STAMP_WIDTH * unit)
-            },
-            .Highlight => {
-                let tint = ad_alpha(a.color, a.opacity, AD_HIGHLIGHT_ALPHA)
-                ad_quad_fill(mut canvas, page_matrix, a.quads, clip, tint)
-            },
-            .Underline => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, false),
-            .StrikeOut => ad_quad_lines(mut canvas, page_matrix, a.quads, clip, paint, AD_UNDERLINE_WIDTH * unit, true),
-            .Ink => {
-                for stroke_pts in a.ink {
-                    ad_stroke_polyline(mut canvas, page_matrix, stroke_pts, clip, paint, AD_INK_WIDTH * unit)
-                }
-            },
-            .Square => ad_stroke_rect(mut canvas, clip, paint, AD_UNDERLINE_WIDTH * unit),
-            .Circle => {
-                let subs = Vec.new<Subpath>()
-                subs.push(Subpath { points: ad_circle(clip), closed: true })
-                stroke(mut canvas, subs, paint, AD_UNDERLINE_WIDTH * unit)
-            },
-            .Line => {
-                if a.line.len() >= 2u64 {
-                    let ends = Vec.new<Pt>()
-                    ends.push(a.line[0])
-                    ends.push(a.line[1])
-                    ad_stroke_polyline(mut canvas, page_matrix, ends, clip, paint, AD_INK_WIDTH * unit)
-                }
-            },
-            _ => ()
+        ad_draw_synthetic(mut canvas, a, page_matrix, zoom)
+    }
+}
+
+// Maps the appearance BBox (after /Matrix) onto the annotation /Rect in PDF
+// page space, returning the form-to-page matrix.
+fn ad_appearance_matrix(matrix: Matrix, bbox: Rect, rect: Rect) -> Option<Matrix> {
+    let p0 = matrix.apply(Point { x: bbox.x, y: bbox.y })
+    let p1 = matrix.apply(Point { x: bbox.x + bbox.w, y: bbox.y })
+    let p2 = matrix.apply(Point { x: bbox.x + bbox.w, y: bbox.y + bbox.h })
+    let p3 = matrix.apply(Point { x: bbox.x, y: bbox.y + bbox.h })
+    let tb = Rect.from_corners(
+        p0.x.min(p1.x).min(p2.x).min(p3.x),
+        p0.y.min(p1.y).min(p2.y).min(p3.y),
+        p0.x.max(p1.x).max(p2.x).max(p3.x),
+        p0.y.max(p1.y).max(p2.y).max(p3.y),
+    )
+    if tb.is_empty() || rect.is_empty() { return .None }
+    let fit = Matrix.multiply(
+        Matrix.multiply(
+            Matrix.translate(0.0 - tb.x, 0.0 - tb.y),
+            Matrix.scale(rect.w / tb.w, rect.h / tb.h),
+        ),
+        Matrix.translate(rect.x, rect.y),
+    )
+    .Some(Matrix.multiply(matrix, fit))
+}
+
+// Device-space coverage mask for the annotation rect, scaled by /CA opacity.
+// A non-empty mask keeps run_stream's clipped paint path active even at zero alpha.
+fn ad_rect_clip_mask(canvas: Canvas, page_matrix: Matrix, r: Rect, opacity: f32) -> Vec<u8> {
+    let path = Path.new()
+    let pts = ad_rect_points(ad_device_rect(page_matrix, r))
+    if pts.len() == 4u64 {
+        path.move_to(pts[0])
+        path.line_to(pts[1])
+        path.line_to(pts[2])
+        path.line_to(pts[3])
+        path.close()
+    }
+    let empty = Vec.new<u8>()
+    let mask = clip_mask(canvas, path, .NonZero, empty.view_of())
+    let alpha = opacity.clamp(0.0, 1.0)
+    let out = Vec.new<u8>()
+    for i in 0..mask.len() {
+        out.push((mask[i].to_f32() * alpha).round().to_u8())
+    }
+    out
+}
+
+fn ad_draw_appearance(
+    mut canvas: Canvas,
+    rect: Rect,
+    opacity: f32,
+    ap: AnAppearance,
+    page_matrix: Matrix,
+    data: [u8],
+    mut doc: pdf.Doc,
+    page_resources: Option<pdf.ObjId>,
+    mut bank: FontBank,
+) fails { pdf.Error } {
+    let .Some(ctm) = ad_appearance_matrix(ap.matrix, ap.bbox, rect) else { return }
+    let clip = ad_rect_clip_mask(canvas, page_matrix, rect, opacity)
+    let init = GfxState {
+        ctm,
+        fill: PDF_BLACK,
+        stroke: PDF_BLACK,
+        line_width: 1.0,
+        text: TextState.new(),
+        font_idx: -1i64,
+    }
+    let resources = match ap.resources {
+        .Some(r) => Option.Some(r),
+        .None => page_resources,
+    }
+    run_stream(ap.content.view_of(), mut canvas, init, page_matrix, data, mut doc, resources, mut bank, 0u64, clip)?
+}
+
+// Renders annotations with /AP normal appearance streams when a PDF document
+// context is available, falling back to the synthetic ad_* drawing otherwise.
+fn draw_annotations_with_ap(
+    mut canvas: Canvas,
+    move annotations: Vec<Annotation>,
+    page_matrix: Matrix,
+    zoom: f32,
+    data: [u8],
+    mut doc: pdf.Doc,
+    page_resources: Option<pdf.ObjId>,
+    mut bank: FontBank,
+) {
+    for a in move annotations {
+        let ap = std.mem.replace(mut a.ap, .None)
+        if ap is .Some(app) {
+            let drawn = try {
+                ad_draw_appearance(mut canvas, a.rect, a.opacity, app, page_matrix, data, mut doc, page_resources, mut bank)?
+                true
+            } catch { _ => false }
+            if drawn { continue }
         }
+        ad_draw_synthetic(mut canvas, a, page_matrix, zoom)
     }
 }

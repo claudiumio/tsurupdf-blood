@@ -22,6 +22,7 @@ fn ad_test_annot(kind: AnnotKind, move quads: Vec<Pt>, move ink: Vec<Vec<Pt>>) -
         quads,
         ink,
         line: Vec.new<Pt>(),
+        ap: .None,
     }
 }
 
@@ -84,6 +85,7 @@ test "line strokes between /L endpoints distinct from rect corners" {
         quads: Vec.new<Pt>(),
         ink: Vec.new<Vec<Pt>>(),
         line: ends,
+        ap: .None,
     })
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let on_line = ad_pixel(canvas, 10u64, 10u64)
@@ -111,6 +113,7 @@ test "highlight and line strokes are clipped to the annotation rect" {
         quads: quad,
         ink: Vec.new<Vec<Pt>>(),
         line: Vec.new<Pt>(),
+        ap: .None,
     })
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let inside = ad_pixel(canvas, 10u64, 10u64)
@@ -133,6 +136,7 @@ test "text annotation draws a marker box in its rect" {
         quads: Vec.new<Pt>(),
         ink: Vec.new<Vec<Pt>>(),
         line: Vec.new<Pt>(),
+        ap: .None,
     })
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let inside = ad_pixel(canvas, 9u64, 9u64)
@@ -155,6 +159,7 @@ test "freetext annotation draws a subtle bordered box" {
         quads: Vec.new<Pt>(),
         ink: Vec.new<Vec<Pt>>(),
         line: Vec.new<Pt>(),
+        ap: .None,
     })
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let border = ad_pixel(canvas, 3u64, 7u64)
@@ -179,6 +184,7 @@ test "stamp annotation draws its colored box" {
         quads: Vec.new<Pt>(),
         ink: Vec.new<Vec<Pt>>(),
         line: Vec.new<Pt>(),
+        ap: .None,
     })
     draw_annotations(mut canvas, anns, Matrix.identity(), 1.0)
     let border = ad_pixel(canvas, 2u64, 8u64)
@@ -187,4 +193,142 @@ test "stamp annotation draws its colored box" {
     assert fill.r > 120u8 && fill.r < 240u8 && fill.g > 180u8
     let outside = ad_pixel(canvas, 19u64, 19u64)
     assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+fn ad_test_draw_pdf(pdf_data: Vec<u8>) -> Canvas fails { pdf.Error } {
+    let doc = pdf.parse_doc(pdf_data)?
+    let pages = pdf.collect_pages(pdf_data, mut doc)?
+    let page_res = pages[0].inh_resources
+    let anns = an_page_annotations(pdf_data, mut doc, 0u64)?
+    let canvas = Canvas.new(200u64, 200u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let pm = page_matrix(Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 }, .None, 0i64, 1.0)
+    let empty = Vec.new<u8>()
+    let bank = FontBank.new(empty.view_of(), empty.view_of())
+    draw_annotations_with_ap(mut canvas, move anns, pm, 1.0, pdf_data, mut doc, page_res, mut bank)
+    canvas
+}
+
+test "annotation AP stream overrides synthetic drawing" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AP << /N 5 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 255u8 && inside.g == 0u8 && inside.b == 0u8
+    let outside = ad_pixel(canvas, 10u64, 10u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
+
+test "annotation AP respects /CA opacity" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /CA 0.5 /AP << /N 5 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 255u8
+    assert inside.g > 115u8 && inside.g < 140u8
+    assert inside.b > 115u8 && inside.b < 140u8
+}
+
+test "annotation AP selects /N state stream via /AS" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AS /On /AP << /N 6 0 R >> >>",
+        "<< /Type /Annot /Subtype /Square /Rect [100 20 160 80] /AS /Off /AP << /N 6 0 R >> >>",
+        "<< /On 7 0 R /Off 8 0 R >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 1 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let on = ad_pixel(canvas, 50u64, 150u64)
+    assert on.r == 255u8 && on.g == 0u8 && on.b == 0u8
+    let off = ad_pixel(canvas, 130u64, 150u64)
+    assert off.r == 0u8 && off.g == 0u8 && off.b == 255u8
+}
+
+test "annotation AP without /AS uses first usable state stream" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AP << /N 5 0 R >> >>",
+        "<< /On 6 0 R /Off 7 0 R >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 1 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 255u8 && inside.g == 0u8 && inside.b == 0u8
+}
+
+test "annotation AP falls back to synthetic drawing when absent or malformed" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [100 20 160 80] /AP << /N 6 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0]", "1 0 0 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let no_ap = ad_pixel(canvas, 50u64, 150u64)
+    assert no_ap.r == 255u8 && no_ap.g == 255u8 && no_ap.b == 255u8
+    let no_ap_border = ad_pixel(canvas, 20u64, 150u64)
+    assert no_ap_border.g < 200u8
+    let malformed = ad_pixel(canvas, 130u64, 150u64)
+    assert malformed.r == 255u8 && malformed.g == 255u8 && malformed.b == 255u8
+    let malformed_border = ad_pixel(canvas, 100u64, 150u64)
+    assert malformed_border.g < 200u8
+}
+
+test "annotation AP uses its own resources before page resources" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 7 0 R >> >> /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AP << /N 5 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Fm0 6 0 R >> >>", "/Fm0 Do"),
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 1 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 255u8 && inside.g == 0u8 && inside.b == 0u8
+}
+
+test "annotation AP falls back to page resources when it has none" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 6 0 R >> >> /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AP << /N 5 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "/Fm0 Do"),
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 1 rg 0 0 10 10 re f"),
+    ]
+    let canvas = ad_test_draw_pdf(an_test_pdf(objs))?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 0u8 && inside.g == 0u8 && inside.b == 255u8
+}
+
+test "render page draws annotation AP stream" {
+    let objs: [str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /AP << /N 5 0 R >> >>",
+        an_test_stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f"),
+    ]
+    let canvas = render_page(an_test_pdf(objs), 0u64, 1.0)?
+    let inside = ad_pixel(canvas, 50u64, 150u64)
+    assert inside.r == 255u8 && inside.g == 0u8 && inside.b == 0u8
 }

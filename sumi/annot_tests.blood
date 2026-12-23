@@ -34,6 +34,11 @@ fn an_test_pdf(objs: [str]) -> Vec<u8> {
     out.into_vec()
 }
 
+fn an_test_stream_obj(dict_body: str, content: str) -> str {
+    let body = std.bytes.of_str(content)
+    "<< /Length ${body.len()} $dict_body >>\nstream\n$content\nendstream"
+}
+
 fn an_test_highlight_pdf() -> Vec<u8> {
     let objs: [str] = [
         "<< /Type /Catalog /Pages 2 0 R >>",
