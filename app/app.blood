@@ -6,6 +6,7 @@ pub const WINDOW_H: f32 = 600.0
 pub const TOOLBAR_H: f32 = 44.0
 pub const RULE_H: f32 = 1.0
 pub const STATUS_H: f32 = 24.0
+pub const FIND_BAR_H: f32 = 44.0
 
 // Inter registrada em main.blood nos quartos faces de usuário.
 pub const FACE_REGULAR: u8 = ui.FACE_USER
@@ -18,10 +19,13 @@ const TITLE_PT: f32 = 15.0
 const STATUS_PT: f32 = 12.0
 const ICON_BOX: f32 = 16.0
 
-@derive(Copy, Eq)
 pub enum Msg {
     Open
     Find
+    FindClose
+    FindNext
+    FindPrev
+    FindChanged { change: ui.FieldChange }
     Print
     Sign
     More
@@ -53,6 +57,7 @@ pub struct Icons {
 pub struct Screen {
     tokens: Tokens
     icons: Icons
+    data: Vec<u8>
     fonts_regular: Vec<u8>
     fonts_bold: Vec<u8>
     filename: str
@@ -69,6 +74,10 @@ pub struct Screen {
     rendered_page: Option<PageNo>
     rendered_scale: Scale
     dirty: bool
+    find_open: bool
+    find_field: ui.TextField
+    find_hits: Vec<FindHit>
+    find_current: u64
 }
 
 pub fn Screen.new(
@@ -78,7 +87,9 @@ pub fn Screen.new(
     move fonts_bold: Vec<u8>,
 ) -> Screen {
     Screen {
-        tokens, icons, fonts_regular, fonts_bold,
+        tokens, icons,
+        data: Vec.new<u8>(),
+        fonts_regular, fonts_bold,
         filename: "",
         error: .None,
         pages: 0u64,
@@ -93,6 +104,10 @@ pub fn Screen.new(
         rendered_page: .None,
         rendered_scale: Scale.from_factor(1.0),
         dirty: false,
+        find_open: false,
+        find_field: ui.TextField {},
+        find_hits: Vec.new<FindHit>(),
+        find_current: 0u64,
     }
 }
 
@@ -121,25 +136,7 @@ pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
 
 impl ui.App<Msg> for Screen {
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-        let _ = cmds
-        let count = s.page_count()
-        match msg {
-            .PrevPage => s.go_page(step_page(s.page, -1i64, count)),
-            .NextPage => s.go_page(step_page(s.page, 1i64, count)),
-            .FirstPage => s.go_page(PageNo.first()),
-            .LastPage => s.go_page(last_page(count)),
-            .ZoomIn => {
-                let current = if s.factor > 0.0 { s.factor } else { 1.0 }
-                s.go_zoom(Zoom.Manual(zoom_in(current)))
-            }
-            .ZoomOut => {
-                let current = if s.factor > 0.0 { s.factor } else { 1.0 }
-                s.go_zoom(Zoom.Manual(zoom_out(current)))
-            }
-            .FitPage => s.go_zoom(Zoom.Page),
-            .FitWidth => s.go_zoom(Zoom.Width),
-            _ => ()
-        }
+        app_on(mut s, msg, mut cmds)
     }
 
     fn draw(s: Screen, mut v: ui.View<Msg>) {
@@ -147,12 +144,85 @@ impl ui.App<Msg> for Screen {
     }
 }
 
+fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let count = s.page_count()
+    match msg {
+        .PrevPage => s.go_page(step_page(s.page, -1i64, count)),
+        .NextPage => s.go_page(step_page(s.page, 1i64, count)),
+        .FirstPage => s.go_page(PageNo.first()),
+        .LastPage => s.go_page(last_page(count)),
+        .ZoomIn => {
+            let current = if s.factor > 0.0 { s.factor } else { 1.0 }
+            s.go_zoom(Zoom.Manual(zoom_in(current)))
+        }
+        .ZoomOut => {
+            let current = if s.factor > 0.0 { s.factor } else { 1.0 }
+            s.go_zoom(Zoom.Manual(zoom_out(current)))
+        }
+        .FitPage => s.go_zoom(Zoom.Page),
+        .FitWidth => s.go_zoom(Zoom.Width),
+        .Find => s.open_find(mut cmds),
+        .FindClose => s.close_find(mut cmds),
+        .FindNext => s.step_find(true),
+        .FindPrev => s.step_find(false),
+        .FindChanged { change } => {
+            let _ = s.find_field.apply_change(change)
+            s.refresh_find()
+        }
+        _ => ()
+    }
+}
+
+pub fn Screen.invalidate_render(mut s: Screen) {
+    s.rendered_page = .None
+    s.dirty = true
+}
+
+pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.pages == 0u64 { return }
+    s.find_open = true
+    s.find_field.select_all()
+    s.invalidate_render()
+    cmds.focus(ui.key("window").child("find_bar").child("find_row").child("find_input"))
+}
+
+pub fn Screen.close_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if !s.find_open { return }
+    s.find_open = false
+    s.find_field.set("")
+    s.find_hits = Vec.new<FindHit>()
+    s.find_current = 0u64
+    s.invalidate_render()
+    cmds.focus(ui.Id.none())
+}
+
+pub fn Screen.refresh_find(mut s: Screen) {
+    let hits = collect_hits(s.data.view_of(), s.pages, s.find_field.value)
+    s.find_hits = hits
+    s.find_current = 0u64
+    s.invalidate_render()
+    if !s.find_hits.is_empty() {
+        let first = s.find_hits[0u64]
+        s.go_page(PageNo.from_index(first.page))
+    }
+}
+
+pub fn Screen.step_find(mut s: Screen, forward: bool) {
+    let total = s.find_hits.len()
+    if !s.find_open || total == 0u64 { return }
+    s.find_current = next_hit(s.find_current, total, forward)
+    let hit = s.find_hits[s.find_current]
+    s.go_page(PageNo.from_index(hit.page))
+    s.invalidate_render()
+}
+
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.col("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
-        bind_keys(mut v)
+        bind_keys(mut v, s.find_open)
         toolbar(mut v, s)
+        if s.find_open { find_bar(mut v, s) }
         v.rect("rule", ui.Box {
             style: v.style(ui.Style { bg: .Some(t.line) }),
             w: .Fill,
@@ -168,19 +238,13 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     }
 }
 
-fn bind_keys(mut v: ui.View<Msg>) {
+fn bind_keys(mut v: ui.View<Msg>, find_open: bool) {
     let plain = ui.Mods {}
     let cmd = ui.Mods { cmd: true }
     let ctrl = ui.Mods { ctrl: true }
-    v.key(ui.KeyIn.Left, plain, Msg.PrevPage)
-    v.key(ui.KeyIn.PageUp, plain, Msg.PrevPage)
-    v.key(ui.KeyIn.Right, plain, Msg.NextPage)
-    v.key(ui.KeyIn.PageDown, plain, Msg.NextPage)
-    v.key(ui.KeyIn.Home, plain, Msg.FirstPage)
-    v.key(ui.KeyIn.End, plain, Msg.LastPage)
-    v.key(ui.KeyIn.Char { ch: 45u32 }, plain, Msg.ZoomOut)
-    v.key(ui.KeyIn.Char { ch: 43u32 }, plain, Msg.ZoomIn)
-    v.key(ui.KeyIn.Char { ch: 61u32 }, plain, Msg.ZoomIn)
+    let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.Find)
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ctrl, Msg.Find)
     v.key(ui.KeyIn.Char { ch: 45u32 }, cmd, Msg.ZoomOut)
     v.key(ui.KeyIn.Char { ch: 43u32 }, cmd, Msg.ZoomIn)
     v.key(ui.KeyIn.Char { ch: 61u32 }, cmd, Msg.ZoomIn)
@@ -191,6 +255,21 @@ fn bind_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 49u32 }, cmd, Msg.FitWidth)
     v.key(ui.KeyIn.Char { ch: 48u32 }, ctrl, Msg.FitPage)
     v.key(ui.KeyIn.Char { ch: 49u32 }, ctrl, Msg.FitWidth)
+    if find_open {
+        v.key(ui.KeyIn.Enter, plain, Msg.FindNext)
+        v.key(ui.KeyIn.Enter, shift, Msg.FindPrev)
+        v.key(ui.KeyIn.Escape, plain, Msg.FindClose)
+        return
+    }
+    v.key(ui.KeyIn.Left, plain, Msg.PrevPage)
+    v.key(ui.KeyIn.PageUp, plain, Msg.PrevPage)
+    v.key(ui.KeyIn.Right, plain, Msg.NextPage)
+    v.key(ui.KeyIn.PageDown, plain, Msg.NextPage)
+    v.key(ui.KeyIn.Home, plain, Msg.FirstPage)
+    v.key(ui.KeyIn.End, plain, Msg.LastPage)
+    v.key(ui.KeyIn.Char { ch: 45u32 }, plain, Msg.ZoomOut)
+    v.key(ui.KeyIn.Char { ch: 43u32 }, plain, Msg.ZoomIn)
+    v.key(ui.KeyIn.Char { ch: 61u32 }, plain, Msg.ZoomIn)
 }
 
 fn toolbar(mut v: ui.View<Msg>, s: Screen) {
@@ -221,10 +300,38 @@ fn toolbar(mut v: ui.View<Msg>, s: Screen) {
         icon_button(mut v, t, "fit_width", s.icons.fit_width, "Ajustar à largura", has_doc, Msg.FitWidth)
         v.spacer("push", .Fill, .Fixed(1.0))
         icon_button(mut v, t, "open", s.icons.open, "Abrir (em breve)", false, Msg.Open)
-        icon_button(mut v, t, "find", s.icons.find, "Buscar (em breve)", false, Msg.Find)
+        icon_button(mut v, t, "find", s.icons.find, "Buscar", has_doc, Msg.Find)
         icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, Msg.Print)
         icon_button(mut v, t, "sign", s.icons.sign, "Assinar (em breve)", false, Msg.Sign)
         icon_button(mut v, t, "more", s.icons.more, "Mais opções (em breve)", false, Msg.More)
+    }
+}
+
+fn find_changed(move change: ui.FieldChange) -> Msg {
+    Msg.FindChanged { change: move change }
+}
+
+fn find_bar(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    v.col("find_bar", ui.Box {
+        style: v.style(ui.Style { bg: .Some(t.chrome) }),
+        w: .Fill,
+        h: .Fixed(FIND_BAR_H),
+        pad: ui.Insets.xy(12.0, 0.0),
+        justify: .Center,
+    }) { mut v =>
+        v.row("find_row", ui.Box {
+            w: .Fill, h: .Hug, gap: 10.0, align: .Center,
+        }) { mut v =>
+            ui.kit.field(mut v, "find_input", "Buscar no documento", s.find_field, ui.tokens.Theme.Dark, find_changed)
+            let status = find_status(s.find_field.value, s.find_current, s.find_hits.len())
+            if !status.is_empty() {
+                v.text("find_status", status, v.style(ui.Style {
+                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                    color: .Some(t.muted),
+                }))
+            }
+        }
     }
 }
 
@@ -271,7 +378,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
     }
     let vp = v.vp()
     let window = Viewport { width: vp.w, height: vp.h }
-    let area = stage_size(window)
+    let area = stage_size(window, s.find_open)
     let content_w = page_content_w(area.width, s.image_w)
     let pad_y = page_pad_y(area.height, s.image_h)
     v.scroll("stage", ui.Box {

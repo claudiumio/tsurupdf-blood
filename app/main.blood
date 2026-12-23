@@ -8,11 +8,6 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } { run() }
 }
 
-pub struct Doc {
-    data: Vec<u8>
-    pages: u64
-}
-
 fn empty_event() -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 }
@@ -41,7 +36,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
-    let doc = load_doc(mut screen, path)
+    load_doc(mut screen, path)
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
     let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
@@ -49,8 +44,8 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         let resized = vp.w != last_w || vp.h != last_h
         let dirty = screen.take_dirty()
         if dirty || resized {
-            if doc is .Some(d) {
-                refresh(mut sh, mut screen, d.data.view_of(), Viewport { width: vp.w, height: vp.h })
+            if screen.page_count() > 0u64 {
+                refresh(mut sh, mut screen, Viewport { width: vp.w, height: vp.h })
             }
             scene.invalidate()
         }
@@ -73,37 +68,37 @@ fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
 }
 
 /// Reads and validates the PDF; errors land on the screen state, never crash.
-fn load_doc(mut s: Screen, path: str) -> Option<Doc> needs { std.sys.Fs } {
+fn load_doc(mut s: Screen, path: str) needs { std.sys.Fs } {
     s.filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
         s.error = .Some("Não foi possível abrir \"${path}\".")
-        return .None
+        return
     } }
     let pages = try { sumi.page_count(bytes.view_of())? } catch { _ => {
         s.error = .Some("O arquivo não é um PDF válido.")
-        return .None
+        return
     } }
     if pages == 0u64 {
         s.error = .Some("O PDF não tem páginas.")
-        return .None
+        return
     }
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
+    s.data = bytes
     s.pages = pages
     s.labels = PageLabels.from_labels(entries)
     s.error = .None
     s.dirty = true
-    .Some(Doc { data: bytes, pages })
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
-fn refresh(mut sh: ui.Window, mut s: Screen, data: [u8], window: Viewport) needs { ui.WindowHost } {
+fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.WindowHost } {
     let idx = s.page.index().to_u64()
-    let size = try { sumi.page_size(data, idx, 1.0)? } catch { _ => {
+    let size = try { sumi.page_size(s.data.view_of(), idx, 1.0)? } catch { _ => {
         s.error = .Some("Não foi possível ler esta página.")
         return
     } }
     s.media = MediaBox { width: size.0, height: size.1 }
-    let scale = viewer_scale(s.zoom, window, s.media)
+    let scale = viewer_scale(s.zoom, window, s.media, s.find_open)
     s.factor = scale.factor()
     let unchanged = match s.rendered_page {
         .Some(p) => p == s.page && s.rendered_scale == scale && !s.image.is_none(),
@@ -111,7 +106,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, data: [u8], window: Viewport) needs
     }
     if unchanged { return }
     let canvas = try { sumi.render_page_with_fonts(
-        data, idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
+        s.data.view_of(), idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
     )? } catch { _ => {
         s.error = .Some("Não foi possível renderizar esta página.")
         return
@@ -119,6 +114,9 @@ fn refresh(mut sh: ui.Window, mut s: Screen, data: [u8], window: Viewport) needs
     if canvas.width == 0u64 || canvas.height == 0u64 {
         s.error = .Some("Página sem área visível.")
         return
+    }
+    if s.find_open {
+        highlight(mut canvas, s.find_hits, idx.to_u32(), s.find_current, scale.factor())
     }
     s.image = sh.replace_image(s.image, canvas.rgba.view_of(), canvas.width, canvas.height)
     s.image_w = canvas.width.to_f32()

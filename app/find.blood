@@ -1,0 +1,72 @@
+namespace tsuro
+
+// Find rules: collect page hits, walk them and paint highlight rectangles.
+// Geometry from sumi is in display points at zoom 1; highlights scale by render factor.
+
+@derive(Copy)
+pub struct FindHit {
+    pub page: u32,
+    pub rect: sumi.Rect,
+}
+
+const FIND_HIT_PAINT: sumi.Rgba = sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 }
+const FIND_CURRENT_PAINT: sumi.Rgba = sumi.Rgba { r: 255u8, g: 158u8, b: 48u8, a: 150u8 }
+
+pub fn find_query(query: str) -> str {
+    std.text.trim(query)
+}
+
+pub fn collect_hits(data: [u8], pages: u64, query: str) -> Vec<FindHit> {
+    let out = Vec.new<FindHit>()
+    let q = find_query(query)
+    if q.is_empty() { return out }
+    for i in 0..pages {
+        let rects = sumi.find_matches(data, i, q)
+        for rect in rects {
+            out.push(FindHit { page: i.to_u32(), rect })
+        }
+    }
+    out
+}
+
+pub fn next_hit(current: u64, total: u64, forward: bool) -> u64 {
+    if total == 0u64 { return 0u64 }
+    let step = if forward { 1u64 } else { total - 1u64 }
+    (current + step) % total
+}
+
+pub fn find_status(query: str, current: u64, total: u64) -> str {
+    if find_query(query).is_empty() { return "" }
+    if total == 0u64 { return "Sem resultados" }
+    "${current + 1u64} de ${total}"
+}
+
+fn rect_subpath(r: sumi.Rect, factor: f32) -> sumi.Subpath {
+    let x0 = r.x * factor
+    let y0 = r.y * factor
+    let x1 = (r.x + r.w) * factor
+    let y1 = (r.y + r.h) * factor
+    let points = Vec.new<sumi.Pt>()
+    points.push(sumi.Pt { x: x0, y: y0 })
+    points.push(sumi.Pt { x: x1, y: y0 })
+    points.push(sumi.Pt { x: x1, y: y1 })
+    points.push(sumi.Pt { x: x0, y: y1 })
+    sumi.Subpath { points, closed: true }
+}
+
+/// Paints every hit on `page` over the rendered canvas; the current hit uses a stronger tint.
+pub fn highlight(mut canvas: sumi.Canvas, hits: Vec<FindHit>, page: u32, current: u64, factor: f32) {
+    let rest = Vec.new<sumi.Subpath>()
+    let focus = Vec.new<sumi.Subpath>()
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.page != page { continue }
+        if i == current {
+            focus.push(rect_subpath(h.rect, factor))
+        } else {
+            rest.push(rect_subpath(h.rect, factor))
+        }
+    }
+    if !rest.is_empty() { sumi.fill(mut canvas, rest, FIND_HIT_PAINT, sumi.FillRule.NonZero) }
+    if !focus.is_empty() { sumi.fill(mut canvas, focus, FIND_CURRENT_PAINT, sumi.FillRule.NonZero) }
+}

@@ -1,0 +1,142 @@
+namespace tsuro
+
+fn tf_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn tf_stream(data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<< /Length ")
+    b.push_u64(data.len())
+    b.push_str(" >>\nstream\n")
+    b.push_bytes(data)
+    b.push_str("\nendstream")
+    b.into_vec()
+}
+
+fn tf_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn tf_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        tf_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn tf_content_str(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn tf_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tf_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(tf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"))
+    objs.push(tf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>"))
+    objs.push(tf_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    let c1 = tf_content_str("BT /F1 12 Tf 10 70 Td (Alpha) Tj ET")
+    let c2 = tf_content_str("BT /F1 12 Tf 10 70 Td (alpha beta) Tj ET")
+    objs.push(tf_stream(c1.view_of()))
+    objs.push(tf_stream(c2.view_of()))
+    tf_pdf(objs)
+}
+
+fn tf_screen() -> Screen {
+    let s = bare_screen()
+    s.data = tf_doc()
+    s.pages = 2u64
+    s
+}
+
+test "find query trims, hit navigation wraps and status counts in pt-BR" {
+    assert find_query("  Página \t") == "Página"
+    assert find_query("   ") == ""
+    assert next_hit(0u64, 3u64, true) == 1u64
+    assert next_hit(2u64, 3u64, true) == 0u64
+    assert next_hit(0u64, 3u64, false) == 2u64
+    assert next_hit(0u64, 0u64, true) == 0u64
+    assert find_status("  ", 0u64, 0u64) == ""
+    assert find_status("x", 0u64, 0u64) == "Sem resultados"
+    assert find_status("x", 1u64, 4u64) == "2 de 4"
+}
+
+test "collect hits spans pages and highlight paints scaled rectangles" {
+    let doc = tf_doc()
+    let hits = collect_hits(doc.view_of(), 2u64, "alpha")
+    assert hits.len() == 2u64
+    assert hits[0u64].page == 0u32 && hits[1u64].page == 1u32
+    assert hits[0u64].rect.w > 0.0 && hits[0u64].rect.h > 0.0
+    assert collect_hits(doc.view_of(), 2u64, "  ").is_empty()
+    assert collect_hits(doc.view_of(), 2u64, "nada").is_empty()
+
+    let canvas = sumi.Canvas.new(100u64, 100u64, sumi.Rgba.rgb(255u8, 255u8, 255u8))
+    let tiny = Vec.new<FindHit>()
+    tiny.push(FindHit { page: 0u32, rect: sumi.Rect { x: 2.0, y: 3.0, w: 10.0, h: 6.0 } })
+    highlight(mut canvas, tiny, 0u32, 0u64, 2.0)
+    let inside = (12u64 * 100u64 + 14u64) * 4u64
+    assert canvas.rgba[inside + 1u64] != 255u8
+    let outside = (12u64 * 100u64 + 60u64) * 4u64
+    assert canvas.rgba[outside] == 255u8 && canvas.rgba[outside + 1u64] == 255u8
+}
+
+test "find opens with cmd-f, filters pages and walks hits with enter and escape" {
+    let s = tf_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    assert s.find_open && s.dirty
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    assert s.find_field.value == ""
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 108u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 112u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods {} })
+    assert s.find_field.value == "alpha"
+    assert s.find_hits.len() == 2u64
+    assert s.find_current == 0u64 && s.page.index() == 0u32
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert s.find_current == 1u64 && s.page.index() == 1u32
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert s.find_current == 0u64 && s.page.index() == 0u32
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods { shift: true } })
+    assert s.find_current == 1u64 && s.page.index() == 1u32
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.find_open && s.find_hits.is_empty() && s.find_field.value == ""
+}
