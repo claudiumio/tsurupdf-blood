@@ -1,0 +1,594 @@
+namespace sumi
+
+// Pure TrueType (sfnt) parser over untrusted bytes. Exposes code point -> glyph
+// lookup, horizontal metrics and outlines as cubic PathSeg lists in font units
+// (y up). Every read is bounds-checked; malformed fonts yield None/empty.
+
+pub struct Face {
+    priv data: Vec<u8>,
+    priv units_per_em: u16,
+    priv index_to_loc: i32,
+    priv num_glyphs: u16,
+    priv num_h_metrics: u16,
+    priv ascender: i32,
+    priv descender: i32,
+    priv cmap_off: u64,
+    priv cmap_format: u16,
+    priv loca_off: u64,
+    priv glyf_off: u64,
+    priv glyf_len: u64,
+    priv hmtx_off: u64,
+}
+
+@derive(Copy)
+struct TPoint { x: f32, y: f32, on: bool }
+
+const TAG_HEAD: u32 = 0x68656164u32
+const TAG_HHEA: u32 = 0x68686561u32
+const TAG_MAXP: u32 = 0x6D617870u32
+const TAG_HMTX: u32 = 0x686D7478u32
+const TAG_CMAP: u32 = 0x636D6170u32
+const TAG_LOCA: u32 = 0x6C6F6361u32
+const TAG_GLYF: u32 = 0x676C7966u32
+
+const MAX_COMPOSITE_DEPTH: u64 = 8u64
+const MAX_POINTS: u64 = 120000u64
+
+fn u8_at(data: [u8], off: u64) -> Option<u8> {
+    if off >= data.len() { return .None }
+    .Some(data[off])
+}
+
+fn u16_at(data: [u8], off: u64) -> Option<u16> {
+    let n = data.len()
+    if off > n || n - off < 2u64 { return .None }
+    let hi = data[off].to_u16()
+    let lo = data[off + 1u64].to_u16()
+    .Some((hi << 8u16) | lo)
+}
+
+fn u32_at(data: [u8], off: u64) -> Option<u32> {
+    let n = data.len()
+    if off > n || n - off < 4u64 { return .None }
+    let b0 = data[off].to_u32()
+    let b1 = data[off + 1u64].to_u32()
+    let b2 = data[off + 2u64].to_u32()
+    let b3 = data[off + 3u64].to_u32()
+    .Some((b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3)
+}
+
+fn u16_to_i32(v: u16) -> i32 {
+    if v >= 32768u16 { v.to_i32() - 65536 } else { v.to_i32() }
+}
+
+fn i16_at(data: [u8], off: u64) -> Option<i32> {
+    let .Some(v) = u16_at(data, off) else { return .None }
+    .Some(u16_to_i32(v))
+}
+
+fn i8_at(data: [u8], off: u64) -> Option<i32> {
+    let .Some(v) = u8_at(data, off) else { return .None }
+    if v >= 128u8 { .Some(v.to_i32() - 256) } else { .Some(v.to_i32()) }
+}
+
+fn f2dot14(v: u16) -> f32 {
+    u16_to_i32(v).to_f32() / 16384.0
+}
+
+fn word_at(data: [u8], off: u64) -> Option<u64> {
+    let .Some(v) = u32_at(data, off) else { return .None }
+    .Some(v.to_u64())
+}
+
+fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16)> {
+    if cmap_len < 4u64 { return .None }
+    let .Some(num_tables) = u16_at(data, cmap_off + 2u64) else { return .None }
+    let rec_end = 4u64 + num_tables.to_u64() * 8u64
+    if rec_end > cmap_len { return .None }
+    let best_score = 0u32
+    let best_off = 0u64
+    let best_fmt = 0u16
+    for i in 0..num_tables.to_u64() {
+        let rec = cmap_off + 4u64 + i * 8u64
+        let .Some(plat) = u16_at(data, rec) else { return .None }
+        let .Some(enc) = u16_at(data, rec + 2u64) else { return .None }
+        let .Some(sub_rel) = u32_at(data, rec + 4u64) else { return .None }
+        let rel = sub_rel.to_u64()
+        if rel + 4u64 > cmap_len { continue }
+        let sub = cmap_off + rel
+        let .Some(fmt) = u16_at(data, sub) else { continue }
+        let fmt_score: u32 = if fmt == 12u16 { 100u32 } else if fmt == 4u16 { 80u32 } else if fmt == 6u16 { 50u32 } else { 0u32 }
+        if fmt_score == 0u32 { continue }
+        let min_len: u64 = if fmt == 12u16 { 16u64 } else if fmt == 4u16 { 14u64 } else { 10u64 }
+        if rel + min_len > cmap_len { continue }
+        let plat_score: u32 = if plat == 3u16 && enc == 10u16 { 12u32 }
+            else if plat == 3u16 && enc == 1u16 { 8u32 }
+            else if plat == 0u16 { 4u32 }
+            else { 0u32 }
+        let score = fmt_score + plat_score
+        if score > best_score {
+            best_score = score
+            best_off = sub
+            best_fmt = fmt
+        }
+    }
+    if best_score == 0u32 { return .None }
+    .Some((best_off, best_fmt))
+}
+
+pub fn Face.parse(data: [u8]) -> Option<Face> {
+    let n = data.len()
+    if n < 12u64 { return .None }
+    let .Some(version) = u32_at(data, 0u64) else { return .None }
+    if version != 0x00010000u32 && version != 0x74727565u32 { return .None }
+    let .Some(num_tables) = u16_at(data, 4u64) else { return .None }
+    if num_tables == 0u16 { return .None }
+    let dir_end = 12u64 + num_tables.to_u64() * 16u64
+    if dir_end > n { return .None }
+
+    let head_range: Option<(u64, u64)> = .None
+    let hhea_range: Option<(u64, u64)> = .None
+    let maxp_range: Option<(u64, u64)> = .None
+    let hmtx_range: Option<(u64, u64)> = .None
+    let cmap_range: Option<(u64, u64)> = .None
+    let loca_range: Option<(u64, u64)> = .None
+    let glyf_range: Option<(u64, u64)> = .None
+
+    for i in 0..num_tables.to_u64() {
+        let rec = 12u64 + i * 16u64
+        let .Some(tag) = u32_at(data, rec) else { return .None }
+        let .Some(off) = word_at(data, rec + 8u64) else { return .None }
+        let .Some(len) = word_at(data, rec + 12u64) else { return .None }
+        if off > n || len > n - off { return .None }
+        if tag == TAG_HEAD { head_range = .Some((off, len)) }
+        else if tag == TAG_HHEA { hhea_range = .Some((off, len)) }
+        else if tag == TAG_MAXP { maxp_range = .Some((off, len)) }
+        else if tag == TAG_HMTX { hmtx_range = .Some((off, len)) }
+        else if tag == TAG_CMAP { cmap_range = .Some((off, len)) }
+        else if tag == TAG_LOCA { loca_range = .Some((off, len)) }
+        else if tag == TAG_GLYF { glyf_range = .Some((off, len)) }
+    }
+
+    let .Some((head, head_len)) = head_range else { return .None }
+    let .Some((hhea, hhea_len)) = hhea_range else { return .None }
+    let .Some((maxp, maxp_len)) = maxp_range else { return .None }
+    let .Some((hmtx, hmtx_len)) = hmtx_range else { return .None }
+    let .Some((cmap, cmap_len)) = cmap_range else { return .None }
+    let .Some((loca, loca_len)) = loca_range else { return .None }
+    let .Some((glyf, glyf_len)) = glyf_range else { return .None }
+
+    if head_len < 54u64 || hhea_len < 36u64 || maxp_len < 6u64 { return .None }
+    let .Some(upem) = u16_at(data, head + 18u64) else { return .None }
+    if upem == 0u16 { return .None }
+    let .Some(loc_fmt16) = u16_at(data, head + 50u64) else { return .None }
+    let loc_fmt = u16_to_i32(loc_fmt16)
+    if loc_fmt != 0 && loc_fmt != 1 { return .None }
+    let .Some(asc16) = i16_at(data, hhea + 4u64) else { return .None }
+    let .Some(desc16) = i16_at(data, hhea + 6u64) else { return .None }
+    let .Some(num_hm) = u16_at(data, hhea + 34u64) else { return .None }
+    if num_hm == 0u16 { return .None }
+    if hmtx_len < num_hm.to_u64() * 4u64 { return .None }
+    let .Some(num_glyphs) = u16_at(data, maxp + 4u64) else { return .None }
+    if num_glyphs == 0u16 { return .None }
+    let loca_entry: u64 = if loc_fmt == 0 { 2u64 } else { 4u64 }
+    let loca_need = (num_glyphs.to_u64() + 1u64) * loca_entry
+    if loca_len < loca_need { return .None }
+    if glyf_len == 0u64 { return .None }
+
+    let .Some((cmap_sub, cmap_fmt)) = select_cmap(data, cmap, cmap_len) else { return .None }
+
+    let bytes = Vec.new<u8>()
+    for b in data { bytes.push(b) }
+
+    .Some(Face {
+        data: bytes,
+        units_per_em: upem,
+        index_to_loc: loc_fmt,
+        num_glyphs,
+        num_h_metrics: num_hm,
+        ascender: asc16,
+        descender: desc16,
+        cmap_off: cmap_sub,
+        cmap_format: cmap_fmt,
+        loca_off: loca,
+        glyf_off: glyf,
+        glyf_len,
+        hmtx_off: hmtx,
+    })
+}
+
+pub fn Face.units_per_em(f: Face) -> u16 { f.units_per_em }
+
+pub fn Face.ascent_units(f: Face) -> i32 { f.ascender }
+
+pub fn Face.descent_units(f: Face) -> i32 { f.descender }
+
+pub fn Face.glyph_count(f: Face) -> u16 { f.num_glyphs }
+
+fn cmap4_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
+    if cp > 65535u32 { return .None }
+    let .Some(seg_x2) = u16_at(data, off + 6u64) else { return .None }
+    if (seg_x2 & 1u16) != 0u16 { return .None }
+    let seg_count = seg_x2.to_u64() / 2u64
+    if seg_count == 0u64 { return .None }
+    let tail = off + 16u64 + 8u64 * seg_count
+    if tail > data.len() { return .None }
+    let end_base = off + 14u64
+    let start_base = off + 16u64 + 2u64 * seg_count
+    let delta_base = off + 16u64 + 4u64 * seg_count
+    let range_base = off + 16u64 + 6u64 * seg_count
+    let cp16 = cp.to_u16()
+    for i in 0..seg_count {
+        let .Some(end) = u16_at(data, end_base + i * 2u64) else { return .None }
+        if cp16 <= end {
+            let .Some(start) = u16_at(data, start_base + i * 2u64) else { return .None }
+            if cp16 < start { return .None }
+            let .Some(delta) = i16_at(data, delta_base + i * 2u64) else { return .None }
+            let ro_pos = range_base + i * 2u64
+            let .Some(ro) = u16_at(data, ro_pos) else { return .None }
+            if ro == 0u16 {
+                let sum = cp16.to_i32() + delta
+                let r = sum % 65536
+                let gid = if r < 0 { r + 65536 } else { r }
+                if gid == 0 { return .None }
+                return .Some(gid.to_u32().to_u16())
+            }
+            let addr = ro_pos + ro.to_u64() + (cp16 - start).to_u64() * 2u64
+            let .Some(raw) = u16_at(data, addr) else { return .None }
+            if raw == 0u16 { return .None }
+            let sum = raw.to_i32() + delta
+            let r = sum % 65536
+            let gid = if r < 0 { r + 65536 } else { r }
+            if gid == 0 { return .None }
+            return .Some(gid.to_u32().to_u16())
+        }
+    }
+    .None
+}
+
+fn cmap12_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
+    let .Some(n_groups32) = u32_at(data, off + 12u64) else { return .None }
+    let n_groups = n_groups32.to_u64()
+    if n_groups > 65536u64 { return .None }
+    if off + 16u64 > data.len() || n_groups * 12u64 > data.len() - (off + 16u64) { return .None }
+    let groups = off + 16u64
+    for i in 0..n_groups {
+        let g = groups + i * 12u64
+        let .Some(s32) = u32_at(data, g) else { return .None }
+        let .Some(e32) = u32_at(data, g + 4u64) else { return .None }
+        let .Some(sg32) = u32_at(data, g + 8u64) else { return .None }
+        if cp >= s32 && cp <= e32 {
+            let gid = sg32.to_u64() + (cp - s32).to_u64()
+            if gid == 0u64 || gid > 65535u64 { return .None }
+            return .Some(gid.to_u16())
+        }
+    }
+    .None
+}
+
+fn cmap6_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
+    let .Some(first) = u16_at(data, off + 6u64) else { return .None }
+    let .Some(count) = u16_at(data, off + 8u64) else { return .None }
+    let f = first.to_u64()
+    let c = count.to_u64()
+    if off + 10u64 + c * 2u64 > data.len() { return .None }
+    let code = cp.to_u64()
+    if code < f || code >= f + c { return .None }
+    let .Some(gid) = u16_at(data, off + 10u64 + (code - f) * 2u64) else { return .None }
+    if gid == 0u16 { return .None }
+    .Some(gid)
+}
+
+pub fn Face.glyph_index(f: Face, cp: u32) -> Option<u16> {
+    let data = f.data.view_of()
+    if f.cmap_format == 4u16 { return cmap4_lookup(data, f.cmap_off, cp) }
+    if f.cmap_format == 12u16 { return cmap12_lookup(data, f.cmap_off, cp) }
+    if f.cmap_format == 6u16 { return cmap6_lookup(data, f.cmap_off, cp) }
+    .None
+}
+
+pub fn Face.advance_units(f: Face, gid: u16) -> u16 {
+    if f.num_h_metrics == 0u16 { return 0u16 }
+    let idx = if gid < f.num_h_metrics { gid.to_u64() } else { f.num_h_metrics.to_u64() - 1u64 }
+    let data = f.data.view_of()
+    let .Some(adv) = u16_at(data, f.hmtx_off + idx * 4u64) else { return 0u16 }
+    adv
+}
+
+fn glyph_range(f: Face, gid: u16) -> Option<(u64, u64)> {
+    if gid >= f.num_glyphs { return .None }
+    let data = f.data.view_of()
+    let idx = gid.to_u64()
+    let (rel0, rel1) = if f.index_to_loc == 0i32 {
+        let .Some(a) = u16_at(data, f.loca_off + idx * 2u64) else { return .None }
+        let .Some(b) = u16_at(data, f.loca_off + (idx + 1u64) * 2u64) else { return .None }
+        if b <= a { return .Some((0u64, 0u64)) }
+        (a.to_u64() * 2u64, b.to_u64() * 2u64)
+    } else {
+        let .Some(a) = u32_at(data, f.loca_off + idx * 4u64) else { return .None }
+        let .Some(b) = u32_at(data, f.loca_off + (idx + 1u64) * 4u64) else { return .None }
+        if b <= a { return .Some((0u64, 0u64)) }
+        (a.to_u64(), b.to_u64())
+    }
+    if rel1 > f.glyf_len { return .None }
+    let g0 = f.glyf_off + rel0
+    let g1 = f.glyf_off + rel1
+    if g1 > data.len() { return .None }
+    .Some((g0, g1))
+}
+
+fn xform_pt(p: Pt, m: Matrix) -> Pt {
+    let q = m.apply(Point { x: p.x, y: p.y })
+    Pt { x: q.x, y: q.y }
+}
+
+fn mid_pt(a: Pt, b: Pt) -> Pt {
+    Pt { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }
+}
+
+// Exact quadratic -> cubic: c1 = p0 + 2/3 (q - p0), c2 = p2 + 2/3 (q - p2).
+fn emit_quad(mut out: Vec<PathSeg>, from: Pt, ctrl: Pt, to: Pt, xform: Matrix) {
+    let k = 2.0f32 / 3.0f32
+    let c1 = Pt { x: from.x + (ctrl.x - from.x) * k, y: from.y + (ctrl.y - from.y) * k }
+    let c2 = Pt { x: to.x + (ctrl.x - to.x) * k, y: to.y + (ctrl.y - to.y) * k }
+    out.push(PathSeg.Cubic { c1: xform_pt(c1, xform), c2: xform_pt(c2, xform), end: xform_pt(to, xform) })
+}
+
+fn append_contour(
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    flags: Vec<u8>,
+    first: u64,
+    last: u64,
+    xform: Matrix,
+    mut out: Vec<PathSeg>,
+) {
+    let fx = xs[first]
+    let fy = ys[first]
+    let lx = xs[last]
+    let ly = ys[last]
+    let on_first = (flags[first] & 1u8) != 0u8
+    let on_last = (flags[last] & 1u8) != 0u8
+    let start = if on_first {
+        Pt { x: fx, y: fy }
+    } else if on_last {
+        Pt { x: lx, y: ly }
+    } else {
+        mid_pt(Pt { x: fx, y: fy }, Pt { x: lx, y: ly })
+    }
+    out.push(PathSeg.Move(xform_pt(start, xform)))
+
+    // Actual points following the start (the start itself is not repeated).
+    let seq_start: u64 = if on_first { first + 1u64 } else { first }
+    let seq_count: u64 = if on_first {
+        if last > first { last - first } else { 0u64 }
+    } else if on_last {
+        if last > first { last - first } else { 0u64 }
+    } else {
+        last - first + 1u64
+    }
+
+    let cur = start
+    let has_ctrl = false
+    let ctrl = start
+    for k in 0..seq_count {
+        let i = seq_start + k
+        let q = Pt { x: xs[i], y: ys[i] }
+        let on = (flags[i] & 1u8) != 0u8
+        if on {
+            if has_ctrl {
+                emit_quad(mut out, cur, ctrl, q, xform)
+                has_ctrl = false
+            } else {
+                out.push(PathSeg.Line(xform_pt(q, xform)))
+            }
+            cur = q
+        } else if has_ctrl {
+            let m = mid_pt(ctrl, q)
+            emit_quad(mut out, cur, ctrl, m, xform)
+            cur = m
+            ctrl = q
+        } else {
+            ctrl = q
+            has_ctrl = true
+        }
+    }
+    if has_ctrl {
+        emit_quad(mut out, cur, ctrl, start, xform)
+    }
+    out.push(PathSeg.Close)
+}
+
+fn append_simple(
+    data: [u8],
+    start: u64,
+    end: u64,
+    ncont: u64,
+    xform: Matrix,
+    mut out: Vec<PathSeg>,
+) -> bool {
+    if ncont == 0u64 { return true }
+    if ncont > 10000u64 { return false }
+    let ep_base = start + 10u64
+    if ep_base + ncont * 2u64 + 2u64 > end { return false }
+    let endpts = Vec.new<u16>()
+    let prev = 0u16
+    for i in 0..ncont {
+        let .Some(ep) = u16_at(data, ep_base + i * 2u64) else { return false }
+        if i > 0u64 && ep <= prev { return false }
+        prev = ep
+        endpts.push(ep)
+    }
+    let total = endpts[ncont - 1u64].to_u64() + 1u64
+    if total > MAX_POINTS { return false }
+    let .Some(ilen) = u16_at(data, ep_base + ncont * 2u64) else { return false }
+    let fstart = ep_base + ncont * 2u64 + 2u64 + ilen.to_u64()
+    if fstart > end { return false }
+
+    let flags = Vec.new<u8>()
+    let xbase = loop (p: u64 = fstart) {
+        if flags.len() >= total { break p }
+        if p >= end { return false }
+        let fl = data[p]
+        let p1 = p + 1u64
+        if (fl & 8u8) != 0u8 {
+            if p1 >= end { return false }
+            let rep = data[p1].to_u64()
+            flags.push(fl)
+            for _ in 0..rep {
+                if flags.len() < total { flags.push(fl) }
+            }
+            continue(p1 + 1u64)
+        }
+        flags.push(fl)
+        continue(p1)
+    }
+
+    let xs = Vec.new<f32>()
+    let ys = Vec.new<f32>()
+    let xp = xbase
+    let curx = 0i32
+    for i in 0..total {
+        let fl = flags[i]
+        let short = (fl & 2u8) != 0u8
+        let same = (fl & 16u8) != 0u8
+        let delta: i32 = if short {
+            if xp >= end { return false }
+            let b = data[xp].to_i32()
+            xp = xp + 1u64
+            if same { b } else { 0i32 - b }
+        } else if same {
+            0i32
+        } else {
+            if xp + 2u64 > end { return false }
+            let .Some(v) = i16_at(data, xp) else { return false }
+            xp = xp + 2u64
+            v
+        }
+        curx = curx + delta
+        xs.push(curx.to_f32())
+    }
+    let cury = 0i32
+    for i in 0..total {
+        let fl = flags[i]
+        let short = (fl & 4u8) != 0u8
+        let same = (fl & 32u8) != 0u8
+        let delta: i32 = if short {
+            if xp >= end { return false }
+            let b = data[xp].to_i32()
+            xp = xp + 1u64
+            if same { b } else { 0i32 - b }
+        } else if same {
+            0i32
+        } else {
+            if xp + 2u64 > end { return false }
+            let .Some(v) = i16_at(data, xp) else { return false }
+            xp = xp + 2u64
+            v
+        }
+        cury = cury + delta
+        ys.push(cury.to_f32())
+    }
+
+    let first = 0u64
+    for ci in 0..ncont {
+        let last = endpts[ci].to_u64()
+        if last < first || last >= total { return false }
+        append_contour(xs, ys, flags, first, last, xform, mut out)
+        first = last + 1u64
+    }
+    true
+}
+
+fn append_glyph(
+    f: Face,
+    data: [u8],
+    gid: u16,
+    xform: Matrix,
+    depth: u64,
+    mut out: Vec<PathSeg>,
+) -> bool {
+    if depth > MAX_COMPOSITE_DEPTH { return false }
+    let .Some((gs, ge)) = glyph_range(f, gid) else { return false }
+    if ge <= gs { return true }
+    if gs + 10u64 > ge { return false }
+    let .Some(nc_raw) = u16_at(data, gs) else { return false }
+    if nc_raw < 0x8000u16 {
+        return append_simple(data, gs, ge, nc_raw.to_u64(), xform, mut out)
+    }
+
+    // Composite glyph: components with offset and optional 2x2 transform.
+    loop (p: u64 = gs + 10u64, count: u64 = 0u64) {
+        if count >= 64u64 { return false }
+        if p + 4u64 > ge { return false }
+        let .Some(flags) = u16_at(data, p) else { return false }
+        let .Some(child) = u16_at(data, p + 2u64) else { return false }
+        p = p + 4u64
+        let xy = (flags & 2u16) != 0u16
+        let words = (flags & 1u16) != 0u16
+        let dx: f32 = 0.0f32
+        let dy: f32 = 0.0f32
+        if words {
+            if p + 4u64 > ge { return false }
+            if xy {
+                let .Some(ax) = i16_at(data, p) else { return false }
+                let .Some(ay) = i16_at(data, p + 2u64) else { return false }
+                dx = ax.to_f32()
+                dy = ay.to_f32()
+            }
+            p = p + 4u64
+        } else {
+            if p + 2u64 > ge { return false }
+            if xy {
+                let .Some(ax) = i8_at(data, p) else { return false }
+                let .Some(ay) = i8_at(data, p + 1u64) else { return false }
+                dx = ax.to_f32()
+                dy = ay.to_f32()
+            }
+            p = p + 2u64
+        }
+        let ma = 1.0f32
+        let mb = 0.0f32
+        let mc = 0.0f32
+        let md = 1.0f32
+        if (flags & 8u16) != 0u16 {
+            if p + 2u64 > ge { return false }
+            let .Some(sv) = u16_at(data, p) else { return false }
+            let s = f2dot14(sv)
+            ma = s
+            md = s
+            p = p + 2u64
+        } else if (flags & 64u16) != 0u16 {
+            if p + 4u64 > ge { return false }
+            let .Some(sx) = u16_at(data, p) else { return false }
+            let .Some(sy) = u16_at(data, p + 2u64) else { return false }
+            ma = f2dot14(sx)
+            md = f2dot14(sy)
+            p = p + 4u64
+        } else if (flags & 128u16) != 0u16 {
+            if p + 8u64 > ge { return false }
+            let .Some(a) = u16_at(data, p) else { return false }
+            let .Some(b) = u16_at(data, p + 2u64) else { return false }
+            let .Some(c) = u16_at(data, p + 4u64) else { return false }
+            let .Some(d) = u16_at(data, p + 6u64) else { return false }
+            ma = f2dot14(a)
+            mb = f2dot14(b)
+            mc = f2dot14(c)
+            md = f2dot14(d)
+            p = p + 8u64
+        }
+        let local = Matrix { a: ma, b: mb, c: mc, d: md, e: dx, f: dy }
+        let combined = Matrix.multiply(local, xform)
+        let _ = append_glyph(f, data, child, combined, depth + 1u64, mut out)
+        count = count + 1u64
+        if (flags & 32u16) == 0u16 { break }
+        continue(p, count)
+    }
+    true
+}
+
+pub fn Face.outline(f: Face, gid: u16) -> Vec<PathSeg> {
+    let out = Vec.new<PathSeg>()
+    let _ = append_glyph(f, f.data.view_of(), gid, Matrix.identity(), 0u64, mut out)
+    out
+}

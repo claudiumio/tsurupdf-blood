@@ -1,0 +1,432 @@
+namespace sumi
+
+// Synthetic TrueType fixture: glyph 0 empty, glyph 1 rectangle [100..500]x[0..700],
+// glyph 2 triangle with one quadratic (control 300,700), glyph 3 composite of two
+// rectangle copies offset by 600 units. cmap 4 and cmap 12 map A/B and accented
+// Latin letters, plus U+1F600 in cmap 12.
+
+fn ttf_i16(v: i32) -> u16 {
+    (v & 0xFFFF).to_u16()
+}
+
+fn ttf_glyph_rect() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(1u16)
+    b.push_u16_be(100u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(500u16)
+    b.push_u16_be(700u16)
+    b.push_u16_be(3u16)
+    b.push_u16_be(0u16)
+    b.push_byte(0x09u8)
+    b.push_byte(3u8)
+    b.push_u16_be(100u16)
+    b.push_u16_be(400u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(ttf_i16(-400))
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(700u16)
+    b.push_u16_be(0u16)
+    b.into_vec()
+}
+
+fn ttf_glyph_tri() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(1u16)
+    b.push_u16_be(100u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(500u16)
+    b.push_u16_be(700u16)
+    b.push_u16_be(2u16)
+    b.push_u16_be(0u16)
+    b.push_byte(1u8)
+    b.push_byte(1u8)
+    b.push_byte(0u8)
+    b.push_u16_be(100u16)
+    b.push_u16_be(400u16)
+    b.push_u16_be(ttf_i16(-200))
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(700u16)
+    b.into_vec()
+}
+
+fn ttf_glyph_comp() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(0xFFFFu16)
+    b.push_u16_be(100u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(1100u16)
+    b.push_u16_be(700u16)
+    // words | xy values | more components
+    b.push_u16_be(0x0023u16)
+    b.push_u16_be(1u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0x0003u16)
+    b.push_u16_be(1u16)
+    b.push_u16_be(600u16)
+    b.push_u16_be(0u16)
+    b.into_vec()
+}
+
+fn ttf_glyf() -> Vec<u8> {
+    let g1 = ttf_glyph_rect()
+    let g2 = ttf_glyph_tri()
+    let g3 = ttf_glyph_comp()
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(g1)
+    b.push_bytes(g2)
+    b.push_byte(0u8)
+    b.push_bytes(g3)
+    b.into_vec()
+}
+
+fn ttf_loca(short: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for off in [0u64, 0u64, 32u64, 62u64, 88u64] {
+        if short {
+            b.push_u16_be(off.to_u16() / 2u16)
+        } else {
+            b.push_u32_be(off.to_u32())
+        }
+    }
+    b.into_vec()
+}
+
+fn ttf_head(short: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(0x00010000u32)
+    b.push_u32_be(0x00010000u32)
+    b.push_u32_be(0u32)
+    b.push_u32_be(0x5F0F3CF5u32)
+    b.push_u16_be(0u16)
+    b.push_u16_be(1000u16)
+    b.push_u32_be(0u32)
+    b.push_u32_be(0u32)
+    b.push_u32_be(0u32)
+    b.push_u32_be(0u32)
+    b.push_u16_be(100u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(1100u16)
+    b.push_u16_be(700u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(8u16)
+    b.push_u16_be(2u16)
+    if short {
+        b.push_u16_be(0u16)
+    } else {
+        b.push_u16_be(1u16)
+    }
+    b.push_u16_be(0u16)
+    b.into_vec()
+}
+
+fn ttf_hhea() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(0x00010000u32)
+    b.push_u16_be(968u16)
+    b.push_u16_be(ttf_i16(-241))
+    b.push_u16_be(0u16)
+    b.push_u16_be(1200u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(1u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(4u16)
+    b.into_vec()
+}
+
+fn ttf_maxp() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(0x00010000u32)
+    b.push_u16_be(4u16)
+    b.into_vec()
+}
+
+fn ttf_hmtx() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(500u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(600u16)
+    b.push_u16_be(100u16)
+    b.push_u16_be(500u16)
+    b.push_u16_be(100u16)
+    b.push_u16_be(1200u16)
+    b.push_u16_be(100u16)
+    b.into_vec()
+}
+
+fn ttf_cmap4() -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    sub.push_u16_be(4u16)
+    sub.push_u16_be(72u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(14u16)
+    sub.push_u16_be(8u16)
+    sub.push_u16_be(2u16)
+    sub.push_u16_be(6u16)
+    // endCode
+    sub.push_u16_be(0x41u16)
+    sub.push_u16_be(0x42u16)
+    sub.push_u16_be(0xE1u16)
+    sub.push_u16_be(0xE3u16)
+    sub.push_u16_be(0xE7u16)
+    sub.push_u16_be(0xE9u16)
+    sub.push_u16_be(0xFFFFu16)
+    sub.push_u16_be(0u16)
+    // startCode
+    sub.push_u16_be(0x41u16)
+    sub.push_u16_be(0x42u16)
+    sub.push_u16_be(0xE1u16)
+    sub.push_u16_be(0xE3u16)
+    sub.push_u16_be(0xE7u16)
+    sub.push_u16_be(0xE9u16)
+    sub.push_u16_be(0xFFFFu16)
+    // idDelta
+    for (code, gid) in [(0x41u16, 1i32), (0x42u16, 2i32), (0xE1u16, 1i32), (0xE3u16, 2i32), (0xE7u16, 2i32), (0xE9u16, 1i32), (0xFFFFu16, 0i32)] {
+        sub.push_u16_be(ttf_i16(gid - code.to_i32()))
+    }
+    for _ in 0..7u64 { sub.push_u16_be(0u16) }
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u32_be(12u32)
+    cmap.push_bytes(sub.view_of())
+    cmap.into_vec()
+}
+
+fn ttf_cmap12() -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    sub.push_u16_be(12u16)
+    sub.push_u16_be(0u16)
+    sub.push_u32_be(64u32)
+    sub.push_u32_be(0u32)
+    sub.push_u32_be(4u32)
+    // A..B -> 1..2
+    sub.push_u32_be(0x41u32)
+    sub.push_u32_be(0x42u32)
+    sub.push_u32_be(1u32)
+    // E1 -> 1
+    sub.push_u32_be(0xE1u32)
+    sub.push_u32_be(0xE1u32)
+    sub.push_u32_be(1u32)
+    // E7 -> 2
+    sub.push_u32_be(0xE7u32)
+    sub.push_u32_be(0xE7u32)
+    sub.push_u32_be(2u32)
+    // 1F600 -> 2
+    sub.push_u32_be(0x1F600u32)
+    sub.push_u32_be(0x1F600u32)
+    sub.push_u32_be(2u32)
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16)
+    cmap.push_u16_be(10u16)
+    cmap.push_u32_be(12u32)
+    cmap.push_bytes(sub.view_of())
+    cmap.into_vec()
+}
+
+fn ttf_pad4(n: u64) -> u64 {
+    ((n + 3u64) / 4u64) * 4u64
+}
+
+fn ttf_record(mut out: std.bytes.Bytes, tag: u32, off: u64, len: u64) {
+    out.push_u32_be(tag)
+    out.push_u32_be(0u32)
+    out.push_u32_be(off.to_u32())
+    out.push_u32_be(len.to_u32())
+}
+
+fn ttf_append(mut out: std.bytes.Bytes, table: Vec<u8>, pad_to: u64) {
+    let len = table.len()
+    out.push_bytes(table)
+    for _ in len..pad_to { out.push_byte(0u8) }
+}
+
+fn ttf_font(use12: bool, short_loca: bool) -> Vec<u8> {
+    let head = ttf_head(short_loca)
+    let hhea = ttf_hhea()
+    let maxp = ttf_maxp()
+    let hmtx = ttf_hmtx()
+    let cmap = if use12 { ttf_cmap12() } else { ttf_cmap4() }
+    let loca = ttf_loca(short_loca)
+    let glyf = ttf_glyf()
+
+    let off_head: u64 = 124u64
+    let off_hhea = off_head + ttf_pad4(head.len())
+    let off_maxp = off_hhea + ttf_pad4(hhea.len())
+    let off_hmtx = off_maxp + ttf_pad4(maxp.len())
+    let off_cmap = off_hmtx + ttf_pad4(hmtx.len())
+    let off_loca = off_cmap + ttf_pad4(cmap.len())
+    let off_glyf = off_loca + ttf_pad4(loca.len())
+
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x00010000u32)
+    out.push_u16_be(7u16)
+    out.push_u16_be(64u16)
+    out.push_u16_be(2u16)
+    out.push_u16_be(48u16)
+    ttf_record(mut out, 0x68656164u32, off_head, head.len())
+    ttf_record(mut out, 0x68686561u32, off_hhea, hhea.len())
+    ttf_record(mut out, 0x6D617870u32, off_maxp, maxp.len())
+    ttf_record(mut out, 0x686D7478u32, off_hmtx, hmtx.len())
+    ttf_record(mut out, 0x636D6170u32, off_cmap, cmap.len())
+    ttf_record(mut out, 0x6C6F6361u32, off_loca, loca.len())
+    ttf_record(mut out, 0x676C7966u32, off_glyf, glyf.len())
+
+    ttf_append(mut out, head, off_hhea - off_head)
+    ttf_append(mut out, hhea, off_maxp - off_hhea)
+    ttf_append(mut out, maxp, off_hmtx - off_maxp)
+    ttf_append(mut out, hmtx, off_cmap - off_hmtx)
+    ttf_append(mut out, cmap, off_loca - off_cmap)
+    ttf_append(mut out, loca, off_glyf - off_loca)
+    ttf_append(mut out, glyf, ttf_pad4(glyf.len()))
+    out.into_vec()
+}
+
+fn ttf_near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "font parses tables cmap4 advances and rectangle outline" {
+    let bytes = ttf_font(false, false)
+    let .Some(face) = Face.parse(bytes.view_of()) else { assert false; return }
+    assert face.units_per_em() == 1000u16
+    assert face.glyph_count() == 4u16
+    assert face.ascent_units() == 968
+    assert face.descent_units() == -241
+    assert face.glyph_index(0x41u32) == .Some(1u16)
+    assert face.glyph_index(0x42u32) == .Some(2u16)
+    assert face.glyph_index(0xE7u32) == .Some(2u16)
+    assert face.glyph_index(0xE9u32) == .Some(1u16)
+    assert face.glyph_index(0x5Au32).is_none()
+    assert face.glyph_index(0x1F600u32).is_none()
+    assert face.advance_units(0u16) == 500u16
+    assert face.advance_units(1u16) == 600u16
+    assert face.advance_units(2u16) == 500u16
+    assert face.advance_units(3u16) == 1200u16
+    assert face.advance_units(9u16) == 1200u16
+
+    let outline = face.outline(1u16)
+    assert outline.len() == 5u64
+    match outline[0] {
+        .Move(p) => { assert p.x == 100.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match outline[1] {
+        .Line(p) => { assert p.x == 500.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match outline[2] {
+        .Line(p) => { assert p.x == 500.0f32 && p.y == 700.0f32 },
+        _ => assert false,
+    }
+    match outline[3] {
+        .Line(p) => { assert p.x == 100.0f32 && p.y == 700.0f32 },
+        _ => assert false,
+    }
+    match outline[4] {
+        .Close => {},
+        _ => assert false,
+    }
+    assert face.outline(0u16).is_empty()
+    assert face.outline(9u16).is_empty()
+}
+
+test "font converts quadratic triangle to exact cubic" {
+    let bytes = ttf_font(false, true)
+    let .Some(face) = Face.parse(bytes.view_of()) else { assert false; return }
+    let o = face.outline(2u16)
+    assert o.len() == 4u64
+    match o[0] {
+        .Move(p) => { assert p.x == 100.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match o[1] {
+        .Line(p) => { assert p.x == 500.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match o[2] {
+        .Cubic { c1, c2, end } => {
+            assert ttf_near(c1.x, 366.6667f32) && ttf_near(c1.y, 466.6667f32)
+            assert ttf_near(c2.x, 233.3333f32) && ttf_near(c2.y, 466.6667f32)
+            assert ttf_near(end.x, 100.0f32) && end.y == 0.0f32
+        },
+        _ => assert false,
+    }
+    match o[3] {
+        .Close => {},
+        _ => assert false,
+    }
+}
+
+test "font expands composite glyph components" {
+    let bytes = ttf_font(false, false)
+    let .Some(face) = Face.parse(bytes.view_of()) else { assert false; return }
+    let o = face.outline(3u16)
+    assert o.len() == 10u64
+    match o[0] {
+        .Move(p) => { assert p.x == 100.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match o[5] {
+        .Move(p) => { assert p.x == 700.0f32 && p.y == 0.0f32 },
+        _ => assert false,
+    }
+    match o[7] {
+        .Line(p) => { assert p.x == 1100.0f32 && p.y == 700.0f32 },
+        _ => assert false,
+    }
+}
+
+test "font supports cmap format 12" {
+    let bytes = ttf_font(true, false)
+    let .Some(face) = Face.parse(bytes.view_of()) else { assert false; return }
+    assert face.glyph_index(0x41u32) == .Some(1u16)
+    assert face.glyph_index(0x42u32) == .Some(2u16)
+    assert face.glyph_index(0xE1u32) == .Some(1u16)
+    assert face.glyph_index(0xE7u32) == .Some(2u16)
+    assert face.glyph_index(0x1F600u32) == .Some(2u16)
+    assert face.glyph_index(0x78u32).is_none()
+}
+
+test "font parser rejects malformed and truncated bytes safely" {
+    assert Face.parse([]).is_none()
+    assert Face.parse([0u8, 1u8, 0u8, 0u8]).is_none()
+    let bytes = ttf_font(false, false)
+    let n = bytes.len()
+    for cut in 0..n {
+        if cut % 7u64 == 0u64 {
+            let r = Face.parse(bytes.view_of()[0..cut])
+            let _ = r.is_none()
+        }
+    }
+    // Corrupt table offset: reject instead of reading out of bounds.
+    let bad = Vec.new<u8>()
+    for b in bytes.view_of() { bad.push(b) }
+    bad[12u64 + 8u64] = 0xFFu8
+    bad[12u64 + 9u64] = 0xFFu8
+    bad[12u64 + 10u64] = 0xFFu8
+    assert Face.parse(bad.view_of()).is_none()
+    // Corrupt outline data inside glyf: calls must stay bounds-safe.
+    let bytes2 = ttf_font(false, false)
+    let n2 = bytes2.len()
+    let mut_bytes = Vec.new<u8>()
+    for b in bytes2.view_of() { mut_bytes.push(b) }
+    for i in (n2 - 60u64)..n2 { mut_bytes[i] = 0xFFu8 }
+    let .Some(face2) = Face.parse(mut_bytes.view_of()) else { assert false; return }
+    let _ = face2.outline(1u16)
+    let _ = face2.outline(2u16)
+    let _ = face2.outline(3u16)
+}
