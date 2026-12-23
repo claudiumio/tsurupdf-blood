@@ -15,7 +15,7 @@ If a feature does not make reading, annotating, marking or printing faster, ligh
 Early rewrite — opens a PDF and renders its pages; not yet a complete PDF reader.
 
 - **UI** (`app/`, package `tsuro`): a 960×600 window in the kiri theme built on Blood's `ui` and `svg` packages. It opens a PDF passed on the command line or `samples/guia-folio.pdf`, renders the current page with `sumi`, and supports page navigation, zoom and fit modes via toolbar, keyboard shortcuts and window resize. A status bar shows the file name, page label and zoom. Find, Print, Sign, More and Open are not wired yet.
-- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. It parses page geometry, content tokens, streams (Flate, ASCII85, ASCIIHex, RunLength, predictors), paths, fills, strokes, colors, text (TrueType subsets, WinAnsi/ToUnicode, standard 14 fallback), Form XObjects and page labels. Clipping, images and annotation rendering are in progress.
+- **PDF engine** (`sumi/`, package `sumi`, 墨, ink): pure-Blood engine built on Blood's `pdf` package. It parses page geometry, content tokens, streams (Flate, ASCII85, ASCIIHex, RunLength, predictors), paths, fills, strokes, colors, text (TrueType subsets, WinAnsi/ToUnicode, standard 14 fallback), Form XObjects, image XObjects, clipping and page labels. Page annotations (highlight, underline, strikeout, ink, shapes, lines, text/stamp markers) are parsed and painted on top of rendered pages; in-progress work covers appearance streams, text search and desktop workflows.
 - **Probe** (`probe/`): headless CLI that renders a page to PNG, used to inspect engine output without the window.
 
 ## Repository layout
