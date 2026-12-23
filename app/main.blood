@@ -40,6 +40,9 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
     let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
+        if screen.take_clipboard_request() is .Some(text) {
+            let _ = sh.clipboard_write(text)
+        }
         service_open_requests(mut screen)
         let vp = ui.Scene.vp(scene)
         let resized = vp.w != last_w || vp.h != last_h
@@ -132,6 +135,12 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
     if s.find_open {
         highlight(mut canvas, s.find_hits, idx.to_u32(), s.find_current, scale.factor())
     }
+    if s.selection is .Some(sel) {
+        if sel.page == idx.to_u32() {
+            paint_selection(mut canvas, s.select_chars, sel, scale.factor())
+        }
+    }
+    paint_marks(mut canvas, s.marks, idx.to_u32(), scale.factor())
     s.image = sh.replace_image(s.image, canvas.rgba.view_of(), canvas.width, canvas.height)
     s.image_w = canvas.width.to_f32()
     s.image_h = canvas.height.to_f32()

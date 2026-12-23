@@ -1,0 +1,316 @@
+namespace tsuro
+
+fn sel_tchar(cp: u32, x: f32, y: f32, w: f32, h: f32) -> sumi.TextChar {
+    sumi.TextChar { cp, rect: sumi.Rect { x, y, w, h } }
+}
+
+fn sel_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn sel_stream(data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<< /Length ")
+    b.push_u64(data.len())
+    b.push_str(" >>\nstream\n")
+    b.push_bytes(data)
+    b.push_str("\nendstream")
+    b.into_vec()
+}
+
+fn sel_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn sel_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        sel_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two-line PDF: "Hello World" (space from a TJ gap) and "Second Line".
+fn sel_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"))
+    objs.push(sel_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    let content = "BT /F1 12 Tf 14 TL 10 160 Td [(Hello) -400 (World)] TJ T* (Second Line) Tj ET"
+    objs.push(sel_stream(std.bytes.of_str(content).view_of()))
+    sel_pdf(objs)
+}
+
+fn sel_screen() -> Screen {
+    let s = bare_screen()
+    s.data = sel_doc()
+    s.pages = 1u64
+    s.factor = 1.0
+    s.image = ui.ImageId { raw: 1u32 }
+    s.image_w = 300.0
+    s.image_h = 200.0
+    s.rendered_page = .Some(PageNo.from_index(0))
+    s.rendered_scale = Scale.from_factor(1.0)
+    s
+}
+
+fn sel_scene(s: Screen) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    w
+}
+
+fn sel_step(mut w: ui.Scene<Msg>, s: Screen) {
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+}
+
+fn sel_page_rect(w: ui.Scene<Msg>) -> ui.Rect {
+    let id = ui.key("window").child("content").child("stage").child("page_area").child("page_frame").child("page")
+    let .Some(rect) = w.rect_of(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    rect
+}
+
+fn sel_visible_bounds(chars: Vec<sumi.TextChar>) -> (u64, u64) {
+    let first = 0u64
+    let last = 0u64
+    let seen = false
+    for i in 0..chars.len() {
+        if !chars[i].rect.is_empty() {
+            if !seen {
+                first = i
+                seen = true
+            }
+            last = i
+        }
+    }
+    (first, last)
+}
+
+fn sel_char_point(page: ui.Rect, chars: Vec<sumi.TextChar>, index: u64, factor: f32) -> (f32, f32) {
+    let r = chars[index].rect
+    (page.x + (r.x + r.w * 0.5) * factor, page.y + (r.y + r.h * 0.5) * factor)
+}
+
+fn sel_drag_range(
+    mut w: ui.Scene<Msg>,
+    mut s: Screen,
+    chars: Vec<sumi.TextChar>,
+    first: u64,
+    last: u64,
+) {
+    let page = sel_page_rect(w)
+    let (x0, y0) = sel_char_point(page, chars, first, s.factor)
+    let (x1, y1) = sel_char_point(page, chars, last, s.factor)
+    w.input(mut s, ui.Input.Down { x: x0, y: y0 })
+    w.input(mut s, ui.Input.Move { x: x1, y: y1 })
+    w.input(mut s, ui.Input.Up { x: x1, y: y1 })
+}
+
+fn sel_select_all(mut w: ui.Scene<Msg>, mut s: Screen) -> Option<str> {
+    let extracted = try { sumi.extract_text(s.data.view_of(), 0u64)? } catch { _ => return .None }
+    let (first, last) = sel_visible_bounds(extracted.chars)
+    sel_drag_range(mut w, mut s, extracted.chars, first, last)
+    .Some(extracted.text)
+}
+
+test "hit testing picks containing and nearest visible chars" {
+    let chars = Vec.new<sumi.TextChar>()
+    chars.push(sel_tchar(72u32, 2.0, 3.0, 6.0, 10.0))
+    chars.push(sel_tchar(32u32, 8.0, 3.0, 0.0, 0.0))
+    chars.push(sel_tchar(105u32, 10.0, 3.0, 4.0, 10.0))
+    chars.push(sel_tchar(66u32, 2.0, 20.0, 5.0, 8.0))
+    assert hit_char(chars, sumi.Point { x: 4.0, y: 6.0 }) is .Some(0u64)
+    assert hit_char(chars, sumi.Point { x: 11.0, y: 6.0 }) is .Some(2u64)
+    assert hit_char(chars, sumi.Point { x: 9.0, y: 6.0 }) is .Some(0u64)
+    assert hit_char(chars, sumi.Point { x: 3.0, y: 24.0 }) is .Some(3u64)
+    assert hit_char(chars, sumi.Point { x: 500.0, y: 6.0 }) is .Some(2u64)
+    assert hit_char(chars, sumi.Point { x: 0.0, y: 0.0 }) is .Some(0u64)
+    let empty = Vec.new<sumi.TextChar>()
+    assert hit_char(empty, sumi.Point { x: 1.0, y: 1.0 }) is .None
+}
+
+test "selection range orders anchor and focus and text keeps spaces and line breaks" {
+    let chars = Vec.new<sumi.TextChar>()
+    chars.push(sel_tchar(72u32, 0.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(105u32, 5.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(32u32, 10.0, 0.0, 0.0, 0.0))
+    chars.push(sel_tchar(66u32, 13.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(121u32, 18.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(101u32, 23.0, 0.0, 5.0, 10.0))
+    chars.push(sel_tchar(10u32, 28.0, 0.0, 0.0, 0.0))
+    chars.push(sel_tchar(79u32, 0.0, 20.0, 5.0, 10.0))
+    chars.push(sel_tchar(107u32, 5.0, 20.0, 5.0, 10.0))
+
+    let forward = Selection { page: 0u32, anchor: 0u64, focus: 5u64 }
+    assert forward.range() == (0u64, 5u64)
+    let backward = Selection { page: 0u32, anchor: 5u64, focus: 0u64 }
+    assert backward.range() == (0u64, 5u64)
+    assert selection_text(chars, forward) == "Hi Bye"
+    assert selection_text(chars, backward) == "Hi Bye"
+    let two_lines = Selection { page: 0u32, anchor: 0u64, focus: 8u64 }
+    assert selection_text(chars, two_lines) == "Hi Bye\nOk"
+    let tail = Selection { page: 0u32, anchor: 3u64, focus: 8u64 }
+    assert selection_text(chars, tail) == "Bye\nOk"
+    let single = Selection { page: 0u32, anchor: 2u64, focus: 2u64 }
+    assert selection_text(chars, single) == " "
+
+    let accented = Vec.new<sumi.TextChar>()
+    accented.push(sel_tchar(0xE1u32, 0.0, 0.0, 5.0, 10.0))
+    let sel = Selection { page: 0u32, anchor: 0u64, focus: 0u64 }
+    let text = selection_text(accented, sel)
+    assert text == "á" && text.len() == 2u64
+}
+
+test "selection rects merge adjacent chars per line and split on lines and wide gaps" {
+    let chars = Vec.new<sumi.TextChar>()
+    chars.push(sel_tchar(65u32, 2.0, 10.0, 5.0, 10.0))
+    chars.push(sel_tchar(32u32, 7.0, 10.0, 0.0, 0.0))
+    chars.push(sel_tchar(66u32, 10.0, 10.0, 6.0, 10.0))
+    chars.push(sel_tchar(67u32, 4.0, 30.0, 5.0, 10.0))
+    chars.push(sel_tchar(68u32, 9.0, 30.0, 5.0, 10.0))
+
+    let all = Selection { page: 0u32, anchor: 0u64, focus: 4u64 }
+    let rects = selection_rects(chars, all)
+    assert rects.len() == 2u64
+    assert rects[0u64].x == 2.0 && rects[0u64].y == 10.0
+    assert rects[0u64].w == 14.0 && rects[0u64].h == 10.0
+    assert rects[1u64].x == 4.0 && rects[1u64].y == 30.0 && rects[1u64].w == 10.0
+
+    let second_line = Selection { page: 0u32, anchor: 3u64, focus: 4u64 }
+    let only = selection_rects(chars, second_line)
+    assert only.len() == 1u64 && only[0u64].x == 4.0 && only[0u64].w == 10.0
+    let reversed = Selection { page: 0u32, anchor: 4u64, focus: 0u64 }
+    assert selection_rects(chars, reversed).len() == 2u64
+
+    let wide = Vec.new<sumi.TextChar>()
+    wide.push(sel_tchar(65u32, 0.0, 10.0, 5.0, 10.0))
+    wide.push(sel_tchar(66u32, 40.0, 10.0, 5.0, 10.0))
+    let far = Selection { page: 0u32, anchor: 0u64, focus: 1u64 }
+    assert selection_rects(wide, far).len() == 2u64
+
+    let invisible = Vec.new<sumi.TextChar>()
+    invisible.push(sel_tchar(10u32, 0.0, 0.0, 0.0, 0.0))
+    let none = Selection { page: 0u32, anchor: 0u64, focus: 0u64 }
+    assert selection_rects(invisible, none).is_empty()
+}
+
+test "selection reads extracted text with synthetic space and line break" {
+    let doc = sel_doc()
+    let ex = sumi.extract_text(doc.view_of(), 0u64)?
+    assert ex.text == "Hello World\nSecond Line"
+    let chars = ex.chars
+    let all = Selection { page: 0u32, anchor: chars.len() - 1u64, focus: 0u64 }
+    assert selection_text(chars, all) == "Hello World\nSecond Line"
+    assert selection_rects(chars, all).len() == 2u64
+}
+
+test "selection paints translucent blue tint scaled by render factor" {
+    let chars = Vec.new<sumi.TextChar>()
+    chars.push(sel_tchar(65u32, 2.0, 3.0, 6.0, 10.0))
+    chars.push(sel_tchar(66u32, 8.0, 3.0, 4.0, 10.0))
+    let sel = Selection { page: 0u32, anchor: 0u64, focus: 1u64 }
+    let canvas = sumi.Canvas.new(40u64, 30u64, sumi.Rgba.rgb(255u8, 255u8, 255u8))
+    paint_selection(mut canvas, chars, sel, 2.0)
+    let inside = (12u64 * 40u64 + 14u64) * 4u64
+    assert canvas.rgba[inside] < 255u8
+    assert canvas.rgba[inside + 1u64] < 255u8
+    assert canvas.rgba[inside + 2u64] > canvas.rgba[inside]
+    let outside = (2u64 * 40u64 + 2u64) * 4u64
+    assert canvas.rgba[outside] == 255u8
+    assert canvas.rgba[outside + 1u64] == 255u8
+    assert canvas.rgba[outside + 2u64] == 255u8
+}
+
+test "drag selects text in reading order, click clears and escape clears" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let (first, last) = sel_visible_bounds(chars)
+    let page_check = sel_page_rect(w)
+    assert page_check.w > 0.0 && page_check.h > 0.0
+
+    sel_drag_range(mut w, mut s, chars, first, last)
+    assert !s.select_dragging
+    assert s.selection is .Some(_)
+    assert s.selected_text() == "Hello World\nSecond Line"
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert s.selection is .None
+
+    sel_drag_range(mut w, mut s, chars, first, last)
+    assert s.selection is .Some(_)
+    let page = sel_page_rect(w)
+    let (x0, y0) = sel_char_point(page, chars, first, s.factor)
+    w.input(mut s, ui.Input.Down { x: x0, y: y0 })
+    w.input(mut s, ui.Input.Up { x: x0, y: y0 })
+    assert s.selection is .None
+}
+
+test "cmd and ctrl c request clipboard text and find bar gates it" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let (first, last) = sel_visible_bounds(chars)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } })
+    assert s.clipboard_request is .None
+
+    sel_drag_range(mut w, mut s, chars, first, last)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } })
+    match s.take_clipboard_request() {
+        .Some(text) => assert text == "Hello World\nSecond Line",
+        .None => assert false,
+    }
+    assert s.take_clipboard_request() is .None
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { ctrl: true } })
+    match s.clipboard_request {
+        .Some(text) => assert text == "Hello World\nSecond Line",
+        .None => assert false,
+    }
+    s.clipboard_request = .None
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    assert s.find_open
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } })
+    assert s.clipboard_request is .None
+    assert s.selection is .Some(_)
+}

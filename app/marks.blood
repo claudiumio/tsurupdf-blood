@@ -1,0 +1,88 @@
+namespace tsuro
+
+// Session annotation marks: highlight, underline and strikeout painted over
+// the rendered page. Rectangles are merged per line, in display points at
+// zoom 1, and scale by the render factor.
+
+@derive(Copy, Eq)
+pub enum MarkKind {
+    Highlight
+    Underline
+    StrikeOut
+}
+
+pub struct Mark {
+    pub page: u32
+    pub kind: MarkKind
+    pub color: sumi.Rgba
+    pub rects: Vec<sumi.Rect>
+}
+
+pub const MARK_HIGHLIGHT: sumi.Rgba = sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 }
+pub const MARK_UNDERLINE: sumi.Rgba = sumi.Rgba { r: 37u8, g: 99u8, b: 235u8, a: 220u8 }
+pub const MARK_STRIKEOUT: sumi.Rgba = sumi.Rgba { r: 220u8, g: 38u8, b: 38u8, a: 220u8 }
+
+const MARK_STROKE_PT: f32 = 1.5
+
+pub fn mark_color(kind: MarkKind) -> sumi.Rgba {
+    match kind {
+        MarkKind.Highlight => MARK_HIGHLIGHT,
+        MarkKind.Underline => MARK_UNDERLINE,
+        MarkKind.StrikeOut => MARK_STRIKEOUT,
+    }
+}
+
+/// Builds a mark from merged line rects; empty or non-positive rects are dropped.
+pub fn make_mark(page: u32, kind: MarkKind, move rects: Vec<sumi.Rect>) -> Option<Mark> {
+    let clean = Vec.new<sumi.Rect>()
+    for r in rects {
+        if !r.is_empty() { clean.push(r) }
+    }
+    if clean.is_empty() { return .None }
+    .Some(Mark { page, kind, color: mark_color(kind), rects: clean })
+}
+
+fn horizontal_segment(x0: f32, x1: f32, y: f32) -> sumi.Subpath {
+    let points = Vec.new<sumi.Pt>()
+    points.push(sumi.Pt { x: x0, y: y })
+    points.push(sumi.Pt { x: x1, y: y })
+    sumi.Subpath { points, closed: false }
+}
+
+fn underline_path(r: sumi.Rect, factor: f32) -> sumi.Subpath {
+    horizontal_segment(r.x * factor, (r.x + r.w) * factor, (r.y + r.h) * factor)
+}
+
+fn strikeout_path(r: sumi.Rect, factor: f32) -> sumi.Subpath {
+    horizontal_segment(r.x * factor, (r.x + r.w) * factor, (r.y + r.h * 0.5) * factor)
+}
+
+/// Paints every mark on `page`; highlight fills the line rects and
+/// underline/strikeout stroke them at the bottom or middle.
+pub fn paint_marks(mut canvas: sumi.Canvas, marks: Vec<Mark>, page: u32, factor: f32) {
+    for i in 0..marks.len() {
+        if marks[i].page != page { continue }
+        let color = marks[i].color
+        let paths = Vec.new<sumi.Subpath>()
+        match marks[i].kind {
+            MarkKind.Highlight => {
+                for r in marks[i].rects { paths.push(scaled_rect_path(r, factor)) }
+                if !paths.is_empty() {
+                    sumi.fill(mut canvas, paths, color, sumi.FillRule.NonZero)
+                }
+            },
+            MarkKind.Underline => {
+                for r in marks[i].rects { paths.push(underline_path(r, factor)) }
+                if !paths.is_empty() {
+                    sumi.stroke(mut canvas, paths, color, MARK_STROKE_PT * factor)
+                }
+            },
+            MarkKind.StrikeOut => {
+                for r in marks[i].rects { paths.push(strikeout_path(r, factor)) }
+                if !paths.is_empty() {
+                    sumi.stroke(mut canvas, paths, color, MARK_STROKE_PT * factor)
+                }
+            },
+        }
+    }
+}

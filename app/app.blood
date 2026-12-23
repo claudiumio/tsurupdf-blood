@@ -31,6 +31,15 @@ pub enum Msg {
     FindNext
     FindPrev
     FindChanged { change: ui.FieldChange }
+    ClearSelection
+    CopySelection
+    MarkHighlight
+    MarkUnderline
+    MarkStrikeOut
+    SelectDown { x: f32, y: f32 }
+    SelectMove { x: f32, y: f32 }
+    SelectUp
+    SelectCancel
     Print
     Sign
     More
@@ -90,6 +99,12 @@ pub struct Screen {
     find_field: ui.TextField
     find_hits: Vec<FindHit>
     find_current: u64
+    selection: Option<Selection>
+    select_dragging: bool
+    select_chars: Vec<sumi.TextChar>
+    select_page: Option<PageNo>
+    marks: Vec<Mark>
+    clipboard_request: Option<str>
 }
 
 pub fn Screen.new(
@@ -127,6 +142,12 @@ pub fn Screen.new(
         find_field: ui.TextField {},
         find_hits: Vec.new<FindHit>(),
         find_current: 0u64,
+        selection: .None,
+        select_dragging: false,
+        select_chars: Vec.new<sumi.TextChar>(),
+        select_page: .None,
+        marks: Vec.new<Mark>(),
+        clipboard_request: .None,
     }
 }
 
@@ -143,6 +164,7 @@ pub fn Screen.go_page(mut s: Screen, target: PageNo) {
     let next = clamp_page(target, s.page_count())
     if next != s.page {
         s.page = next
+        s.clear_selection()
         s.dirty = true
     }
 }
@@ -197,6 +219,15 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.find_field.apply_change(change)
             s.refresh_find()
         }
+        .ClearSelection => s.clear_selection(),
+        .CopySelection => s.request_copy(),
+        .MarkHighlight => s.apply_mark(MarkKind.Highlight),
+        .MarkUnderline => s.apply_mark(MarkKind.Underline),
+        .MarkStrikeOut => s.apply_mark(MarkKind.StrikeOut),
+        .SelectDown { x, y } => s.begin_selection(x, y),
+        .SelectMove { x, y } => s.drag_selection(x, y),
+        .SelectUp => s.end_selection(),
+        .SelectCancel => s.cancel_selection(),
         _ => ()
     }
 }
@@ -204,6 +235,112 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 pub fn Screen.invalidate_render(mut s: Screen) {
     s.rendered_page = .None
     s.dirty = true
+}
+
+/// Drops the active selection; repaints only when there was one.
+pub fn Screen.clear_selection(mut s: Screen) {
+    s.select_dragging = false
+    if s.selection is .Some(_) {
+        s.selection = .None
+        s.invalidate_render()
+    }
+}
+
+/// Caches the current page's extracted chars for hit testing.
+fn Screen.ensure_select_chars(mut s: Screen) -> bool {
+    if s.pages == 0u64 { return false }
+    if s.select_page is .Some(p) && p == s.page { return true }
+    s.select_chars = Vec.new<sumi.TextChar>()
+    s.select_page = .None
+    let idx = s.page.index().to_u64()
+    let extracted = try { sumi.extract_text(s.data.view_of(), idx)? } catch { _ => return false }
+    s.select_chars = extracted.chars
+    s.select_page = .Some(s.page)
+    true
+}
+
+/// Starts a pointer drag selection on the current page at image-local `(x, y)`.
+pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32) {
+    if s.pages == 0u64 || s.factor <= 0.0 { return }
+    if !s.ensure_select_chars() {
+        s.clear_selection()
+        return
+    }
+    let pt = display_point(x, y, s.factor)
+    match hit_char(s.select_chars, pt) {
+        .Some(index) => {
+            s.selection = .Some(Selection { page: s.page.index(), anchor: index, focus: index })
+            s.select_dragging = true
+            s.invalidate_render()
+        },
+        .None => s.clear_selection(),
+    }
+}
+
+/// Extends the active drag selection to image-local `(x, y)`.
+pub fn Screen.drag_selection(mut s: Screen, x: f32, y: f32) {
+    if !s.select_dragging { return }
+    let .Some(sel) = s.selection else { return }
+    let pt = display_point(x, y, s.factor)
+    let .Some(index) = hit_char(s.select_chars, pt) else { return }
+    if index != sel.focus {
+        s.selection = .Some(Selection { page: sel.page, anchor: sel.anchor, focus: index })
+        s.invalidate_render()
+    }
+}
+
+/// Finishes the drag; a click without moving keeps no selection.
+pub fn Screen.end_selection(mut s: Screen) {
+    if !s.select_dragging { return }
+    s.select_dragging = false
+    match s.selection {
+        .Some(sel) => if sel.anchor == sel.focus { s.clear_selection() },
+        .None => ()
+    }
+}
+
+pub fn Screen.cancel_selection(mut s: Screen) {
+    s.select_dragging = false
+    s.clear_selection()
+}
+
+fn Screen.selection_chars_current(s: Screen) -> bool {
+    match s.select_page {
+        .Some(p) => p == s.page,
+        .None => false,
+    }
+}
+
+/// Text of the current page selection, or empty when there is none.
+pub fn Screen.selected_text(s: Screen) -> str {
+    let .Some(sel) = s.selection else { return "" }
+    if sel.page != s.page.index() || !s.selection_chars_current() { return "" }
+    selection_text(s.select_chars, sel)
+}
+
+/// Records a clipboard request for the main loop; it never writes the clipboard itself.
+pub fn Screen.request_copy(mut s: Screen) {
+    let text = s.selected_text()
+    if !text.is_empty() {
+        s.clipboard_request = .Some(text)
+    }
+}
+
+pub fn Screen.take_clipboard_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.clipboard_request, .None)
+}
+
+/// Creates a session mark from the current selection and clears it.
+pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
+    if s.find_open || s.open_dialog { return }
+    let .Some(sel) = s.selection else { return }
+    if sel.page != s.page.index() || !s.selection_chars_current() { return }
+    let rects = selection_rects(s.select_chars, sel)
+    let .Some(mark) = make_mark(sel.page, kind, move rects) else { return }
+    s.marks.push(move mark)
+    s.selection = .None
+    s.select_dragging = false
+    s.invalidate_render()
 }
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
@@ -264,6 +401,12 @@ pub fn Screen.adopt_document(
     s.find_field.set("")
     s.find_hits = Vec.new<FindHit>()
     s.find_current = 0u64
+    s.selection = .None
+    s.select_dragging = false
+    s.select_chars = Vec.new<sumi.TextChar>()
+    s.select_page = .None
+    s.marks = Vec.new<Mark>()
+    s.clipboard_request = .None
     s.error = .None
     if s.open_dialog { s.close_picker() }
     s.dirty = true
@@ -320,6 +463,12 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
         v.key(ui.KeyIn.Escape, plain, Msg.FindClose)
         return
     }
+    v.key(ui.KeyIn.Char { ch: 99u32 }, cmd, Msg.CopySelection)
+    v.key(ui.KeyIn.Char { ch: 99u32 }, ctrl, Msg.CopySelection)
+    v.key(ui.KeyIn.Escape, plain, Msg.ClearSelection)
+    v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
+    v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
+    v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
     v.key(ui.KeyIn.Left, plain, Msg.PrevPage)
     v.key(ui.KeyIn.PageUp, plain, Msg.PrevPage)
     v.key(ui.KeyIn.Right, plain, Msg.NextPage)
@@ -329,6 +478,20 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 45u32 }, plain, Msg.ZoomOut)
     v.key(ui.KeyIn.Char { ch: 43u32 }, plain, Msg.ZoomIn)
     v.key(ui.KeyIn.Char { ch: 61u32 }, plain, Msg.ZoomIn)
+}
+
+/// Routes page-image pointer events: left press captures for drag selection,
+/// moves extend while dragging, wheel and other events pass through.
+fn page_input(move e: ui.InputEvent, dragging: bool) -> ui.Reply<Msg> {
+    let x = e.x
+    let y = e.y
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(Msg.SelectDown { x, y }),
+        .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
+        .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
+        .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },
+        _ => .Pass,
+    }
 }
 
 fn toolbar(mut v: ui.View<Msg>, s: Screen) {
@@ -612,6 +775,8 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                 })
                 v.col("page_frame", ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
                     v.image("page", ui.Size { w: s.image_w, h: s.image_h }, s.image)
+                    let dragging = s.select_dragging
+                    v.on_input(|move e| page_input(move e, dragging))
                 }
             } else {
                 v.text("pending", "Renderizando…", v.style(ui.Style {

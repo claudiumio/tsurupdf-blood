@@ -1,0 +1,135 @@
+namespace tsuro
+
+// Text selection rules: hit testing against extracted page chars, ordered
+// anchor/focus ranges, selection text, merged line rectangles and the
+// selection tint. Geometry from sumi is in display points at zoom 1;
+// painting scales by the render factor.
+
+@derive(Copy, Eq)
+pub struct Selection {
+    pub page: u32
+    pub anchor: u64
+    pub focus: u64
+}
+
+pub const SELECTION_PAINT: sumi.Rgba = sumi.Rgba { r: 64u8, g: 132u8, b: 244u8, a: 80u8 }
+
+/// Inclusive ordered range of selected character indices.
+pub fn Selection.range(sel: Selection) -> (u64, u64) {
+    if sel.anchor <= sel.focus { (sel.anchor, sel.focus) } else { (sel.focus, sel.anchor) }
+}
+
+/// Converts a point local to the rendered page image into display points at zoom 1.
+pub fn display_point(x: f32, y: f32, factor: f32) -> sumi.Point {
+    let f = if factor > 0.0001 { factor } else { 1.0 }
+    sumi.Point { x: x / f, y: y / f }
+}
+
+fn point_rect_distance(p: sumi.Point, r: sumi.Rect) -> f32 {
+    let dx = if p.x < r.x { r.x - p.x } else if p.x > r.x + r.w { p.x - (r.x + r.w) } else { 0.0 }
+    let dy = if p.y < r.y { r.y - p.y } else if p.y > r.y + r.h { p.y - (r.y + r.h) } else { 0.0 }
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Nearest visible character to `p`; synthetic separators with empty rects are skipped.
+pub fn hit_char(chars: Vec<sumi.TextChar>, p: sumi.Point) -> Option<u64> {
+    let best: Option<u64> = Option<u64>.None
+    let best_d = 0.0f32
+    for i in 0..chars.len() {
+        let r = chars[i].rect
+        if r.is_empty() { continue }
+        let d = point_rect_distance(p, r)
+        match best {
+            .None => {
+                best = .Some(i)
+                best_d = d
+            },
+            .Some(_) => {
+                if d < best_d {
+                    best = .Some(i)
+                    best_d = d
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Text of the selected range in reading order, including spaces and line breaks.
+pub fn selection_text(chars: Vec<sumi.TextChar>, sel: Selection) -> str {
+    let (lo, hi) = sel.range()
+    if chars.is_empty() || lo >= chars.len() { return "" }
+    let end = std.num.min(hi, chars.len() - 1u64)
+    let out = ""
+    for i in lo..=end {
+        std.text.push_char(mut out, std.text.Char(chars[i].cp))
+    }
+    out
+}
+
+fn same_line(a: sumi.Rect, b: sumi.Rect) -> bool {
+    let top = std.num.max(a.y, b.y)
+    let bottom = std.num.min(a.y + a.h, b.y + b.h)
+    let overlap = bottom - top
+    overlap > 0.0 && overlap >= std.num.min(a.h, b.h) * 0.5
+}
+
+fn adjacent_on_line(a: sumi.Rect, b: sumi.Rect) -> bool {
+    b.x >= a.x && b.x - (a.x + a.w) <= std.num.max(a.h, b.h)
+}
+
+/// Merged per-line rectangles for character indices `lo..=hi`.
+pub fn range_rects(chars: Vec<sumi.TextChar>, lo: u64, hi: u64) -> Vec<sumi.Rect> {
+    let out = Vec.new<sumi.Rect>()
+    if chars.is_empty() || lo >= chars.len() { return out }
+    let end = std.num.min(hi, chars.len() - 1u64)
+    let current: Option<sumi.Rect> = .None
+    for i in lo..=end {
+        let r = chars[i].rect
+        if r.is_empty() { continue }
+        match current {
+            .None => { current = .Some(r) },
+            .Some(cur) => {
+                if same_line(cur, r) && adjacent_on_line(cur, r) {
+                    current = .Some(cur.union(r))
+                } else {
+                    out.push(cur)
+                    current = .Some(r)
+                }
+            }
+        }
+    }
+    if current is .Some(rect) { out.push(rect) }
+    out
+}
+
+/// Merged per-line rectangles covering `sel`.
+pub fn selection_rects(chars: Vec<sumi.TextChar>, sel: Selection) -> Vec<sumi.Rect> {
+    let (lo, hi) = sel.range()
+    range_rects(chars, lo, hi)
+}
+
+/// Closed polygon for `r` scaled by `factor`, shared by selection and mark painting.
+pub fn scaled_rect_path(r: sumi.Rect, factor: f32) -> sumi.Subpath {
+    let x0 = r.x * factor
+    let y0 = r.y * factor
+    let x1 = (r.x + r.w) * factor
+    let y1 = (r.y + r.h) * factor
+    let points = Vec.new<sumi.Pt>()
+    points.push(sumi.Pt { x: x0, y: y0 })
+    points.push(sumi.Pt { x: x1, y: y0 })
+    points.push(sumi.Pt { x: x1, y: y1 })
+    points.push(sumi.Pt { x: x0, y: y1 })
+    sumi.Subpath { points, closed: true }
+}
+
+/// Paints the translucent blue selection tint over `sel`'s merged line rects.
+pub fn paint_selection(mut canvas: sumi.Canvas, chars: Vec<sumi.TextChar>, sel: Selection, factor: f32) {
+    let rects = selection_rects(chars, sel)
+    if rects.is_empty() { return }
+    let paths = Vec.new<sumi.Subpath>()
+    for r in rects {
+        paths.push(scaled_rect_path(r, factor))
+    }
+    sumi.fill(mut canvas, paths, SELECTION_PAINT, sumi.FillRule.NonZero)
+}
