@@ -1,0 +1,68 @@
+namespace probe
+
+test "parse args keeps render defaults and flags backward compatible" {
+    let a = parse_args(["in.pdf", "out.png"])?
+    let ok = match a.command {
+        .Render { output, page, zoom, fonts } => output == "out.png" && page == 0u64 && zoom == 1.0 && !fonts,
+        _ => false,
+    }
+    assert a.input == "in.pdf" && ok
+
+    let b = parse_args(["in.pdf", "out.png", "2", "1.5", "--fonts"])?
+    let ok_b = match b.command {
+        .Render { output, page, zoom, fonts } => output == "out.png" && page == 2u64 && zoom == 1.5 && fonts,
+        _ => false,
+    }
+    assert ok_b
+
+    let c = parse_args(["in.pdf", "out.png", "--fonts"])?
+    let ok_c = match c.command {
+        .Render { page, zoom, fonts, .. } => page == 0u64 && zoom == 1.0 && fonts,
+        _ => false,
+    }
+    assert ok_c
+
+    let d = parse_args(["in.pdf", "out.png", "3", "--fonts"])?
+    let ok_d = match d.command {
+        .Render { page, zoom, fonts, .. } => page == 3u64 && zoom == 1.0 && fonts,
+        _ => false,
+    }
+    assert ok_d
+}
+
+test "parse args reads text and find modes" {
+    let a = parse_args(["in.pdf", "--text", "4"])?
+    let ok_a = match a.command {
+        .Text { page } => page == 4u64,
+        _ => false,
+    }
+    assert ok_a
+
+    let b = parse_args(["in.pdf", "--find", "Página"])?
+    let ok_b = match b.command {
+        .Find { query } => query == "Página",
+        _ => false,
+    }
+    assert ok_b
+}
+
+test "parse args rejects missing or malformed arguments" {
+    for cases in [
+        Vec.new<str>(),
+        vec_of(["in.pdf"]),
+        vec_of(["in.pdf", "--text"]),
+        vec_of(["in.pdf", "--text", "x"]),
+        vec_of(["in.pdf", "--find"]),
+        vec_of(["in.pdf", "out.png", "x"]),
+        vec_of(["in.pdf", "out.png", "0", "0"]),
+    ] {
+        let rejected = try { parse_args(cases.view_of())?; false } catch { _ => true }
+        assert rejected
+    }
+}
+
+fn vec_of(items: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for item in items { out.push(item.clone()) }
+    out
+}

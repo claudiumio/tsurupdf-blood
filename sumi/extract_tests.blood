@@ -194,3 +194,67 @@ test "match rects unions glyph boxes per case insensitive hit" {
     assert find_matches(doc.view_of(), 0u64, "gina").len() == 2u64
     assert find_matches("not a pdf", 0u64, "gina").is_empty()
 }
+
+test "find is accent insensitive in both directions" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 12 Tf 10 80 Td (P")
+    cb.push_byte(0xE1u8)
+    cb.push_str("gina PAGINA pagina P")
+    cb.push_byte(0xC1u8)
+    cb.push_str("GINA) Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert find_text(doc.view_of(), 0u64, "Página") == 4u64
+    assert find_text(doc.view_of(), 0u64, "PAGINA") == 4u64
+    assert find_text(doc.view_of(), 0u64, "pagina") == 4u64
+    assert find_text(doc.view_of(), 0u64, "PÁGINA") == 4u64
+    assert find_text(doc.view_of(), 0u64, "gina") == 4u64
+    assert find_text(doc.view_of(), 0u64, "nada") == 0u64
+    assert match_rects(ex, "pagina").len() == 4u64
+}
+
+test "case folding strips common latin1 diacritics" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 12 Tf 10 80 Td (Cora")
+    cb.push_byte(0xE7u8)
+    cb.push_byte(0xE3u8)
+    cb.push_str("o CORA")
+    cb.push_byte(0xC7u8)
+    cb.push_byte(0xC3u8)
+    cb.push_str("O ni")
+    cb.push_byte(0xF1u8)
+    cb.push_str("o NINO s")
+    cb.push_byte(0xF8u8)
+    cb.push_str("ren S")
+    cb.push_byte(0xD8u8)
+    cb.push_str("REN) Tj ET")
+    let doc = tpdf_doc_text(cb.view_of(), XE_HELV, [], [])
+    assert extract_text(doc.view_of(), 0u64)?.text == "Coração CORAÇÃO niño NINO søren SØREN"
+    assert find_text(doc.view_of(), 0u64, "coracao") == 2u64
+    assert find_text(doc.view_of(), 0u64, "CORAÇÃO") == 2u64
+    assert find_text(doc.view_of(), 0u64, "nino") == 2u64
+    assert find_text(doc.view_of(), 0u64, "NIÑO") == 2u64
+    assert find_text(doc.view_of(), 0u64, "soren") == 2u64
+    assert find_text(doc.view_of(), 0u64, "SØREN") == 2u64
+    assert find_text(doc.view_of(), 0u64, "coracao nada") == 0u64
+}
+
+test "find_text and match_rects agree on non-overlapping matches" {
+    let doc = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td (aaaa) Tj ET").view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    assert find_text(doc.view_of(), 0u64, "aa") == 2u64
+    let rects = match_rects(ex, "aa")
+    assert rects.len() == 2u64
+    assert rects[1u64].x >= rects[0u64].x + rects[0u64].w
+    assert rects[1u64].x > rects[0u64].x
+    assert find_text(doc.view_of(), 0u64, "aaa") == 1u64
+    assert match_rects(ex, "aaa").len() == 1u64
+
+    let doc2 = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td (abababa) Tj ET").view_of(), XE_HELV, [], [])
+    let ex2 = extract_text(doc2.view_of(), 0u64)?
+    assert find_text(doc2.view_of(), 0u64, "aba") == 2u64
+    let rects2 = match_rects(ex2, "aba")
+    assert rects2.len() == 2u64
+    assert rects2[1u64].x >= rects2[0u64].x + rects2[0u64].w
+    assert rects2[1u64].x > rects2[0u64].x
+}

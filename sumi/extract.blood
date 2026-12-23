@@ -384,9 +384,26 @@ pub fn extract_text(data: [u8], page_index: u64) -> ExtractedText fails { pdf.Er
 }
 
 fn ex_fold_cp(cp: u32) -> u32 {
-    if cp >= 'A' && cp <= 'Z' { return cp + 32u32 }
-    if cp >= 0xC0u32 && cp <= 0xDEu32 && cp != 0xD7u32 { return cp + 32u32 }
-    cp
+    match cp {
+        0xC0u32 | 0xC1u32 | 0xC2u32 | 0xC3u32 | 0xC4u32 | 0xC5u32
+        | 0xE0u32 | 0xE1u32 | 0xE2u32 | 0xE3u32 | 0xE4u32 | 0xE5u32 => 'a',
+        0xC7u32 | 0xE7u32 => 'c',
+        0xC8u32 | 0xC9u32 | 0xCAu32 | 0xCBu32
+        | 0xE8u32 | 0xE9u32 | 0xEAu32 | 0xEBu32 => 'e',
+        0xCCu32 | 0xCDu32 | 0xCEu32 | 0xCFu32
+        | 0xECu32 | 0xEDu32 | 0xEEu32 | 0xEFu32 => 'i',
+        0xD1u32 | 0xF1u32 => 'n',
+        0xD2u32 | 0xD3u32 | 0xD4u32 | 0xD5u32 | 0xD6u32 | 0xD8u32
+        | 0xF2u32 | 0xF3u32 | 0xF4u32 | 0xF5u32 | 0xF6u32 | 0xF8u32 => 'o',
+        0xD9u32 | 0xDAu32 | 0xDBu32 | 0xDCu32
+        | 0xF9u32 | 0xFAu32 | 0xFBu32 | 0xFCu32 => 'u',
+        0xDDu32 | 0xFDu32 | 0xFFu32 => 'y',
+        _ => {
+            if cp >= 'A' && cp <= 'Z' { cp + 32u32 }
+            else if cp >= 0xC0u32 && cp <= 0xDEu32 && cp != 0xD7u32 { cp + 32u32 }
+            else { cp }
+        }
+    }
 }
 
 fn ex_query_cps(query: str) -> Vec<u32> {

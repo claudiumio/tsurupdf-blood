@@ -1,6 +1,67 @@
 namespace probe
 
-// Headless render probe: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts]
+// Headless probe:
+//   probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts]
+//   probe <input.pdf> --text <page>
+//   probe <input.pdf> --find <query>
+pub enum ProbeCommand {
+    Render { output: str, page: u64, zoom: f32, fonts: bool },
+    Text { page: u64 },
+    Find { query: str },
+}
+
+pub struct ProbeArgs {
+    pub input: str,
+    pub command: ProbeCommand,
+}
+
+pub enum ArgError {
+    Msg { text: str },
+}
+
+fn arg_error_text(err: ArgError) -> str {
+    match err {
+        .Msg { text } => text.clone(),
+    }
+}
+
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query>"
+
+pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
+    if args.len() == 0u64 { fail .Msg { text: USAGE } }
+    let input = args[0].clone()
+    if args.len() >= 2u64 && args[1] == "--text" {
+        if args.len() != 3u64 { fail .Msg { text: "usage: probe <input.pdf> --text <page>" } }
+        let page = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad page: ${args[2]}" } }
+        return ProbeArgs { input, command: .Text { page } }
+    }
+    if args.len() >= 2u64 && args[1] == "--find" {
+        if args.len() != 3u64 { fail .Msg { text: "usage: probe <input.pdf> --find <query>" } }
+        return ProbeArgs { input, command: .Find { query: args[2].clone() } }
+    }
+    if args.len() < 2u64 { fail .Msg { text: USAGE } }
+    let output = args[1].clone()
+    let page = 0u64
+    if args.len() > 2u64 {
+        if args[2] != "--fonts" {
+            page = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad page: ${args[2]}" } }
+        }
+    }
+    let zoom = 1.0f32
+    if args.len() > 3u64 {
+        if args[3] != "--fonts" {
+            let z = try { std.num.parse_f64(args[3])? } catch { _ => fail .Msg { text: "bad zoom: ${args[3]}" } }
+            if z <= 0.0 { fail .Msg { text: "zoom must be positive" } }
+            zoom = z.to_f32()
+        }
+    }
+    let want_fonts = false
+    for i in 0..args.len() {
+        if args[i] == "--fonts" { want_fonts = true }
+    }
+    ProbeArgs { input, command: .Render { output, page, zoom, fonts: want_fonts } }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } { run() }
 }
@@ -16,60 +77,63 @@ fn bad(msg: str) -> u8 needs { std.sys.Stdio } {
 
 fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 2u64 {
-        return bad("usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts]")
-    }
-    let input = args[0]
-    let output = args[1]
-    let page = 0u64
-    if args.len() > 2u64 {
-        if args[2] != "--fonts" {
-            page = try { std.num.parse_u64(args[2])? } catch { _ => return bad("bad page: ${args[2]}") }
-        }
-    }
-    let zoom = 1.0f32
-    if args.len() > 3u64 {
-        if args[3] != "--fonts" {
-            let z = try { std.num.parse_f64(args[3])? } catch { _ => return bad("bad zoom: ${args[3]}") }
-            if z <= 0.0 {
-                return bad("zoom must be positive")
-            }
-            zoom = z.to_f32()
-        }
-    }
-    let want_fonts = false
-    for i in 0..args.len() {
-        if args[i] == "--fonts" {
-            want_fonts = true
-        }
-    }
+    let parsed = try { parse_args(args.view_of())? } catch { err => return bad(arg_error_text(err)) }
+    let input = parsed.input
 
     let t0 = std.time.Timer.start()
     let data = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
     let count = try { sumi.page_count(data.view_of())? } catch { err => return bad("parse ${input}: ${err}") }
-    if page >= count {
-        return bad("page ${page} out of range (document has ${count})")
-    }
 
-    let regular = Vec.new<u8>()
-    let bold = Vec.new<u8>()
-    if want_fonts {
-        regular = try { std.sys.Fs.read("assets/fonts/Inter-Regular.ttf")? } catch { err => return bad("read regular font: ${err}") }
-        bold = try { std.sys.Fs.read("assets/fonts/Inter-Bold.ttf")? } catch { err => return bad("read bold font: ${err}") }
-    }
-    let canvas = try {
-        sumi.render_page_with_fonts(data.view_of(), page, zoom, regular.view_of(), bold.view_of())?
-    } catch { err => return bad("render page ${page}: ${err}") }
-    let render_ms = t0.elapsed_ms()
+    match parsed.command {
+        .Text { page } => {
+            if page >= count {
+                return bad("page ${page} out of range (document has ${count})")
+            }
+            let extracted = try { sumi.extract_text(data.view_of(), page)? } catch { err => return bad("extract page ${page}: ${err}") }
+            say("${extracted.text}\n")
+            0u8
+        },
+        .Find { query } => {
+            let total = 0u64
+            for i in 0..count {
+                let rects = sumi.find_matches(data.view_of(), i, query)
+                let n = rects.len()
+                total = total + n
+                if n == 0u64 {
+                    say("page=${i} matches=0\n")
+                } else {
+                    let r = rects[0u64]
+                    say("page=${i} matches=${n} first=${r.x},${r.y},${r.w},${r.h}\n")
+                }
+            }
+            say("pages=${count} query=\"${query}\" total=${total}\n")
+            0u8
+        },
+        .Render { output, page, zoom, fonts } => {
+            if page >= count {
+                return bad("page ${page} out of range (document has ${count})")
+            }
+            let regular = Vec.new<u8>()
+            let bold = Vec.new<u8>()
+            if fonts {
+                regular = try { std.sys.Fs.read("assets/fonts/Inter-Regular.ttf")? } catch { err => return bad("read regular font: ${err}") }
+                bold = try { std.sys.Fs.read("assets/fonts/Inter-Bold.ttf")? } catch { err => return bad("read bold font: ${err}") }
+            }
+            let canvas = try {
+                sumi.render_page_with_fonts(data.view_of(), page, zoom, regular.view_of(), bold.view_of())?
+            } catch { err => return bad("render page ${page}: ${err}") }
+            let render_ms = t0.elapsed_ms()
 
-    let img = image.Image {
-        w: canvas.width.to_u32(),
-        h: canvas.height.to_u32(),
-        pixels: canvas.rgba,
+            let img = image.Image {
+                w: canvas.width.to_u32(),
+                h: canvas.height.to_u32(),
+                pixels: canvas.rgba,
+            }
+            let png = try { image.png_encode(img)? } catch { err => return bad("encode png: ${err}") }
+            try { std.sys.Fs.write(output, png)? } catch { err => return bad("write ${output}: ${err}") }
+            let total_ms = t0.elapsed_ms()
+            say("pages=${count} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
+            0u8
+        },
     }
-    let png = try { image.png_encode(img)? } catch { err => return bad("encode png: ${err}") }
-    try { std.sys.Fs.write(output, png)? } catch { err => return bad("write ${output}: ${err}") }
-    let total_ms = t0.elapsed_ms()
-    say("pages=${count} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${want_fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
-    0u8
 }
