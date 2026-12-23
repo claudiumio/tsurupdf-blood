@@ -164,8 +164,8 @@ test "swatch clicks pick the ink and the mark row delete drops a mark" {
     let s = bare_screen()
     s.pages = 2u64
     s.side_tab = 2u64
-    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), rects: Vec.new<sumi.Rect>() })
-    s.marks.push(Mark { page: 1u32, kind: MarkKind.Underline, color: mark_ink(MarkKind.Underline, 1u64), rects: Vec.new<sumi.Rect>() })
+    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), text: "x".clone(), rects: Vec.new<sumi.Rect>() })
+    s.marks.push(Mark { page: 1u32, kind: MarkKind.Underline, color: mark_ink(MarkKind.Underline, 1u64), text: "y".clone(), rects: Vec.new<sumi.Rect>() })
     let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
     app_step(mut w, s)
     let swatches = ui.key("window").child("content").child("command").child("mark_swatches")
@@ -207,7 +207,7 @@ test "save button requests a marked copy only when there are marks" {
     app_click(mut w, mut s, save_id)
     assert s.save_request is .None
 
-    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), rects: Vec.new<sumi.Rect>() })
+    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), text: "x".clone(), rects: Vec.new<sumi.Rect>() })
     w.invalidate()
     app_step(mut w, s)
     app_click(mut w, mut s, save_id)

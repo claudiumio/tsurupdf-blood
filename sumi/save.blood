@@ -16,6 +16,7 @@ pub struct SaveMark {
     pub page: u64
     pub kind: SaveKind
     pub color: Rgba
+    pub contents: str
     pub rects: Vec<Rect>
 }
 
@@ -72,6 +73,31 @@ fn sv_hex_string(mut out: std.bytes.Bytes, data: [u8], doc: pdf.Doc, sp: pdf.Byt
         out.push_byte(sv_hex_digit(b & 15u8))
     }
     out.push_byte(62u8)
+}
+
+// Text strings go out as UTF-16BE with a BOM so accents survive any reader.
+fn sv_text_string(mut out: std.bytes.Bytes, text: str) {
+    out.push_str("<FEFF")
+    for c in text.chars() {
+        if c <= 0xFFFFu32 {
+            sv_unit(mut out, c)
+        } else {
+            let base = c - 0x10000u32
+            sv_unit(mut out, 0xD800u32 + (base >> 10u32))
+            sv_unit(mut out, 0xDC00u32 + (base & 0x3FFu32))
+        }
+    }
+    out.push_byte(62u8)
+}
+
+fn sv_unit(mut out: std.bytes.Bytes, unit: u32) {
+    sv_byte_hex(mut out, ((unit >> 8u32) & 0xFFu32).to_u8())
+    sv_byte_hex(mut out, (unit & 0xFFu32).to_u8())
+}
+
+fn sv_byte_hex(mut out: std.bytes.Bytes, b: u8) {
+    out.push_byte(sv_hex_digit(b >> 4u8))
+    out.push_byte(sv_hex_digit(b & 15u8))
 }
 
 fn sv_name(mut out: std.bytes.Bytes, data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) {
@@ -342,7 +368,12 @@ fn sv_write_annot(
     out.push_u64(page_num.to_u64())
     out.push_byte(32u8)
     out.push_u64(page_gen.to_u64())
-    out.push_str(" R /T (TsuruPDF) /NM (tsuru-")
+    out.push_str(" R")
+    if !mark.contents.is_empty() {
+        out.push_str(" /Contents ")
+        sv_text_string(mut out, mark.contents)
+    }
+    out.push_str(" /T (TsuruPDF) /NM (tsuru-")
     out.push_u64(serial)
     out.push_str(")")
     if mark.kind is SaveKind.Highlight {

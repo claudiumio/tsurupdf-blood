@@ -31,6 +31,7 @@ const CONTROL_H: f32 = 28.0
 const SEARCH_W: f32 = 196.0
 const SIDE_TAB_W: f32 = 66.0
 const OUTLINE_INDENT: f32 = 12.0
+const MARK_TEXT_CAP: u64 = 240u64
 const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 
@@ -417,7 +418,8 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
-    let .Some(mark) = make_mark(sel.page, kind, s.mark_swatch, move rects) else { return }
+    let snippet = mark_snippet(s.selected_text(), MARK_TEXT_CAP)
+    let .Some(mark) = make_mark(sel.page, kind, s.mark_swatch, snippet, move rects) else { return }
     s.marks.push(move mark)
     s.selection = .None
     s.select_dragging = false
@@ -1111,7 +1113,7 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
     v.row_ix(index, ui.Box {
         style: v.style(ui.Style { hover_bg: .Some(t.hover), pressed_bg: .Some(t.line), radius: 6.0 }),
         w: .Fill,
-        h: .Fixed(30.0),
+        h: .Fixed(38.0),
         pad: ui.Insets.xy(8.0, 0.0),
         gap: 8.0,
         align: .Center,
@@ -1121,10 +1123,18 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
             style: v.style(ui.Style { bg: .Some(mark_ui_color(mark.color)), radius: 5.0 }),
             w: .Fixed(10.0), h: .Fixed(10.0),
         })
-        v.text("mark_kind", mark_kind_label(mark.kind), v.style(ui.Style {
-            font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
-            color: .Some(t.ink),
-        }))
+        v.col("mark_body", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("mark_kind", mark_kind_label(mark.kind), v.style(ui.Style {
+                font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
+                color: .Some(t.ink),
+            }))
+            if !mark.text.is_empty() {
+                v.text("mark_text", mark_snippet(mark.text, MARK_TEXT_CAP), v.style(ui.Style {
+                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                    color: .Some(t.faint),
+                }))
+            }
+        }
         v.spacer("mark_push", .Fill, .Fixed(1.0))
         v.text("mark_page", s.labels.titled(PageNo.from_index(mark.page)), v.style(ui.Style {
             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),

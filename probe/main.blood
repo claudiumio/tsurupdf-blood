@@ -144,6 +144,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
                 page,
                 kind: sumi.SaveKind.Highlight,
                 color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+                contents: "".clone(),
                 rects,
             })
             let saved = try { sumi.save_marks(data.view_of(), marks)? } catch { err => return bad("save: ${err}") }

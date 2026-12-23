@@ -15,6 +15,7 @@ pub struct Mark {
     pub page: u32
     pub kind: MarkKind
     pub color: sumi.Rgba
+    pub text: str
     pub rects: Vec<sumi.Rect>
 }
 
@@ -50,7 +51,13 @@ pub fn mark_ink(kind: MarkKind, swatch: u64) -> sumi.Rgba {
 pub fn save_marks_of(marks: Vec<Mark>) -> Vec<sumi.SaveMark> {
     let out = Vec.new<sumi.SaveMark>()
     for mark in marks {
-        out.push(sumi.SaveMark { page: mark.page.to_u64(), kind: save_kind(mark.kind), color: mark.color, rects: mark.rects.clone() })
+        out.push(sumi.SaveMark {
+            page: mark.page.to_u64(),
+            kind: save_kind(mark.kind),
+            color: mark.color,
+            contents: mark.text.clone(),
+            rects: mark.rects.clone(),
+        })
     }
     out
 }
@@ -64,13 +71,39 @@ fn save_kind(kind: MarkKind) -> sumi.SaveKind {
 }
 
 /// Builds a mark from merged line rects; empty or non-positive rects are dropped.
-pub fn make_mark(page: u32, kind: MarkKind, swatch: u64, move rects: Vec<sumi.Rect>) -> Option<Mark> {
+pub fn make_mark(page: u32, kind: MarkKind, swatch: u64, text: str, move rects: Vec<sumi.Rect>) -> Option<Mark> {
     let clean = Vec.new<sumi.Rect>()
     for r in rects {
         if !r.is_empty() { clean.push(r) }
     }
     if clean.is_empty() { return .None }
-    .Some(Mark { page, kind, color: mark_ink(kind, swatch), rects: clean })
+    .Some(Mark { page, kind, color: mark_ink(kind, swatch), text: text.clone(), rects: clean })
+}
+
+/// One-line snippet of the marked text for the sidebar, collapsed and capped.
+pub fn mark_snippet(text: str, max_chars: u64) -> str {
+    let out = ""
+    let taken = 0u64
+    let pending_space = false
+    let truncated = false
+    for c in text.chars() {
+        let is_space = c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32
+        if is_space {
+            if !out.is_empty() { pending_space = true }
+        } else {
+            if taken >= max_chars {
+                truncated = true
+                break
+            }
+            if pending_space {
+                std.text.push_char(mut out, std.text.Char(32u32))
+                pending_space = false
+            }
+            std.text.push_char(mut out, std.text.Char(c))
+            taken = taken + 1u64
+        }
+    }
+    if truncated { "${out}…" } else { out }
 }
 
 fn horizontal_segment(x0: f32, x1: f32, y: f32) -> sumi.Subpath {
