@@ -72,6 +72,20 @@ test "alpha paint blends over the background" {
     assert c.a == 255u8
 }
 
+test "stroke unions overlapping segments before blending" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 1.0, y: 5.0 })
+    points.push(Pt { x: 5.0, y: 5.0 })
+    points.push(Pt { x: 9.0, y: 5.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: false })
+    stroke(mut canvas, paths, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 128u8 }, 4.0)
+    let joint = pixel(canvas, 5u64, 5u64)
+    assert joint.r >= 120u8 && joint.r <= 136u8
+    assert joint.r > 100u8
+}
+
 test "fill resolves vertical partial coverage in eighths" {
     let canvas = Canvas.new(4u64, 4u64, WHITE)
     let paths = Vec.new<Subpath>()

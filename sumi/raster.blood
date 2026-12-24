@@ -199,10 +199,36 @@ fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
     ((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy)).sqrt()
 }
 
-// Round joins and caps: distance to each segment sampled on a 2x2 grid.
+// Round joins and caps: distance to each segment sampled on a 2x2 grid, unioned
+// across segments so overlapping joins and caps blend each pixel once.
 pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32) {
     let half = width.max(0.0) * 0.5
     if half <= 0.0 { return }
+    let min_x = 1.0e30f32
+    let min_y = 1.0e30f32
+    let max_x = -1.0e30f32
+    let max_y = -1.0e30f32
+    for sp in subpaths {
+        if sp.points.len() < 2u64 { continue }
+        for p in sp.points {
+            min_x = min_x.min(p.x)
+            min_y = min_y.min(p.y)
+            max_x = max_x.max(p.x)
+            max_y = max_y.max(p.y)
+        }
+    }
+    if max_x < min_x || max_y < min_y || max_x <= 0.0 || max_y <= 0.0 { return }
+    let w = canvas.width.to_f32()
+    let h = canvas.height.to_f32()
+    let left = (min_x - half - 1.0).floor().max(0.0).min(w).to_u64()
+    let right = (max_x + half + 1.0).ceil().max(0.0).min(w).to_u64()
+    if right <= left { return }
+    let top = (min_y - half - 1.0).floor().max(0.0).min(h).to_u64()
+    let bottom = (max_y + half + 1.0).ceil().max(0.0).min(h).to_u64()
+    if bottom <= top { return }
+    let span_w = right - left
+    let mask = Vec.new<u8>()
+    for _ in 0..(span_w * (bottom - top)) { mask.push(0u8) }
     for sp in subpaths {
         let n = sp.points.len()
         if n < 2u64 { continue }
@@ -212,23 +238,33 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
             let b = sp.points[(i + 1u64) % n]
             let x0 = ((a.x.min(b.x) - half - 1.0).floor().max(0.0)).to_u64()
             let y0 = ((a.y.min(b.y) - half - 1.0).floor().max(0.0)).to_u64()
-            let x1 = ((a.x.max(b.x) + half + 1.0).ceil().min(canvas.width.to_f32())).to_u64()
-            let y1 = ((a.y.max(b.y) + half + 1.0).ceil().min(canvas.height.to_f32())).to_u64()
+            let x1 = ((a.x.max(b.x) + half + 1.0).ceil().min(w)).to_u64()
+            let y1 = ((a.y.max(b.y) + half + 1.0).ceil().min(h)).to_u64()
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let hits = 0u64
+                    let mut_bits = 0u8
                     for sj in 0..2u64 {
                         for si in 0..2u64 {
                             let px = x.to_f32() + (si.to_f32() + 0.5) * 0.5
                             let py = y.to_f32() + (sj.to_f32() + 0.5) * 0.5
-                            if dist_to_segment(Pt { x: px, y: py }, a, b) <= half { hits = hits + 1u64 }
+                            if dist_to_segment(Pt { x: px, y: py }, a, b) <= half {
+                                let bit = (sj * 2u64 + si).to_u32()
+                                mut_bits = mut_bits | (1u8 << bit.to_u8())
+                            }
                         }
                     }
-                    if hits > 0u64 {
-                        blend_pixel(mut canvas, x, y, paint, hits.to_f32() / 4.0)
-                    }
+                    let idx = (y - top) * span_w + (x - left)
+                    mask[idx] = mask[idx] | mut_bits
                 }
             }
+        }
+    }
+    for y in top..bottom {
+        for x in left..right {
+            let v = mask[(y - top) * span_w + (x - left)]
+            if v == 0u8 { continue }
+            let hits = (v & 1u8) + ((v >> 1u8) & 1u8) + ((v >> 2u8) & 1u8) + ((v >> 3u8) & 1u8)
+            blend_pixel(mut canvas, x, y, paint, hits.to_f32() / 4.0)
         }
     }
 }
