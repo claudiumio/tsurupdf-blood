@@ -1,5 +1,158 @@
 namespace tsuro
 
+pub const TAB_ACTIVE_W: f32 = 136.0
+pub const TAB_INACTIVE_W: f32 = 112.0
+pub const TAB_GAP: f32 = 2.0
+pub const TAB_ARROW_W: f32 = 24.0
+
+// Topbar geometry owned by the tab strip: open button/divider on the left, search
+// pill and trailing buttons on the right. Keep in sync with `topbar` in app.blood.
+const TOPBAR_LEFT_W: f32 = 55.0
+const TOPBAR_RIGHT_DOC_W: f32 = 107.0
+const TOPBAR_RIGHT_EMPTY_W: f32 = 90.0
+const SEARCH_PILL_BASE_W: f32 = 230.0
+const SEARCH_FIND_CLOSE_W: f32 = 24.0
+const SEARCH_STATUS_GAP_W: f32 = 4.0
+const SEARCH_STATUS_CHAR_W: f32 = 7.0
+
+pub struct TabStripWindow {
+    start: u64
+    end: u64
+    overflow: bool
+}
+
+fn tab_status_chars(status: str) -> u64 {
+    let count = 0u64
+    for _ in status.chars() { count = count + 1u64 }
+    count
+}
+
+/// Horizontal room left for the tab strip once the topbar's fixed children are measured.
+pub fn tab_strip_available(window_w: f32, has_doc: bool, find_open: bool, status: str) -> f32 {
+    let right = if has_doc {
+        let chars = tab_status_chars(status)
+        let pill = SEARCH_PILL_BASE_W
+            + if find_open { SEARCH_FIND_CLOSE_W } else { 0.0 }
+            + if chars > 0u64 { SEARCH_STATUS_GAP_W + SEARCH_STATUS_CHAR_W * chars.to_f32() } else { 0.0 }
+        TOPBAR_RIGHT_DOC_W + pill
+    } else {
+        TOPBAR_RIGHT_EMPTY_W
+    }
+    let room = window_w - TOPBAR_LEFT_W - right
+    if room < 0.0 { 0.0 } else { room }
+}
+
+pub fn tab_width(index: u64, active: u64) -> f32 {
+    if index == active { TAB_ACTIVE_W } else { TAB_INACTIVE_W }
+}
+
+pub fn tab_all_width(total: u64, active: u64) -> f32 {
+    if total == 0u64 { return 0.0 }
+    let width = 0.0
+    for i in 0..total { width = width + tab_width(i, active) }
+    width + (total - 1u64).to_f32() * TAB_GAP
+}
+
+fn tab_strip_budget(available: f32) -> f32 {
+    let budget = available - 2.0 * TAB_ARROW_W - 2.0 * TAB_GAP
+    if budget < 0.0 { 0.0 } else { budget }
+}
+
+fn tab_fit_end(start: u64, total: u64, active: u64, budget: f32) -> u64 {
+    if start >= total { return total }
+    let used = 0.0
+    let end = start
+    for i in start..total {
+        let need = tab_width(i, active) + if end == start { 0.0 } else { TAB_GAP }
+        if used + need > budget { break }
+        used = used + need
+        end = i + 1u64
+    }
+    end
+}
+
+fn tab_last_page_start(total: u64, active: u64, budget: f32) -> u64 {
+    if total == 0u64 { return 0u64 }
+    let start = total
+    let used = 0.0
+    for i in 0..total {
+        let pos = total - 1u64 - i
+        let need = tab_width(pos, active) + if start == total { 0.0 } else { TAB_GAP }
+        if used + need > budget { break }
+        used = used + need
+        start = pos
+    }
+    if start == total { total - 1u64 } else { start }
+}
+
+/// Visible range `[start, end)` of tabs for the current width and scroll offset.
+/// `overflow` asks the chrome for the prev/next arrows; hidden tabs stay in `Screen.tabs`.
+pub fn tab_strip_window(total: u64, active: u64, available: f32, offset: u64) -> TabStripWindow {
+    if total == 0u64 {
+        return TabStripWindow { start: 0u64, end: 0u64, overflow: false }
+    }
+    if tab_all_width(total, active) <= available {
+        return TabStripWindow { start: 0u64, end: total, overflow: false }
+    }
+    let budget = tab_strip_budget(available)
+    let max_start = tab_last_page_start(total, active, budget)
+    let start = std.num.min(offset, max_start)
+    let end = std.num.min(std.num.max(tab_fit_end(start, total, active, budget), start + 1u64), total)
+    TabStripWindow { start, end, overflow: true }
+}
+
+/// Smallest offset that keeps `active` inside the visible window.
+pub fn tab_strip_follow(total: u64, active: u64, available: f32, offset: u64) -> u64 {
+    if total == 0u64 { return 0u64 }
+    if tab_all_width(total, active) <= available { return 0u64 }
+    let budget = tab_strip_budget(available)
+    let max_start = tab_last_page_start(total, active, budget)
+    let start = std.num.min(offset, max_start)
+    if active < start { return std.num.min(active, max_start) }
+    if active < tab_fit_end(start, total, active, budget) { return start }
+    let cursor = start
+    for _ in start..max_start {
+        if active < tab_fit_end(cursor, total, active, budget) { break }
+        cursor = cursor + 1u64
+    }
+    std.num.min(cursor, max_start)
+}
+
+/// Scrolls the visible window by whole tabs, clamped to the strip bounds.
+pub fn tab_strip_shift(total: u64, active: u64, available: f32, offset: u64, delta: i64) -> u64 {
+    if total == 0u64 || tab_all_width(total, active) <= available { return 0u64 }
+    let budget = tab_strip_budget(available)
+    let max_start = tab_last_page_start(total, active, budget)
+    let window = tab_strip_window(total, active, available, offset)
+    let current = window.start
+    if delta < 0i64 {
+        let step = (-delta).to_u64()
+        return if step >= current { 0u64 } else { current - step }
+    }
+    if delta == 0i64 { return current }
+    current + std.num.min(delta.to_u64(), max_start - current)
+}
+
+fn Screen.strip_available(s: Screen) -> f32 {
+    let has_doc = s.pages > 0u64
+    let status = find_status(s.find_field.value, s.find_current, s.find_hits.len(), s.lang)
+    tab_strip_available(s.viewport.width, has_doc, s.find_open, status)
+}
+
+pub fn Screen.reveal_active_tab(mut s: Screen) {
+    let available = s.strip_available()
+    s.tab_offset = tab_strip_follow(s.tabs.len(), s.active_at, available, s.tab_offset)
+}
+
+pub fn Screen.shift_tab_strip(mut s: Screen, delta: i64) {
+    let available = s.strip_available()
+    let next = tab_strip_shift(s.tabs.len(), s.active_at, available, s.tab_offset, delta)
+    if next != s.tab_offset {
+        s.tab_offset = next
+        s.dirty = true
+    }
+}
+
 /// Per-document viewer state stored for each tab. The active tab mirrors these
 /// fields in `Screen`; inactive tabs keep their snapshot in `Screen.tabs`.
 pub struct Tab {
@@ -285,6 +438,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.history_at = t.history_at
     s.reset_palette_cache()
     s.title_request = .Some(if s.filename.is_empty() { WINDOW_TITLE.clone() } else { "${s.filename} — ${WINDOW_TITLE}" })
+    s.reveal_active_tab()
     s.dirty = true
 }
 
