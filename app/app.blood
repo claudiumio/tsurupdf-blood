@@ -35,6 +35,7 @@ const MARK_TEXT_CAP: u64 = 240u64
 const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
+const PALETTE_W: f32 = 500.0
 const HISTORY_CAP: u64 = 64
 
 pub enum Msg {
@@ -61,6 +62,13 @@ pub enum Msg {
     NoteSave
     NoteCancel
     EditNote { index: u64 }
+    OpenPalette
+    PaletteClose
+    PaletteChanged { change: ui.FieldChange }
+    PaletteUp
+    PaletteDown
+    PaletteConfirm
+    PaletteActivate { index: u64 }
     SelectDown { x: f32, y: f32, clicks: u32, extend: bool }
     SelectMove { x: f32, y: f32 }
     SelectUp
@@ -171,6 +179,9 @@ pub struct Screen {
     note_page: u32
     note_color: sumi.Rgba
     note_edit: Option<u64>
+    palette_open: bool
+    palette_field: ui.TextField
+    palette_selected: u64
     clipboard_request: Option<str>
     mark_color: Option<MarkColor>
     path: str
@@ -248,6 +259,9 @@ pub fn Screen.new(
         note_page: 0u32,
         note_color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
         note_edit: .None,
+        palette_open: false,
+        palette_field: ui.TextField {},
+        palette_selected: 0u64,
         clipboard_request: .None,
         mark_color: .None,
         path: "",
@@ -508,6 +522,19 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NoteSave => s.save_note(),
         .NoteCancel => s.cancel_note(),
         .EditNote { index } => s.edit_note(index, mut cmds),
+        .OpenPalette => s.open_palette(mut cmds),
+        .PaletteClose => s.close_palette(mut cmds),
+        .PaletteChanged { change } => {
+            if s.palette_open {
+                let _ = s.palette_field.apply_change(change)
+                s.palette_selected = 0u64
+                s.dirty = true
+            }
+        },
+        .PaletteUp => s.move_palette(-1i64),
+        .PaletteDown => s.move_palette(1i64),
+        .PaletteConfirm => s.confirm_palette(mut cmds),
+        .PaletteActivate { index } => s.activate_palette(index, mut cmds),
         .SelectDown { x, y, clicks, extend } => s.begin_selection(x, y, clicks, extend),
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
@@ -761,6 +788,94 @@ pub fn Screen.save_note(mut s: Screen) {
     s.invalidate_render()
 }
 
+pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
+    build_palette(s.palette_field.value, s.pages, s.labels, s.outline, s.document_bookmarks())
+}
+
+pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.palette_open || s.open_dialog || s.note_open || s.pending_open is .Some(_) { return }
+    s.palette_open = true
+    s.palette_field.set("")
+    s.palette_selected = 0u64
+    s.dirty = true
+    cmds.focus(ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_input"))
+}
+
+pub fn Screen.close_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if !s.palette_open { return }
+    s.palette_open = false
+    s.palette_field.set("")
+    s.palette_selected = 0u64
+    s.dirty = true
+    cmds.focus(ui.Id.none())
+}
+
+pub fn Screen.move_palette(mut s: Screen, delta: i64) {
+    if !s.palette_open { return }
+    let items = s.palette_items()
+    s.palette_selected = palette_step(s.palette_selected, items.len(), delta)
+    s.dirty = true
+}
+
+pub fn Screen.confirm_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if !s.palette_open { return }
+    let items = s.palette_items()
+    if items.is_empty() {
+        s.close_palette(mut cmds)
+        return
+    }
+    let index = palette_index(s.palette_selected, items.len())
+    let action = items[index].action
+    s.close_palette(mut cmds)
+    s.run_palette_action(action, mut cmds)
+}
+
+pub fn Screen.activate_palette(mut s: Screen, index: u64, mut cmds: ui.Cmds<Msg>) {
+    if !s.palette_open { return }
+    let items = s.palette_items()
+    if index >= items.len() { return }
+    let action = items[index].action
+    s.close_palette(mut cmds)
+    s.run_palette_action(action, mut cmds)
+}
+
+fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        PaletteAction.Open => {
+            s.open_picker()
+            cmds.focus(ui.Id.none())
+        },
+        PaletteAction.Find => s.open_find(mut cmds),
+        PaletteAction.ZoomIn => {
+            let current = if s.factor > 0.0 { s.factor } else { 1.0 }
+            s.go_zoom(Zoom.Manual(zoom_in(current)))
+        },
+        PaletteAction.ZoomOut => {
+            let current = if s.factor > 0.0 { s.factor } else { 1.0 }
+            s.go_zoom(Zoom.Manual(zoom_out(current)))
+        },
+        PaletteAction.FitPage => s.go_zoom(Zoom.Page),
+        PaletteAction.FitWidth => s.go_zoom(Zoom.Width),
+        PaletteAction.Rotate => s.rotate_page(),
+        PaletteAction.TogglePages => {
+            s.pages_open = !s.pages_open
+            s.dirty = true
+        },
+        PaletteAction.ToggleBookmark => s.toggle_bookmark(),
+        PaletteAction.SaveCopy => s.request_save_copy(),
+        PaletteAction.CopyMarks => s.request_copy_marks(),
+        PaletteAction.ExportMarks => s.request_export_marks(),
+        PaletteAction.ToggleTheme => s.toggle_theme(),
+        PaletteAction.PrevPage => s.go_page(step_page(s.page, -1i64, s.page_count())),
+        PaletteAction.NextPage => s.go_page(step_page(s.page, 1i64, s.page_count())),
+        PaletteAction.FirstPage => s.go_page(PageNo.first()),
+        PaletteAction.LastPage => s.go_page(last_page(s.page_count())),
+        PaletteAction.HistoryBack => s.history_back(),
+        PaletteAction.HistoryForward => s.history_forward(),
+        PaletteAction.GoTo { page } => s.go_page(PageNo.from_index(page)),
+    }
+}
+
 /// Applies a theme: tokens, icon tint set and the native window appearance.
 pub fn Screen.apply_theme(mut s: Screen, light: bool) {
     s.light = light
@@ -970,7 +1085,7 @@ pub fn Screen.adopt_document(
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let confirm_open = s.pending_open is .Some(_)
-    let modal_open = s.open_dialog || confirm_open || s.note_open
+    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
@@ -993,6 +1108,7 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
         if s.open_dialog { open_modal(mut v, s) }
         if confirm_open { confirm_modal(mut v, s) }
         if s.note_open { note_modal(mut v, s) }
+        if s.palette_open { palette_modal(mut v, s) }
     }
 }
 
@@ -1034,6 +1150,8 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 109u32 }, plain, Msg.CopyMarks)
     v.key(ui.KeyIn.Char { ch: 98u32 }, plain, Msg.ToggleBookmark)
     v.key(ui.KeyIn.Escape, plain, Msg.ClearSelection)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, cmd, Msg.OpenPalette)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ctrl, Msg.OpenPalette)
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
     v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
@@ -1937,6 +2055,127 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                             color: .Some(t.accent_contrast),
                         }))
                     }
+                }
+            }
+        }
+    }
+}
+
+fn palette_changed(move change: ui.FieldChange) -> Msg {
+    Msg.PaletteChanged { change: move change }
+}
+
+fn bind_palette_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.PaletteClose)
+    v.key(ui.KeyIn.Enter, plain, Msg.PaletteConfirm)
+    v.key(ui.KeyIn.Up, plain, Msg.PaletteUp)
+    v.key(ui.KeyIn.Down, plain, Msg.PaletteDown)
+}
+
+fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let items = s.palette_items()
+    let count = items.len()
+    let selected = palette_index(s.palette_selected, count)
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("palette_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("palette_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.PaletteClose)
+        v.decorative()
+        v.col("palette_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(16.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("palette_panel", ui.Box {
+                style: panel,
+                w: .Fixed(PALETTE_W),
+                h: .Hug,
+                gap: 10.0,
+            }) { mut v =>
+                bind_palette_keys(mut v)
+                v.describe_dialog()
+                let field_st = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                    color: .Some(t.ink),
+                    bg: .Some(t.fill_1),
+                    border_w: 1.0,
+                    border: .Some(t.accent),
+                    radius: 6.0,
+                    pad: ui.Insets.xy(8.0, 0.0),
+                    focus_for: v.scope_id().child("palette_input"),
+                })
+                v.text_field("palette_input", "Buscar comando, página, sumário ou marcador…", s.palette_field, ui.FieldSpec {
+                    w: ui.Sizing.Fill,
+                    h: ui.Sizing.Fixed { pt: 32.0 },
+                    style: field_st,
+                }, palette_changed)
+                if count == 0u64 {
+                    v.col("palette_empty", ui.Box {
+                        w: .Fill, h: .Fixed(60.0), align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.text("palette_empty_label", "Nenhum comando encontrado.", v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                } else {
+                    v.scroll("palette_list", ui.Box {
+                        w: .Fill, h: .Fixed(280.0), gap: 2.0,
+                    }) { mut v =>
+                        for i in 0..count {
+                            let item = items[i]
+                            let active = i == selected
+                            v.row_ix(i, ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: if active { .Some(t.accent_bg) } else { .None },
+                                    hover_bg: .Some(t.hover),
+                                    pressed_bg: .Some(t.line),
+                                    radius: 6.0,
+                                }),
+                                w: .Fill,
+                                h: .Fixed(34.0),
+                                pad: ui.Insets.xy(10.0, 0.0),
+                                gap: 10.0,
+                                align: .Center,
+                            }) { mut v =>
+                                v.on_click(Msg.PaletteActivate { index: i })
+                                v.describe(if active { ui.SELECTED } else { 0u8 }, item.label)
+                                v.text("palette_item_label", item.label, v.style(ui.Style {
+                                    font: ui.Font.sized(TEXT_PT, if active { FACE_SEMIBOLD } else { FACE_REGULAR }),
+                                    color: .Some(if active { t.accent } else { t.ink }),
+                                }))
+                                v.spacer("palette_item_push", .Fill, .Fixed(1.0))
+                                v.text("palette_item_detail", item.detail, v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                            }
+                        }
+                    }
+                }
+                v.row("palette_footer", ui.Box {
+                    w: .Fill, h: .Hug, align: .Center,
+                }) { mut v =>
+                    v.text("palette_hint", "↑/↓ navegar · Enter executar · Esc fechar", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.faint),
+                    }))
                 }
             }
         }

@@ -1,0 +1,88 @@
+namespace tsuro
+
+fn pal_labels() -> PageLabels {
+    let list = Vec.new<Option<str>>()
+    list.push(.Some("i"))
+    list.push(.Some("ii"))
+    PageLabels.from_labels(move list)
+}
+
+fn pal_bookmarks() -> Vec<BookmarkEntry> {
+    let list = Vec.new<BookmarkEntry>()
+    list.push(BookmarkEntry { path: "/docs/guia.pdf".clone(), page: 1u64, note: .Some("Rever anexo".clone()) })
+    list
+}
+
+test "palette filters actions, outline, bookmarks and resolves page queries" {
+    let labels = pal_labels()
+    let outline = Vec.new<sumi.OutlineItem>()
+    outline.push(sumi.OutlineItem { title: "Capítulo inicial".clone(), page: 0u64, depth: 0u64 })
+    let bookmarks = pal_bookmarks()
+    let all = build_palette("", 2u64, labels, outline, bookmarks)
+    assert all.len() > 10u64
+
+    let zoom = build_palette("zoom", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    assert zoom.len() == 2u64
+    let first_zoom = zoom[0u64].action
+    assert first_zoom is PaletteAction.ZoomIn
+
+    let accent = build_palette("capitulo", 2u64, labels, outline, Vec.new<BookmarkEntry>())
+    assert accent.len() >= 1u64
+    match accent[0u64].action {
+        .GoTo { page } => assert page == 0u32,
+        _ => assert false,
+    }
+
+    let note_match = build_palette("anexo", 2u64, labels, Vec.new<sumi.OutlineItem>(), pal_bookmarks())
+    assert note_match.len() == 1u64
+    match note_match[0u64].action {
+        .GoTo { page } => assert page == 1u32,
+        _ => assert false,
+    }
+
+    let numeric = build_palette("2", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    match numeric[0u64].action {
+        .GoTo { page } => assert page == 1u32,
+        _ => assert false,
+    }
+    let label_query = build_palette("ii", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    match label_query[0u64].action {
+        .GoTo { page } => assert page == 1u32,
+        _ => assert false,
+    }
+    assert palette_goto_target(labels, "l i", 2u64) is .None
+    assert palette_step(0u64, 3u64, -1i64) == 2u64 && palette_step(2u64, 3u64, 1i64) == 0u64
+    assert palette_index(9u64, 3u64) == 2u64 && palette_index(1u64, 0u64) == 0u64
+}
+
+test "cmd-k palette navigates by page, rotates from a clicked row and closes on esc" {
+    let s = sel_screen()
+    s.pages = 3u64
+    s.path = "/docs/guia.pdf".clone()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 50u32 }, mods: ui.Mods {} })
+    assert s.palette_field.value == "2"
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert !s.palette_open && s.page.index() == 1u32
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods {} })
+    assert !s.palette_open
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    s.palette_field.set("girar")
+    sel_step(mut w, s)
+    let rows = ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_list")
+    app_click(mut w, mut s, rows.index(0u64))
+    assert !s.palette_open && s.rotation == 1u32
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.palette_open
+}

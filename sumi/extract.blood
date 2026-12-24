@@ -383,6 +383,12 @@ pub fn extract_text(data: [u8], page_index: u64) -> ExtractedText fails { pdf.Er
     ExtractedText { text: std.text.from_utf8_lossy(text.view_of()), chars }
 }
 
+pub fn fold_text(text: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    for c in text.chars() { ex_push_utf8(mut buf, ex_fold_cp(c)) }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
 fn ex_fold_cp(cp: u32) -> u32 {
     match cp {
         0xC0u32 | 0xC1u32 | 0xC2u32 | 0xC3u32 | 0xC4u32 | 0xC5u32

@@ -1,0 +1,152 @@
+namespace tsuro
+
+// Command palette model: a searchable list of reader actions plus page jumps
+// from the PDF labels, outline and current-document bookmarks.
+
+@derive(Copy, Eq)
+pub enum PaletteAction {
+    Open
+    Find
+    ZoomIn
+    ZoomOut
+    FitPage
+    FitWidth
+    Rotate
+    TogglePages
+    ToggleBookmark
+    SaveCopy
+    CopyMarks
+    ExportMarks
+    ToggleTheme
+    PrevPage
+    NextPage
+    FirstPage
+    LastPage
+    HistoryBack
+    HistoryForward
+    GoTo { page: u32 }
+}
+
+pub struct PaletteItem {
+    pub label: str
+    pub detail: str
+    pub action: PaletteAction
+}
+
+pub fn palette_step(current: u64, total: u64, delta: i64) -> u64 {
+    if total == 0u64 { return 0u64 }
+    let next = current.to_i64() + delta
+    if next < 0i64 { return total - 1u64 }
+    if next >= total.to_i64() { return 0u64 }
+    next.to_u64()
+}
+
+pub fn palette_index(selected: u64, total: u64) -> u64 {
+    if total == 0u64 { 0u64 } else { std.num.min(selected, total - 1u64) }
+}
+
+/// Resolves a typed query (`12`, `p3`, `l<label>`) to a page through /PageLabels.
+pub fn palette_goto_target(labels: PageLabels, query: str, pages: u64) -> Option<PageNo> {
+    if pages == 0u64 || query.trim().is_empty() { return .None }
+    match labels.find(query, pages.to_u32()) {
+        .Page(page) => .Some(page),
+        .Ambiguous { physical, labels } => {
+            if !labels.is_empty() { .Some(labels[0u64]) } else { physical }
+        },
+        .NotFound => .None,
+    }
+}
+
+fn palette_matches(query: str, text: str) -> bool {
+    if query.is_empty() { return true }
+    sumi.fold_text(text).contains(query.clone())
+}
+
+fn push_palette(
+    mut out: Vec<PaletteItem>,
+    query: str,
+    label: str,
+    detail: str,
+    action: PaletteAction,
+) {
+    if query.is_empty() || palette_matches(query, label) || palette_matches(query, detail) {
+        out.push(PaletteItem { label: label.clone(), detail: detail.clone(), action })
+    }
+}
+
+pub fn build_palette(
+    query: str,
+    pages: u64,
+    labels: PageLabels,
+    outline: Vec<sumi.OutlineItem>,
+    bookmarks: Vec<BookmarkEntry>,
+) -> Vec<PaletteItem> {
+    let out = Vec.new<PaletteItem>()
+    let folded = sumi.fold_text(query.trim())
+    let has_doc = pages > 0u64
+    if !folded.is_empty() {
+        match palette_goto_target(labels, query, pages) {
+            .Some(target) => out.push(PaletteItem {
+                label: "Ir para página ${labels.titled(target)}",
+                detail: "Ir para página".clone(),
+                action: PaletteAction.GoTo { page: target.index() },
+            }),
+            .None => (),
+        }
+    }
+    if has_doc {
+        for i in 0..outline.len() {
+            let entry = outline[i]
+            if palette_matches(folded, entry.title) {
+                let detail = "Sumário · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}"
+                out.push(PaletteItem {
+                    label: entry.title.clone(),
+                    detail,
+                    action: PaletteAction.GoTo { page: entry.page.to_u32() },
+                })
+            }
+        }
+        for i in 0..bookmarks.len() {
+            let bm = bookmarks[i]
+            let page_label = labels.titled(PageNo.from_index(bm.page.to_u32()))
+            let label = "Marcador página ${page_label}"
+            let note_match = match bm.note {
+                .Some(note) => palette_matches(folded, note),
+                .None => false,
+            }
+            if palette_matches(folded, label) || note_match {
+                let detail = match bm.note {
+                    .Some(note) => mark_snippet(note, MARK_TEXT_CAP),
+                    .None => "Marcador".clone(),
+                }
+                out.push(PaletteItem {
+                    label,
+                    detail,
+                    action: PaletteAction.GoTo { page: bm.page.to_u32() },
+                })
+            }
+        }
+    }
+    push_palette(mut out, folded, "Abrir PDF…", "Cmd/Ctrl+O", PaletteAction.Open)
+    if has_doc {
+        push_palette(mut out, folded, "Buscar no documento", "Cmd/Ctrl+F", PaletteAction.Find)
+        push_palette(mut out, folded, "Aumentar zoom", "+", PaletteAction.ZoomIn)
+        push_palette(mut out, folded, "Diminuir zoom", "−", PaletteAction.ZoomOut)
+        push_palette(mut out, folded, "Ajustar à página", "Cmd/Ctrl+0", PaletteAction.FitPage)
+        push_palette(mut out, folded, "Ajustar à largura", "Cmd/Ctrl+1", PaletteAction.FitWidth)
+        push_palette(mut out, folded, "Girar página 90°", "R", PaletteAction.Rotate)
+        push_palette(mut out, folded, "Página anterior", "←", PaletteAction.PrevPage)
+        push_palette(mut out, folded, "Próxima página", "→", PaletteAction.NextPage)
+        push_palette(mut out, folded, "Primeira página", "Home", PaletteAction.FirstPage)
+        push_palette(mut out, folded, "Última página", "End", PaletteAction.LastPage)
+        push_palette(mut out, folded, "Voltar no histórico", "Alt+←", PaletteAction.HistoryBack)
+        push_palette(mut out, folded, "Avançar no histórico", "Alt+→", PaletteAction.HistoryForward)
+        push_palette(mut out, folded, "Mostrar ou ocultar páginas", "Painel", PaletteAction.TogglePages)
+        push_palette(mut out, folded, "Marcar ou desmarcar página", "B", PaletteAction.ToggleBookmark)
+        push_palette(mut out, folded, "Salvar cópia com marcações", "Cmd/Ctrl+S", PaletteAction.SaveCopy)
+        push_palette(mut out, folded, "Copiar marcações em Markdown", "M", PaletteAction.CopyMarks)
+        push_palette(mut out, folded, "Exportar marcações em Markdown", "Cmd/Ctrl+E", PaletteAction.ExportMarks)
+    }
+    push_palette(mut out, folded, "Alternar tema", "Claro/escuro", PaletteAction.ToggleTheme)
+    out
+}
