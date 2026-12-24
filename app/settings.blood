@@ -8,6 +8,7 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.settings_note = .None
     s.settings_reader_reply = .None
     s.default_reader_request = false
+    if !(s.update_status is .Some(.Checking)) { s.update_status = .None }
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -140,7 +141,7 @@ pub fn Screen.finish_default_reader(mut s: Screen, reply: tsuro.native.DefaultRe
     s.dirty = true
 }
 
-/// Keep equal to `version` in `app/package.blood`; release tags are `vX.Y.Z`.
+/// A test keeps this equal to `version` in `app/package.blood`; release tags are `vX.Y.Z`.
 pub const APP_VERSION: str = "0.1.0"
 
 pub enum UpdateStatus {
@@ -183,7 +184,7 @@ pub fn update_message(status: UpdateStatus, lang: Lang) -> str {
     match status {
         .Requested | .Checking => lang.pick("Verificando…", "Checking…"),
         .UpToDate => lang.pick("O TsuruPDF está atualizado.", "TsuruPDF is up to date."),
-        .Available { version } => "${lang.pick("Versão nova disponível", "New version available")}: ${version}",
+        .Available { version } => "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível em", "is available at")} github.com/claudiumio/tsurupdf-blood/releases",
         .NoRelease => lang.pick("Nenhuma versão publicada ainda.", "No release published yet."),
         .Failed => lang.pick("Não foi possível verificar a atualização.", "Could not check for updates."),
     }

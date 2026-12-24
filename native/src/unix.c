@@ -555,7 +555,7 @@ static size_t release_len;
 int tsuro_native_release_start(void) {
     if (release_pipe) return 0;
     release_len = 0;
-    release_pipe = popen("curl -sS -I --max-time 8 -o /dev/null -w '%{redirect_url}' "
+    release_pipe = popen("curl -q -sS -I --max-time 8 -o /dev/null -w '%{redirect_url}' "
                          "https://github.com/claudiumio/tsurupdf-blood/releases/latest 2>/dev/null", "r");
     if (!release_pipe) return -1;
     if (fcntl(fileno(release_pipe), F_SETFL, O_NONBLOCK) != 0) {
@@ -570,11 +570,17 @@ int tsuro_native_release_start(void) {
 int tsuro_native_release_poll(unsigned char *out, size_t out_cap) {
     if (out && out_cap > 0) out[0] = 0;
     if (!release_pipe || !out || out_cap == 0) return -1;
+    char chunk[256];
     ssize_t n;
     do {
-        n = read(fileno(release_pipe), release_url + release_len,
-                 sizeof(release_url) - 1 - release_len);
-        if (n > 0) release_len += (size_t)n;
+        n = read(fileno(release_pipe), chunk, sizeof(chunk));
+        if (n > 0) {
+            /* Keep draining past a full buffer: pclose before EOF would block. */
+            size_t room = sizeof(release_url) - 1 - release_len;
+            size_t take = (size_t)n < room ? (size_t)n : room;
+            memcpy(release_url + release_len, chunk, take);
+            release_len += take;
+        }
     } while (n > 0 || (n < 0 && errno == EINTR));
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
     int status = pclose(release_pipe);

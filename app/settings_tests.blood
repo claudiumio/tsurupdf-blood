@@ -261,8 +261,8 @@ test "release versions parse and compare numerically" {
 
 test "update messages localize each outcome" {
     let newer = update_status(tsuro.native.ReleaseReply.Published { tag: "v0.2.0" }, "0.1.0")
-    assert update_message(newer, Lang.Pt) == "Versão nova disponível: 0.2.0"
-    assert update_message(newer, Lang.En) == "New version available: 0.2.0"
+    assert update_message(newer, Lang.Pt) == "Versão 0.2.0 disponível em github.com/claudiumio/tsurupdf-blood/releases"
+    assert update_message(newer, Lang.En) == "Version 0.2.0 is available at github.com/claudiumio/tsurupdf-blood/releases"
     assert update_message(UpdateStatus.UpToDate, Lang.Pt) == "O TsuruPDF está atualizado."
     assert update_message(UpdateStatus.UpToDate, Lang.En) == "TsuruPDF is up to date."
     assert update_message(UpdateStatus.NoRelease, Lang.Pt) == "Nenhuma versão publicada ainda."
@@ -301,4 +301,21 @@ test "settings update row requests a check once and shows the outcome" {
     w.invalidate()
     sel_step(mut w, s)
     assert w.rect_of(body.child("settings_update").child("settings_update_note")) is .Some(_)
+
+    s.close_settings()
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    assert s.update_status is .None
+
+    s.request_update_check()
+    assert s.take_update_request()
+    s.close_settings()
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    assert s.update_status is .Some(.Checking)
+}
+
+test "app version matches the package manifest" {
+    provide { std.sys.Host } {
+        let manifest = try { std.sys.Fs.read_text("app/package.blood")? } catch { _ => "".clone() }
+        assert manifest.contains("version: \"${APP_VERSION}\"")
+    }
 }
