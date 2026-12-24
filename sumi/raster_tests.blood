@@ -139,3 +139,69 @@ test "fill clips to canvas and keeps fractional horizontal coverage" {
         }
     }
 }
+
+test "stroke paints segments on the left and top page edges" {
+    let vertical = Canvas.new(10u64, 10u64, WHITE)
+    let vpoints = Vec.new<Pt>()
+    vpoints.push(Pt { x: 0.0, y: 1.0 })
+    vpoints.push(Pt { x: 0.0, y: 9.0 })
+    let vpaths = Vec.new<Subpath>()
+    vpaths.push(Subpath { points: vpoints, closed: false })
+    stroke(mut vertical, vpaths, BLACK, 2.0)
+    assert pixel(vertical, 0u64, 5u64).r == 0u8
+
+    let horizontal = Canvas.new(10u64, 10u64, WHITE)
+    let hpoints = Vec.new<Pt>()
+    hpoints.push(Pt { x: 1.0, y: 0.0 })
+    hpoints.push(Pt { x: 9.0, y: 0.0 })
+    let hpaths = Vec.new<Subpath>()
+    hpaths.push(Subpath { points: hpoints, closed: false })
+    stroke(mut horizontal, hpaths, BLACK, 2.0)
+    assert pixel(horizontal, 5u64, 0u64).r == 0u8
+}
+
+test "stroke clips a line just outside the page and drops far paths" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: -0.25, y: 1.0 })
+    points.push(Pt { x: -0.25, y: 9.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: false })
+    stroke(mut canvas, paths, BLACK, 2.0)
+    assert pixel(canvas, 0u64, 5u64).r == 0u8
+
+    let off = Canvas.new(4u64, 4u64, WHITE)
+    let far = Vec.new<Subpath>()
+    let fpoints = Vec.new<Pt>()
+    fpoints.push(Pt { x: -10.0, y: -10.0 })
+    fpoints.push(Pt { x: -8.0, y: -2.0 })
+    far.push(Subpath { points: fpoints, closed: false })
+    let bpoints = Vec.new<Pt>()
+    bpoints.push(Pt { x: 10.0, y: 6.0 })
+    bpoints.push(Pt { x: 12.0, y: 14.0 })
+    far.push(Subpath { points: bpoints, closed: false })
+    stroke(mut off, far, BLACK, 2.0)
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            assert pixel(off, x, y).r == 255u8
+        }
+    }
+}
+
+test "stroke tiles cover a multi-tile rectangle border without filling its interior" {
+    let canvas = Canvas.new(48u64, 40u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 2.0, y: 2.0 })
+    points.push(Pt { x: 46.0, y: 2.0 })
+    points.push(Pt { x: 46.0, y: 38.0 })
+    points.push(Pt { x: 2.0, y: 38.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: true })
+    stroke(mut canvas, paths, BLACK, 2.0)
+    assert pixel(canvas, 2u64, 20u64).r == 0u8
+    assert pixel(canvas, 24u64, 2u64).r == 0u8
+    assert pixel(canvas, 46u64, 20u64).r == 0u8
+    assert pixel(canvas, 24u64, 38u64).r == 0u8
+    assert pixel(canvas, 24u64, 20u64).r == 255u8
+    assert pixel(canvas, 0u64, 0u64).r == 255u8
+}
