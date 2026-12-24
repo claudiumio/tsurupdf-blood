@@ -29,6 +29,7 @@ Clean-room rewrite covering reading, selection/search, marks and notes, saved co
 | `native/` | Blood package `tsuro.native`: FFI bindings and C shims (`src/unix.c`, `src/windows.c`), dynamic CUPS printing, OpenSSL CMS verification, system theme probe and default-reader registration. |
 | `probe/` | Headless CLI for rendering (`probe <pdf> <png> [page] [zoom] [--fonts]`), text (`--text <page>`), find (`--find <query>`), outline (`--outline`), saving a highlighted copy (`--save`), and native checks (`--printers`, `--verify`, `--spool <printer>`, `--default-reader`). |
 | `scripts/install-linux-desktop.sh` | POC Linux user desktop entry installer (`~/.local/share/applications/tsurupdf.desktop`) with repo-root `Path`, escaped `Exec` and a foreign-entry overwrite guard (`--force` replaces). `scripts/test-install-linux-desktop.sh` covers the installer paths. |
+| `scripts/bundle-linux.sh` | Builds `tsuro.main` with `blood build app` and packs `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz` (`tsuro-app` launcher, `tsuro-app.bin`, `libwgpu_native.so`, `assets/`, `samples/`). `scripts/test-bundle-linux.sh [path-to-tsuro-app]` checks the tarball and launches the extracted app on X11. |
 | `assets/fonts/` | Inter Regular, Medium, SemiBold and Bold, with `OFL.txt`. |
 | `assets/icons/ori/` | Ori icon set (`*.svg`) and `catalog.tsv`. |
 | `assets/brand/` | TsuruPDF · Blood logos and `README.md`. |
@@ -42,6 +43,7 @@ Clean-room rewrite covering reading, selection/search, marks and notes, saved co
 - macOS, Linux or Windows.
 - Runtime libraries for print/sign on Linux/macOS: CUPS (`libcups.so.2` / `libcups.2.dylib`) and OpenSSL `libcrypto` (3.x or compatible); both are loaded dynamically and absent libraries produce a graceful error. Windows print/sign is stubbed.
 - Blood dependencies `ui`, `ui.app`, `svg` and `pdf` (declared in `app/package.blood` and `sumi/package.blood`, locked in `package.lock`). `blood` fetches them on first use.
+- Linux UI builds also need Wayland/XCB/xkbcommon/dbus, FreeType, HarfBuzz and Fontconfig development headers, wgpu-native v29 headers in `/usr/local/include/webgpu` and `libwgpu_native.so` in `/usr/local/lib`; `scripts/bundle-linux.sh` copies that library into the tarball.
 
 ## Commands
 
@@ -54,9 +56,19 @@ blood check                        # typecheck and ownership check
 blood test                         # run all tests in app and sumi
 blood build app -o tsuro-app      # build app entry tsuro.main -> ./tsuro-app
 ./tsuro-app                        # start the app
+./scripts/bundle-linux.sh          # Linux tarball in dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz
+./scripts/test-bundle-linux.sh     # test the tarball with ./tsuro-app (or pass a prebuilt binary)
 ```
 
 `blood build tsuro.main -o tsuro-app` is equivalent to `blood build app -o tsuro-app`.
+
+The Linux tarball extracts to `TsuruPDF-blood-{version}/` with `tsuro-app`, `tsuro-app.bin`, `libwgpu_native.so`, `assets/` and `samples/`. Run it from the extracted directory so assets and sample PDFs resolve from the working directory; the `tsuro-app` launcher puts its own directory first on `LD_LIBRARY_PATH` for the bundled `libwgpu_native.so`.
+
+```sh
+tar -xJf dist/TsuruPDF-blood-0.1.0-x86_64-unknown-linux-gnu.tar.xz
+cd TsuruPDF-blood-0.1.0
+./tsuro-app samples/guia-folio.pdf
+```
 
 **Run the binary from the repository root.** Fonts are loaded from `assets/fonts/Inter-*.ttf` and icons from `assets/icons/ori/<name>.svg` using paths relative to the repository root, not relative to the binary or to `app/`.
 
