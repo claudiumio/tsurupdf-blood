@@ -86,6 +86,26 @@ test "stroke unions overlapping segments before blending" {
     assert joint.r > 100u8
 }
 
+test "curved translucent stroke never blends a joint twice" {
+    let canvas = Canvas.new(20u64, 20u64, WHITE)
+    let points = Vec.new<Pt>()
+    for i in 0..32u64 {
+        let ang = i.to_f32() * 2.0 * std.f32.PI / 32.0
+        points.push(Pt { x: 10.0 + ang.cos() * 6.0, y: 10.0 + ang.sin() * 6.0 })
+    }
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: true })
+    stroke(mut canvas, paths, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 128u8 }, 2.0)
+    let darkest = 255u8
+    for y in 0..20u64 {
+        for x in 0..20u64 {
+            let r = pixel(canvas, x, y).r
+            if r < darkest { darkest = r }
+        }
+    }
+    assert darkest >= 120u8 && darkest < 160u8
+}
+
 test "fill resolves vertical partial coverage in eighths" {
     let canvas = Canvas.new(4u64, 4u64, WHITE)
     let paths = Vec.new<Subpath>()
