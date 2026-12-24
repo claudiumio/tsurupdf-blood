@@ -7,6 +7,8 @@ namespace tsuro
 @derive(Copy, Eq)
 pub enum SigVerdict {
     Valid
+    CertificateExpired
+    CertificateNotYetValid
     Invalid
     Unsupported
     Unavailable
@@ -38,7 +40,9 @@ pub fn signature_range_label(sig: sumi.PdfSignature, lang: Lang) -> str {
 
 pub fn signature_verdict_description(verdict: SigVerdict, lang: Lang) -> str {
     match verdict {
-        SigVerdict.Valid => lang.pick("Assinatura íntegra. A cadeia do certificado não foi verificada.", "Signature intact. The certificate chain was not verified."),
+        SigVerdict.Valid => lang.pick("Assinatura íntegra, sem confiança pública: a cadeia do certificado não foi verificada.", "Signature intact, not publicly trusted: the certificate chain was not verified."),
+        SigVerdict.CertificateExpired => lang.pick("Assinatura íntegra, mas o certificado expirou segundo o relógio deste computador; isso não prova a validade na data da assinatura.", "Signature intact, but the certificate has expired on this computer's clock; this does not prove validity at signing time."),
+        SigVerdict.CertificateNotYetValid => lang.pick("Assinatura íntegra, mas o certificado ainda não é válido segundo o relógio deste computador.", "Signature intact, but the certificate is not yet valid on this computer's clock."),
         SigVerdict.Invalid => lang.pick("Assinatura inválida ou documento alterado após a assinatura.", "Invalid signature or document changed after signing."),
         SigVerdict.Unsupported => lang.pick("Formato de assinatura não reconhecido ou não suportado.", "Unrecognized or unsupported signature format."),
         SigVerdict.Unavailable => lang.pick("Não foi possível verificar: backend criptográfico indisponível.", "Could not verify: cryptographic backend unavailable."),
@@ -48,6 +52,8 @@ pub fn signature_verdict_description(verdict: SigVerdict, lang: Lang) -> str {
 pub fn signature_verdict_label(verdict: SigVerdict, lang: Lang) -> str {
     match verdict {
         SigVerdict.Valid => lang.pick("ÍNTEGRA", "INTACT"),
+        SigVerdict.CertificateExpired => lang.pick("CERTIFICADO VENCIDO", "CERTIFICATE EXPIRED"),
+        SigVerdict.CertificateNotYetValid => lang.pick("CERTIFICADO AINDA NÃO VÁLIDO", "CERTIFICATE NOT YET VALID"),
         SigVerdict.Invalid => lang.pick("INVÁLIDA", "INVALID"),
         SigVerdict.Unsupported => lang.pick("NÃO SUPORTADA", "UNSUPPORTED"),
         SigVerdict.Unavailable => lang.pick("INDISPONÍVEL", "UNAVAILABLE"),
@@ -68,6 +74,18 @@ pub fn signature_row(
         range_label: signature_range_label(sig, lang),
         description: signature_verdict_description(verdict, lang),
         detail: if trimmed.is_empty() { "".clone() } else { trimmed.clone() },
+    }
+}
+
+/// Row for a `/Sig` field or dictionary whose signed range/contents could not
+/// be extracted. Keeps detection honest instead of reporting "no signature".
+pub fn signature_field_row(lang: Lang) -> SignatureRow {
+    SignatureRow {
+        signer: signer_display_name("", lang),
+        verdict: SigVerdict.Unsupported,
+        range_label: lang.pick("Campo /Sig sem /ByteRange verificável", "/Sig field without a verifiable /ByteRange"),
+        description: lang.pick("Campo de assinatura /Sig encontrado, mas os dados necessários para verificá-la estão ausentes ou inválidos.", "Found a /Sig signature field, but the data needed to verify it is missing or invalid."),
+        detail: "".clone(),
     }
 }
 

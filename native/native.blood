@@ -31,6 +31,8 @@ pub enum SpoolReply {
 pub enum VerifyStatus {
     Valid
     Invalid
+    Expired
+    NotYetValid
     Unsupported
     Unavailable
 }
@@ -106,29 +108,41 @@ pub fn spool(printer: str, pdf: [u8], title: str) -> SpoolReply needs { Native }
     }
 }
 
+pub fn verify_status_from_code(code: i32) -> VerifyStatus {
+    if code == 0i32 {
+        VerifyStatus.Valid
+    } else if code == 1i32 {
+        VerifyStatus.Invalid
+    } else if code == 2i32 {
+        VerifyStatus.Unsupported
+    } else if code == 3i32 {
+        VerifyStatus.Expired
+    } else if code == 4i32 {
+        VerifyStatus.NotYetValid
+    } else {
+        VerifyStatus.Unavailable
+    }
+}
+
+pub fn parse_verify_result(code: i32, full: str) -> VerifyResult {
+    let subject = match field_of(full, "subject") {
+        .Some(s) => s
+        .None => "".clone()
+    }
+    let detail = match field_of(full, "detail") {
+        .Some(d) => d
+        .None => if subject.is_empty() { full.trim().clone() } else { "".clone() }
+    }
+    let status = verify_status_from_code(code)
+    VerifyResult { status, subject, detail }
+}
+
 pub fn verify_cms(der: [u8], content: [u8]) -> VerifyResult needs { Native } {
     provide { std.mem.Arena } {
         let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
         let code = Native.verify_cms(der, content, mut out)
         let full = output_text(out, buffer_len(out))
-        let subject = match field_of(full, "subject") {
-            .Some(s) => s
-            .None => "".clone()
-        }
-        let detail = match field_of(full, "detail") {
-            .Some(d) => d
-            .None => if subject.is_empty() { full.trim().clone() } else { "".clone() }
-        }
-        let status = if code == 0i32 {
-            VerifyStatus.Valid
-        } else if code == 1i32 {
-            VerifyStatus.Invalid
-        } else if code == 2i32 {
-            VerifyStatus.Unsupported
-        } else {
-            VerifyStatus.Unavailable
-        }
-        VerifyResult { status, subject, detail }
+        parse_verify_result(code, full)
     }
 }
 

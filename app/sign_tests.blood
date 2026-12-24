@@ -95,3 +95,35 @@ test "sign modal is a no-op without a document" {
     app_click(mut w, mut s, sign_id)
     assert !s.sign_open
 }
+
+test "signature certificate clock verdicts and /Sig fallback localize" {
+    let sig = sg_sample_sig()
+    let expired = signature_row(sig, SigVerdict.CertificateExpired, "/CN=Maria Silva", "certificate_expired", Lang.Pt)
+    assert expired.signer == "Maria Silva"
+    assert expired.description.contains("expirou")
+    assert expired.detail == "certificate_expired"
+    assert signature_verdict_label(SigVerdict.CertificateExpired, Lang.Pt) == "CERTIFICADO VENCIDO"
+    assert signature_verdict_label(SigVerdict.CertificateExpired, Lang.En) == "CERTIFICATE EXPIRED"
+    assert signature_verdict_description(SigVerdict.CertificateExpired, Lang.En).contains("expired")
+
+    let future = signature_row(sig, SigVerdict.CertificateNotYetValid, "/CN=Futuro", "", Lang.Pt)
+    assert future.description.contains("ainda não é válido")
+    assert signature_verdict_label(SigVerdict.CertificateNotYetValid, Lang.Pt) == "CERTIFICADO AINDA NÃO VÁLIDO"
+    assert signature_verdict_label(SigVerdict.CertificateNotYetValid, Lang.En) == "CERTIFICATE NOT YET VALID"
+    assert signature_verdict_description(SigVerdict.CertificateNotYetValid, Lang.En).contains("not yet valid")
+
+    let intact = signature_verdict_description(SigVerdict.Valid, Lang.En)
+    assert intact.contains("intact") && intact.contains("not publicly trusted")
+
+    let field_pt = signature_field_row(Lang.Pt)
+    assert field_pt.signer == "Titular não informado"
+    assert field_pt.verdict is SigVerdict.Unsupported
+    assert field_pt.range_label.contains("/Sig")
+    assert field_pt.description.contains("/Sig")
+    assert field_pt.detail.is_empty()
+
+    let field_en = signature_field_row(Lang.En)
+    assert field_en.signer == "Signer not provided"
+    assert field_en.range_label.contains("/ByteRange")
+    assert field_en.description.contains("signature field")
+}

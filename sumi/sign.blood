@@ -15,6 +15,9 @@ pub struct PdfSignature {
 const SIG_BYTE_RANGE: [u8; 10] = [47u8, 66u8, 121u8, 116u8, 101u8, 82u8, 97u8, 110u8, 103u8, 101u8]
 const SIG_CONTENTS: [u8; 9] = [47u8, 67u8, 111u8, 110u8, 116u8, 101u8, 110u8, 116u8, 115u8]
 const SIG_END_OBJ: [u8; 6] = [101u8, 110u8, 100u8, 111u8, 98u8, 106u8]
+const SIG_TYPE: [u8; 5] = [47u8, 84u8, 121u8, 112u8, 101u8]
+const SIG_FT: [u8; 3] = [47u8, 70u8, 84u8]
+const SIG_NAME: [u8; 4] = [47u8, 83u8, 105u8, 103u8]
 
 fn sig_ws(b: u8) -> bool {
     b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8
@@ -231,4 +234,41 @@ pub fn signed_content(data: [u8], sig: PdfSignature) -> Vec<u8> {
         out.push_bytes(data[sig.b2..sig.b2 + sig.b3])
     }
     out.into_vec()
+}
+
+fn sig_delim(b: u8) -> bool {
+    sig_ws(b) || b == 47u8 || b == 40u8 || b == 41u8 || b == 60u8 || b == 62u8 ||
+        b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 37u8
+}
+
+fn sig_name_at(data: [u8], pos: u64, name: [u8]) -> bool {
+    if pos > data.len() || data.len() - pos < name.len() { return false }
+    for k in 0..name.len() {
+        if data[pos + k] != name[k] { return false }
+    }
+    let after = pos + name.len()
+    if after >= data.len() { return true }
+    sig_delim(data[after])
+}
+
+fn sig_is_type_or_ft_field(data: [u8], token: [u8]) -> bool {
+    let found = loop (cursor: u64 = 0u64) {
+        match sig_find_next(data, cursor, data.len(), token) {
+            .Some(pos) => {
+                let after = pos + token.len()
+                let value = sig_skip_ws(data, after)
+                if sig_name_at(data, value, SIG_NAME) { break true }
+                continue(after)
+            },
+            .None => break false,
+        }
+    }
+    found
+}
+
+/// Detects a `/Sig` signature dictionary or form field even when its
+/// `/ByteRange` or `/Contents` is missing or malformed.
+pub fn has_signature_field(data: [u8]) -> bool {
+    if sig_is_type_or_ft_field(data, SIG_TYPE) { return true }
+    sig_is_type_or_ft_field(data, SIG_FT)
 }

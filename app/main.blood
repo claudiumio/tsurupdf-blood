@@ -469,11 +469,16 @@ fn verify_signatures(data: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.
         let res = tsuro.native.verify_cms(sig.der.view_of(), content.view_of())
         let verdict = match res.status {
             tsuro.native.VerifyStatus.Valid => SigVerdict.Valid,
+            tsuro.native.VerifyStatus.Expired => SigVerdict.CertificateExpired,
+            tsuro.native.VerifyStatus.NotYetValid => SigVerdict.CertificateNotYetValid,
             tsuro.native.VerifyStatus.Invalid => SigVerdict.Invalid,
             tsuro.native.VerifyStatus.Unsupported => SigVerdict.Unsupported,
             tsuro.native.VerifyStatus.Unavailable => SigVerdict.Unavailable,
         }
         rows.push(signature_row(sig, verdict, res.subject, res.detail, lang))
+    }
+    if rows.is_empty() && sumi.has_signature_field(data) {
+        rows.push(signature_field_row(lang))
     }
     rows
 }

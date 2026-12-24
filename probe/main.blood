@@ -195,13 +195,16 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
         },
         .Verify => {
             let sigs = sumi.extract_signatures(data.view_of())
-            say("pages=${count} signatures=${sigs.len()}\n")
+            let sigfield = if sumi.has_signature_field(data.view_of()) { 1u64 } else { 0u64 }
+            say("pages=${count} signatures=${sigs.len()} sigfield=${sigfield}\n")
             for i in 0..sigs.len() {
                 let sig = sigs[i]
                 let content = sumi.signed_content(data.view_of(), sig)
                 let res = tsuro.native.verify_cms(sig.der.view_of(), content.view_of())
                 let status = match res.status {
                     .Valid => "valid"
+                    .Expired => "expired"
+                    .NotYetValid => "notyetvalid"
                     .Invalid => "invalid"
                     .Unsupported => "unsupported"
                     .Unavailable => "unavailable"

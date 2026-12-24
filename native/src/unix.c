@@ -242,6 +242,8 @@ typedef void *(*SkValueFn)(const void *st, int i);
 typedef void (*SkFreeFn)(void *st);
 typedef void *(*X509GetSubjectNameFn)(const void *x509);
 typedef char *(*X509NameOnelineFn)(const void *name, char *buf, int size);
+typedef const void *(*X509GetTimeFn)(const void *x509);
+typedef int (*X509CmpCurrentTimeFn)(const void *tm);
 typedef void *(*BioNewMemBufFn)(const void *buf, int len);
 typedef void *(*BioNewFn)(void *method);
 typedef void *(*BioSMemFn)(void);
@@ -259,6 +261,9 @@ typedef struct {
     SkFreeFn sk_free;
     X509GetSubjectNameFn x509_get_subject_name;
     X509NameOnelineFn x509_name_oneline;
+    X509GetTimeFn x509_get0_not_before;
+    X509GetTimeFn x509_get0_not_after;
+    X509CmpCurrentTimeFn x509_cmp_current_time;
     BioNewMemBufFn bio_new_mem_buf;
     BioNewFn bio_new;
     BioSMemFn bio_s_mem;
@@ -314,6 +319,9 @@ static int load_crypto(void) {
     crypto.sk_free = (SkFreeFn)sym_any(h, "OPENSSL_sk_free", "sk_free");
     crypto.x509_get_subject_name = (X509GetSubjectNameFn)sym_any(h, "X509_get_subject_name", NULL);
     crypto.x509_name_oneline = (X509NameOnelineFn)sym_any(h, "X509_NAME_oneline", NULL);
+    crypto.x509_get0_not_before = (X509GetTimeFn)sym_any(h, "X509_get0_notBefore", "X509_get_notBefore");
+    crypto.x509_get0_not_after = (X509GetTimeFn)sym_any(h, "X509_get0_notAfter", "X509_get_notAfter");
+    crypto.x509_cmp_current_time = (X509CmpCurrentTimeFn)sym_any(h, "X509_cmp_current_time", NULL);
     crypto.bio_new_mem_buf = (BioNewMemBufFn)sym_any(h, "BIO_new_mem_buf", NULL);
     crypto.bio_new = (BioNewFn)sym_any(h, "BIO_new", NULL);
     crypto.bio_s_mem = (BioSMemFn)sym_any(h, "BIO_s_mem", NULL);
@@ -376,6 +384,7 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
 
     char subject[512];
     subject[0] = 0;
+    int clock_code = 0;
     if (crypto.pkcs7_get0_signers && crypto.sk_num && crypto.sk_value && crypto.sk_free) {
         void *signers = crypto.pkcs7_get0_signers(p7, NULL, 0);
         if (signers) {
@@ -385,6 +394,18 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
                 if (cert) {
                     void *name = crypto.x509_get_subject_name(cert);
                     if (name) crypto.x509_name_oneline(name, subject, (int)sizeof(subject));
+                    if (crypto.x509_get0_not_before && crypto.x509_get0_not_after &&
+                        crypto.x509_cmp_current_time) {
+                        const void *not_before = crypto.x509_get0_not_before(cert);
+                        const void *not_after = crypto.x509_get0_not_after(cert);
+                        if (not_before && not_after) {
+                            if (crypto.x509_cmp_current_time(not_before) > 0) {
+                                clock_code = 4;
+                            } else if (crypto.x509_cmp_current_time(not_after) < 0) {
+                                clock_code = 3;
+                            }
+                        }
+                    }
                 }
             }
             crypto.sk_free(signers);
@@ -410,6 +431,14 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
     crypto.pkcs7_free(p7);
 
     if (ok == 1) {
+        if (clock_code != 0) {
+            const char *clock_detail = clock_code == 4
+                ? "certificate_not_yet_valid" : "certificate_expired";
+            used = append_bytes(out, out_cap, used, "detail=", 7);
+            used = append_clean(out, out_cap, used, clock_detail);
+            used = append_bytes(out, out_cap, used, "\n", 1);
+            return clock_code;
+        }
         return 0;
     }
 

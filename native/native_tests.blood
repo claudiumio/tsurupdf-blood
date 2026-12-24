@@ -15,3 +15,33 @@ test "parse_printers handles empty, malformed and missing default lines" {
     assert listing.default_index == 2u64
     assert parse_printers("0\tÚnica").default_index == 0u64
 }
+
+test "verify status maps native clock and failure codes" {
+    assert verify_status_from_code(0i32) is VerifyStatus.Valid
+    assert verify_status_from_code(1i32) is VerifyStatus.Invalid
+    assert verify_status_from_code(2i32) is VerifyStatus.Unsupported
+    assert verify_status_from_code(3i32) is VerifyStatus.Expired
+    assert verify_status_from_code(4i32) is VerifyStatus.NotYetValid
+    assert verify_status_from_code(-1i32) is VerifyStatus.Unavailable
+    assert verify_status_from_code(99i32) is VerifyStatus.Unavailable
+}
+
+test "parse verify result reads subject and clock detail" {
+    let expired = parse_verify_result(3i32, "subject=/CN=Maria Silva\ndetail=certificate_expired\n")
+    assert expired.status is VerifyStatus.Expired
+    assert expired.subject == "/CN=Maria Silva"
+    assert expired.detail == "certificate_expired"
+
+    let future = parse_verify_result(4i32, "subject=/CN=Futuro\ndetail=certificate_not_yet_valid\n")
+    assert future.status is VerifyStatus.NotYetValid
+    assert future.detail == "certificate_not_yet_valid"
+
+    let intact = parse_verify_result(0i32, "subject=/CN=Maria Silva\n")
+    assert intact.status is VerifyStatus.Valid
+    assert intact.detail == ""
+
+    let parse_error = parse_verify_result(2i32, "CMS invalido")
+    assert parse_error.status is VerifyStatus.Unsupported
+    assert parse_error.subject == ""
+    assert parse_error.detail == "CMS invalido"
+}

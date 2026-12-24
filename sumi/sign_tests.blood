@@ -112,3 +112,26 @@ test "extract_signatures skips malformed, out-of-bounds and contents-less entrie
     let missing = std.bytes.of_str("%PDF\n<</Type /Sig /ByteRange [0 1 2 1]>>xx")
     assert sumi.extract_signatures(missing.view_of()).len() == 0u64
 }
+
+test "has_signature_field detects /Type /Sig and /FT /Sig fields" {
+    let dictionary = std.bytes.of_str("%PDF\n5 0 obj\n<< /Type /Sig /Contents <3082> >>\nendobj\n")
+    assert sumi.has_signature_field(dictionary.view_of())
+
+    let form_field = std.bytes.of_str("%PDF\n4 0 obj\n<< /FT /Sig /T (Sig1) /V 5 0 R >>\nendobj\n")
+    assert sumi.has_signature_field(form_field.view_of())
+
+    let compact = std.bytes.of_str("%PDF\n<</Type/Sig>>")
+    assert sumi.has_signature_field(compact.view_of())
+
+    let plain = std.bytes.of_str("%PDF\n<</Type /Catalog /Subtype /Signature /SigFlags 3 /Names /SigFlags>>")
+    assert !sumi.has_signature_field(plain.view_of())
+
+    let almost = std.bytes.of_str("%PDF\n<</Type /SigX /FT /Signature>>")
+    assert !sumi.has_signature_field(almost.view_of())
+}
+
+test "has_signature_field stays true when a /Sig field cannot be verified" {
+    let malformed = std.bytes.of_str("%PDF\n4 0 obj\n<< /FT /Sig /T (Sig1) /V 5 0 R >>\nendobj\n5 0 obj\n<< /Type /Sig /Contents <3082> >>\nendobj\n")
+    assert sumi.extract_signatures(malformed.view_of()).len() == 0u64
+    assert sumi.has_signature_field(malformed.view_of())
+}
