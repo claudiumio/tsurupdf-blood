@@ -545,6 +545,46 @@ int tsuro_native_set_default_reader(void) {
 }
 #endif
 
+/* --- Latest release lookup. --- */
+
+/* curl prints where /releases/latest redirects; the pipe is polled so the window never blocks. */
+static FILE *release_pipe;
+static char release_url[512];
+static size_t release_len;
+
+int tsuro_native_release_start(void) {
+    if (release_pipe) return 0;
+    release_len = 0;
+    release_pipe = popen("curl -sS -I --max-time 8 -o /dev/null -w '%{redirect_url}' "
+                         "https://github.com/claudiumio/tsurupdf-blood/releases/latest 2>/dev/null", "r");
+    if (!release_pipe) return -1;
+    if (fcntl(fileno(release_pipe), F_SETFL, O_NONBLOCK) != 0) {
+        pclose(release_pipe);
+        release_pipe = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* -2 still running, -1 failed, else the length of the redirect URL written to out. */
+int tsuro_native_release_poll(unsigned char *out, size_t out_cap) {
+    if (out && out_cap > 0) out[0] = 0;
+    if (!release_pipe || !out || out_cap == 0) return -1;
+    ssize_t n;
+    do {
+        n = read(fileno(release_pipe), release_url + release_len,
+                 sizeof(release_url) - 1 - release_len);
+        if (n > 0) release_len += (size_t)n;
+    } while (n > 0 || (n < 0 && errno == EINTR));
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
+    int status = pclose(release_pipe);
+    release_pipe = NULL;
+    if (n < 0 || status != 0) return -1;
+    release_url[release_len] = 0;
+    put_text(out, out_cap, release_url);
+    return (int)strlen((const char *)out);
+}
+
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
 
 static int env_prefers_dark(void) {

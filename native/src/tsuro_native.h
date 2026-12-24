@@ -13,5 +13,7 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
                             unsigned char *out, size_t out_cap);
 int tsuro_native_prefers_dark(void);
 int tsuro_native_set_default_reader(void);
+int tsuro_native_release_start(void);
+int tsuro_native_release_poll(unsigned char *out, size_t out_cap);
 
 #endif

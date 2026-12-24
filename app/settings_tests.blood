@@ -243,3 +243,62 @@ test "default reader messages localize each platform outcome" {
     assert default_reader_message(tsuro.native.DefaultReaderReply.Unavailable, Lang.Pt).contains("Não foi possível")
     assert default_reader_message(tsuro.native.DefaultReaderReply.Unavailable, Lang.En).contains("Could not")
 }
+
+test "release versions parse and compare numerically" {
+    assert parse_version("v1.2.3") is .Some((1u64, 2u64, 3u64))
+    assert parse_version("1.2.3") is .Some((1u64, 2u64, 3u64))
+    assert parse_version("v1.2") is .None
+    assert parse_version("v1.2.3-rc1") is .None
+    assert parse_version("") is .None
+
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v0.1.1" }, "0.1.0") is .Available { .. }
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v1.0.0" }, "0.9.9") is .Available { .. }
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v0.10.0" }, "0.9.0") is .Available { .. }
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v0.1.0" }, "0.1.0") is .UpToDate
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v0.9.0" }, "0.10.0") is .UpToDate
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "nightly" }, "0.1.0") is .Failed
+}
+
+test "update messages localize each outcome" {
+    let newer = update_status(tsuro.native.ReleaseReply.Published { tag: "v0.2.0" }, "0.1.0")
+    assert update_message(newer, Lang.Pt) == "Versão nova disponível: 0.2.0"
+    assert update_message(newer, Lang.En) == "New version available: 0.2.0"
+    assert update_message(UpdateStatus.UpToDate, Lang.Pt) == "O TsuruPDF está atualizado."
+    assert update_message(UpdateStatus.UpToDate, Lang.En) == "TsuruPDF is up to date."
+    assert update_message(UpdateStatus.NoRelease, Lang.Pt) == "Nenhuma versão publicada ainda."
+    assert update_message(UpdateStatus.NoRelease, Lang.En) == "No release published yet."
+    assert update_message(UpdateStatus.Failed, Lang.Pt) == "Não foi possível verificar a atualização."
+    assert update_message(UpdateStatus.Failed, Lang.En) == "Could not check for updates."
+}
+
+test "settings update row requests a check once and shows the outcome" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+    let body = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_body")
+    let .Some(area) = w.rect_of(body) else {
+        assert false
+        return
+    }
+    w.input(mut s, ui.Input.Wheel { x: area.x + area.w * 0.5, y: area.y + area.h * 0.5, dy: 260.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    sel_step(mut w, s)
+    app_click(mut w, mut s, body.child("settings_update").child("settings_update_row").child("settings_check_update"))
+    assert s.take_update_request()
+    assert !s.take_update_request()
+    s.request_update_check()
+    assert !s.take_update_request()
+
+    s.finish_update_check(tsuro.native.ReleaseReply.Running)
+    assert s.update_status is .Some(.Checking)
+    s.finish_update_check(tsuro.native.ReleaseReply.NonePublished)
+    assert s.update_status is .Some(.NoRelease)
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(body.child("settings_update").child("settings_update_note")) is .Some(_)
+}
