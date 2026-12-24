@@ -54,8 +54,10 @@ jobs:
 
       - name: Install wgpu-native v29
         run: |
+          WGPU_SHA256="cf614af80f23c6364a13f6569e7ae4ca7367ebf6062e3d3d6e80e205264636b4"
           curl -fsSL --max-time 180 -o wgpu-native.zip \
             https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
           unzip -q wgpu-native.zip -d wgpu-native
           sudo cp -r wgpu-native/include/webgpu /usr/local/include/
           sudo cp wgpu-native/lib/libwgpu_native.so /usr/local/lib/
@@ -134,6 +136,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |

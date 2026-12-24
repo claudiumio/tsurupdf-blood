@@ -39,12 +39,14 @@ describe("nightly version", () => {
 
   test("apply swaps only the version line of the manifest", () => {
     const source = readFileSync(join(repo, "app/package.blood"), "utf8");
-    expect(manifestVersion(source)).toBe("0.1.0");
-    const patched = applyManifestVersion(source, "0.1.1-nightly.20261224.42");
-    expect(manifestVersion(patched)).toBe("0.1.1-nightly.20261224.42");
-    expect(patched).toBe(source.replace('version: "0.1.0"', 'version: "0.1.1-nightly.20261224.42"'));
-    expect(applyManifestVersion(patched, "0.1.1-nightly.20261224.42")).toBe(patched);
-    expect(() => applyManifestVersion('Package { name: "tsuro" }', "0.1.1-nightly.20261224.1")).toThrow();
+    const current = manifestVersion(source);
+    expect(current).toMatch(/^\d+\.\d+\.\d+$/);
+    const target = `${nextBaseVersion(current)}-nightly.20261224.42`;
+    const patched = applyManifestVersion(source, target);
+    expect(manifestVersion(patched)).toBe(target);
+    expect(patched).toBe(source.replace(`version: "${current}"`, `version: "${target}"`));
+    expect(applyManifestVersion(patched, target)).toBe(patched);
+    expect(() => applyManifestVersion('Package { name: "tsuro" }', target)).toThrow();
   });
 
   test("nightly order uses version, ignores drafts and stable tags", () => {
@@ -123,9 +125,10 @@ exit 1
       const values = Object.fromEntries(
         readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("=")),
       );
+      const base = nextBaseVersion(manifestVersion(readFileSync(join(repo, "app/package.blood"), "utf8")));
       expect(values.run).toBe("true");
-      expect(values.version).toBe("0.1.1-nightly.20261224.42");
-      expect(values.tag).toBe("v0.1.1-nightly.20261224.42");
+      expect(values.version).toBe(`${base}-nightly.20261224.42`);
+      expect(values.tag).toBe(`v${base}-nightly.20261224.42`);
       expect(values.previous_tag).toBe("v0.1.1-nightly.20261223.10");
     } finally {
       rmSync(root, { recursive: true, force: true });
