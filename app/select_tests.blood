@@ -387,3 +387,25 @@ test "double click on the last word selects it alone" {
     sel_click(mut w, mut s, x, y)
     assert s.selected_text() == "Line"
 }
+
+test "paragraph text expands across single line breaks and stops at blank lines" {
+    let chars = Vec.new<sumi.TextChar>()
+    for c in "Um\n\nDois\nTres".chars() {
+        chars.push(sumi.TextChar { cp: c, rect: sumi.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
+    }
+    assert paragraph_text(chars, 7u64, 7u64) == "Dois\nTres"
+    assert paragraph_text(chars, 0u64, 1u64) == "Um"
+}
+
+test "cmd-a selects the page text and shift-c copies its paragraph" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })
+    assert s.selection is .Some(_)
+    assert s.selected_text() == "Hello World\nSecond Line"
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { shift: true } })
+    match s.take_clipboard_request() {
+        .Some(text) => assert text == "Hello World\nSecond Line",
+        .None => assert false,
+    }
+}

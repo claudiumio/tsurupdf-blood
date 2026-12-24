@@ -55,6 +55,8 @@ pub enum Msg {
     FindChanged { change: ui.FieldChange }
     ClearSelection
     CopySelection
+    CopyParagraph
+    SelectAll
     MarkHighlight
     MarkUnderline
     MarkStrikeOut
@@ -520,6 +522,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ClearSelection => s.clear_selection(),
         .CopySelection => s.request_copy(),
+        .CopyParagraph => s.request_copy_paragraph(),
+        .SelectAll => s.select_all(),
         .MarkHighlight => s.apply_mark(MarkKind.Highlight),
         .MarkUnderline => s.apply_mark(MarkKind.Underline),
         .MarkStrikeOut => s.apply_mark(MarkKind.StrikeOut),
@@ -685,6 +689,28 @@ pub fn Screen.request_copy(mut s: Screen) {
 
 pub fn Screen.take_clipboard_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.clipboard_request, .None)
+}
+
+/// Copies the paragraph around the selection, expanding past single line breaks.
+pub fn Screen.request_copy_paragraph(mut s: Screen) {
+    let .Some(sel) = s.selection else { return }
+    if sel.page != s.page.index() || !s.selection_chars_current() { return }
+    let (lo, hi) = sel.range()
+    let text = paragraph_text(s.select_chars, lo, hi)
+    if !text.is_empty() {
+        s.clipboard_request = .Some(text)
+    }
+}
+
+/// Selects the whole extracted text of the current page.
+pub fn Screen.select_all(mut s: Screen) {
+    if s.pages == 0u64 || s.find_open || s.open_dialog || s.note_open || s.palette_open { return }
+    if !s.ensure_select_chars() { return }
+    let n = s.select_chars.len()
+    if n == 0u64 { return }
+    s.selection = .Some(Selection { page: s.page.index(), anchor: 0u64, focus: n - 1u64 })
+    s.select_dragging = false
+    s.invalidate_render()
 }
 
 /// Creates a session mark from the current selection and clears it.
@@ -1234,6 +1260,9 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     }
     v.key(ui.KeyIn.Char { ch: 99u32 }, cmd, Msg.CopySelection)
     v.key(ui.KeyIn.Char { ch: 99u32 }, ctrl, Msg.CopySelection)
+    v.key(ui.KeyIn.Char { ch: 99u32 }, shift, Msg.CopyParagraph)
+    v.key(ui.KeyIn.Char { ch: 97u32 }, cmd, Msg.SelectAll)
+    v.key(ui.KeyIn.Char { ch: 97u32 }, ctrl, Msg.SelectAll)
     v.key(ui.KeyIn.Char { ch: 101u32 }, cmd, Msg.ExportMarks)
     v.key(ui.KeyIn.Char { ch: 101u32 }, ctrl, Msg.ExportMarks)
     v.key(ui.KeyIn.Char { ch: 109u32 }, plain, Msg.CopyMarks)

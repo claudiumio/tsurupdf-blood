@@ -175,3 +175,64 @@ pub fn paint_selection(mut canvas: sumi.Canvas, chars: Vec<sumi.TextChar>, sel: 
     }
     sumi.fill(mut canvas, paths, SELECTION_PAINT, sumi.FillRule.NonZero)
 }
+
+fn select_break(cp: u32) -> bool {
+    cp == 10u32 || cp == 13u32
+}
+
+fn select_space(cp: u32) -> bool {
+    cp == 32u32 || cp == 9u32
+}
+
+/// Copies the paragraph around `lo..=hi`: lines bounded by a blank line or the text ends.
+pub fn paragraph_text(chars: Vec<sumi.TextChar>, lo: u64, hi: u64) -> str {
+    let n = chars.len()
+    if n == 0u64 { return "" }
+    let from = std.num.min(lo, n - 1u64)
+    let to = std.num.min(hi, n - 1u64)
+    let start = 0u64
+    let _ = loop (k: u64 = from, saw_break: bool = false) {
+        if k == 0u64 {
+            start = 0u64
+            break 0u64
+        }
+        let cp = chars[k - 1u64].cp
+        if select_break(cp) {
+            if saw_break {
+                start = k + 1u64
+                break k
+            }
+            continue(k - 1u64, true)
+        }
+        if !select_space(cp) {
+            continue(k - 1u64, false)
+        }
+        continue(k - 1u64, saw_break)
+    }
+    let end = n - 1u64
+    let _ = loop (j: u64 = to, saw_break: bool = false) {
+        if j >= n {
+            end = n - 1u64
+            break j
+        }
+        let cp = chars[j].cp
+        if select_break(cp) {
+            if saw_break {
+                end = if j > 0u64 { j - 1u64 } else { 0u64 }
+                break j
+            }
+            continue(j + 1u64, true)
+        }
+        if !select_space(cp) {
+            continue(j + 1u64, false)
+        }
+        continue(j + 1u64, saw_break)
+    }
+    let out = ""
+    if start <= end {
+        for i in start..=end {
+            std.text.push_char(mut out, std.text.Char(chars[i].cp))
+        }
+    }
+    out.trim().clone()
+}
