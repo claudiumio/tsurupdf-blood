@@ -73,10 +73,10 @@ test "zoom requests switch mode and dirty the screen" {
 }
 
 test "filename fits the topbar pill without losing the extension" {
-    assert fit_filename("") == "Nenhum PDF aberto"
-    assert fit_filename("guia-folio.pdf") == "guia-folio.pdf"
+    assert fit_filename("", Lang.Pt) == "Nenhum PDF aberto"
+    assert fit_filename("guia-folio.pdf", Lang.Pt) == "guia-folio.pdf"
     let long = "um-nome-de-arquivo-muito-comprido-demais-para-o-pill.pdf"
-    let out = fit_filename(long)
+    let out = fit_filename(long, Lang.Pt)
     let chars = 0u64
     let dots = 0u64
     for c in out.chars() {
@@ -238,7 +238,7 @@ test "theme button toggles the window theme and asks for a prefs write" {
     assert s.light
     assert s.take_theme_request() is .Some(true)
     match s.take_prefs_request() {
-        .Some(text) => assert text == "theme=light\n",
+        .Some(text) => assert text == "theme=light\nlang=pt\n",
         .None => assert false,
     }
 }

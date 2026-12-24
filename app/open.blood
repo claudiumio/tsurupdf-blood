@@ -136,7 +136,7 @@ pub fn Screen.finish_open_listing(mut s: Screen, dir: str, move entries: Vec<Ope
 /// Keeps the current listing visible and shows a directory read failure inside the picker.
 pub fn Screen.fail_open_listing(mut s: Screen, dir: str) {
     if !s.open_dialog { return }
-    s.open_error = .Some("Não foi possível listar \"${dir}\".")
+    s.open_error = .Some(s.lang.pick("Não foi possível listar \"${dir}\".", "Could not list \"${dir}\"."))
     s.dirty = true
 }
 

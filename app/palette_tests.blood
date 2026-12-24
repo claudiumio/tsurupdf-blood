@@ -18,34 +18,34 @@ test "palette filters actions, outline, bookmarks and resolves page queries" {
     let outline = Vec.new<sumi.OutlineItem>()
     outline.push(sumi.OutlineItem { title: "Capítulo inicial".clone(), page: 0u64, depth: 0u64 })
     let bookmarks = pal_bookmarks()
-    let all = build_palette("", 2u64, labels, outline, bookmarks)
+    let all = build_palette("", 2u64, labels, outline, bookmarks, Lang.Pt)
     assert all.len() > 10u64
 
-    let zoom = build_palette("zoom", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    let zoom = build_palette("zoom", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>(), Lang.Pt)
     assert zoom.len() == 2u64
     let first_zoom = zoom[0u64].action
     assert first_zoom is PaletteAction.ZoomIn
 
-    let accent = build_palette("capitulo", 2u64, labels, outline, Vec.new<BookmarkEntry>())
+    let accent = build_palette("capitulo", 2u64, labels, outline, Vec.new<BookmarkEntry>(), Lang.Pt)
     assert accent.len() >= 1u64
     match accent[0u64].action {
         .GoTo { page } => assert page == 0u32,
         _ => assert false,
     }
 
-    let note_match = build_palette("anexo", 2u64, labels, Vec.new<sumi.OutlineItem>(), pal_bookmarks())
+    let note_match = build_palette("anexo", 2u64, labels, Vec.new<sumi.OutlineItem>(), pal_bookmarks(), Lang.Pt)
     assert note_match.len() == 1u64
     match note_match[0u64].action {
         .GoTo { page } => assert page == 1u32,
         _ => assert false,
     }
 
-    let numeric = build_palette("2", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    let numeric = build_palette("2", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>(), Lang.Pt)
     match numeric[0u64].action {
         .GoTo { page } => assert page == 1u32,
         _ => assert false,
     }
-    let label_query = build_palette("ii", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>())
+    let label_query = build_palette("ii", 2u64, labels, Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>(), Lang.Pt)
     match label_query[0u64].action {
         .GoTo { page } => assert page == 1u32,
         _ => assert false,

@@ -11,33 +11,37 @@ test "comma opens settings and its controls change theme and mark color" {
         .child("settings_overlay")
         .child("settings_center")
         .child("settings_panel")
-    assert w.rect_of(panel) is .Some(_)
+    let .Some(rect) = w.rect_of(panel) else {
+        assert false
+        return
+    }
+    assert rect.y >= 0.0 && rect.y + rect.h <= 600.0
 
-    let appearance = panel.child("settings_appearance").child("settings_theme_row")
+    let appearance = panel.child("settings_body").child("settings_appearance").child("settings_theme_row")
     app_click(mut w, mut s, appearance.child("theme_light"))
-    assert s.light
-    match s.theme_request {
+    assert s.light && s.theme_pref is ThemePref.Light
+    match s.take_theme_request() {
         .Some(light) => assert light,
         .None => assert false,
     }
-    match s.prefs_request {
-        .Some(text) => assert text.contains("theme=light"),
+    match s.take_prefs_request() {
+        .Some(text) => assert text == "theme=light\nlang=pt\n",
         .None => assert false,
     }
 
     sel_step(mut w, s)
-    let swatches = panel.child("settings_marks").child("settings_swatches")
+    let swatches = panel.child("settings_body").child("settings_marks").child("settings_swatches")
     app_click(mut w, mut s, swatches.index(2u64))
     assert s.mark_color is .Some(MarkColor.Blue)
-    match s.prefs_request {
-        .Some(text) => assert text.contains("annot_color=blue"),
+    match s.take_prefs_request() {
+        .Some(text) => assert text == "theme=light\nlang=pt\nannot_color=blue\n",
         .None => assert false,
     }
 
     sel_step(mut w, s)
     app_click(mut w, mut s, swatches.index(0u64))
     assert s.mark_color is .None
-    match s.prefs_request {
+    match s.take_prefs_request() {
         .Some(text) => assert parse_color_pref(text) is .None && !text.contains("annot_color"),
         .None => assert false,
     }
@@ -45,6 +49,103 @@ test "comma opens settings and its controls change theme and mark color" {
     sel_step(mut w, s)
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
     assert !s.settings_open
+}
+
+test "settings system theme follows OS appearance" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+
+    let theme_row = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_body")
+        .child("settings_appearance")
+        .child("settings_theme_row")
+    app_click(mut w, mut s, theme_row.child("theme_dark"))
+    assert s.theme_pref is ThemePref.Dark && !s.light && s.take_theme_request() is .None
+    assert s.take_prefs_request() is .Some("theme=dark\nlang=pt\n")
+
+    sel_step(mut w, s)
+    s.os_dark = .Some(false)
+    app_click(mut w, mut s, theme_row.child("theme_system"))
+    assert s.theme_pref is ThemePref.System && s.light
+    assert s.take_theme_request() is .Some(true)
+    assert s.take_prefs_request() is .Some("theme=system\nlang=pt\n")
+}
+
+test "settings continuous reading row toggles view mode" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+    let reading = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_body")
+        .child("settings_reading")
+        .child("settings_reading_row")
+        .child("settings_continuous")
+    app_click(mut w, mut s, reading)
+    assert s.view_mode is ViewMode.Continuous
+    sel_step(mut w, s)
+    app_click(mut w, mut s, reading)
+    assert s.view_mode is ViewMode.Single
+}
+
+test "settings language buttons switch chrome and persist" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+    let language = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_body")
+        .child("settings_language")
+        .child("settings_language_row")
+    app_click(mut w, mut s, language.child("lang_en"))
+    assert s.lang is Lang.En && s.tokens.lang is Lang.En
+    assert s.take_prefs_request() is .Some("theme=system\nlang=en\n")
+    sel_step(mut w, s)
+    app_click(mut w, mut s, language.child("lang_pt"))
+    assert s.lang is Lang.Pt && s.tokens.lang is Lang.Pt
+    assert s.take_prefs_request() is .Some("theme=system\nlang=pt\n")
+}
+
+test "settings forget recovery asks before clearing journals" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    s.recovery_raw = "old journal".clone()
+    w.invalidate()
+    sel_step(mut w, s)
+    let recovery = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_body")
+        .child("settings_recovery")
+    app_click(mut w, mut s, recovery.child("settings_forget_row").child("settings_forget"))
+    assert s.settings_forget_ask && s.recovery_raw == "old journal"
+    sel_step(mut w, s)
+    let actions = recovery.child("settings_forget_actions")
+    app_click(mut w, mut s, actions.child("settings_forget_cancel"))
+    assert !s.settings_forget_ask && s.recovery_raw == "old journal"
+    sel_step(mut w, s)
+    app_click(mut w, mut s, recovery.child("settings_forget_row").child("settings_forget"))
+    sel_step(mut w, s)
+    app_click(mut w, mut s, recovery.child("settings_forget_actions").child("settings_forget_confirm"))
+    assert !s.settings_forget_ask && s.recovery_raw.is_empty()
+    assert s.take_recovery_request() is .Some("")
+    assert s.settings_note is .Some("Diários de recuperação esquecidos.")
 }
 
 test "topbar settings button opens the panel and the close button closes it" {
@@ -63,18 +164,26 @@ test "topbar settings button opens the panel and the close button closes it" {
     assert !s.settings_open
 }
 
-test "settings theme choice matches toggle theme and is a no-op when unchanged" {
+test "settings theme choice matches preference resolution and is a no-op when unchanged" {
     let s = sel_screen()
     s.set_theme_choice(false)
-    assert !s.light && s.theme_request is .None && s.prefs_request is .None
-    s.set_theme_choice(true)
-    assert s.light
-    match s.theme_request {
-        .Some(light) => assert light,
-        .None => assert false,
-    }
-    s.theme_request = .None
+    assert s.theme_pref is ThemePref.Dark && !s.light
+    assert s.theme_request is .None
+    assert s.take_prefs_request() is .Some("theme=dark\nlang=pt\n")
     s.prefs_request = .None
     s.set_theme_choice(true)
+    assert s.light && s.theme_pref is ThemePref.Light
+    assert s.take_theme_request() is .Some(true)
+    assert s.take_prefs_request() is .Some("theme=light\nlang=pt\n")
+    s.set_theme_choice(true)
     assert s.theme_request is .None && s.prefs_request is .None
+
+    s.os_dark = .Some(false)
+    s.set_theme_choice(false)
+    s.prefs_request = .None
+    s.theme_request = .None
+    s.set_theme_pref(ThemePref.System)
+    assert s.theme_pref is ThemePref.System && s.light
+    assert s.take_theme_request() is .Some(true)
+    assert s.take_prefs_request() is .Some("theme=system\nlang=pt\n")
 }

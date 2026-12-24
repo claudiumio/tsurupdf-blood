@@ -4,6 +4,8 @@ namespace tsuro
 pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.settings_open = true
+    s.settings_forget_ask = false
+    s.settings_note = .None
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -11,15 +13,61 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 pub fn Screen.close_settings(mut s: Screen) {
     if !s.settings_open { return }
     s.settings_open = false
+    s.settings_forget_ask = false
+    s.settings_note = .None
+    s.dirty = true
+}
+
+/// Rewrites the prefs request with the current theme, language and mark color.
+pub fn Screen.persist_prefs(mut s: Screen) {
+    s.prefs_request = .Some(prefs_text_all(s.theme_pref, s.lang, s.mark_color))
+}
+
+pub fn Screen.set_theme_pref(mut s: Screen, pref: ThemePref) {
+    let changed = s.theme_pref != pref
+    s.theme_pref = pref
+    let light = resolve_theme(pref, s.os_dark)
+    if s.light != light {
+        s.apply_theme(light)
+        s.theme_request = .Some(light)
+    }
+    if changed { s.persist_prefs() }
     s.dirty = true
 }
 
 pub fn Screen.set_theme_choice(mut s: Screen, light: bool) {
-    if s.light != light {
-        s.apply_theme(light)
-        s.theme_request = .Some(light)
-        s.prefs_request = .Some(prefs_text_with(theme_pref(light), s.mark_color))
+    s.set_theme_pref(theme_pref(light))
+}
+
+pub fn Screen.set_lang_choice(mut s: Screen, lang: Lang) {
+    if s.lang != lang {
+        s.lang = lang
+        s.tokens = s.tokens.with_lang(lang)
+        s.persist_prefs()
     }
+    s.dirty = true
+}
+
+pub fn Screen.forget_recovery_ask(mut s: Screen) {
+    s.settings_forget_ask = true
+    s.settings_note = .None
+    s.dirty = true
+}
+
+pub fn Screen.forget_recovery_cancel(mut s: Screen) {
+    s.settings_forget_ask = false
+    s.dirty = true
+}
+
+/// Drops journals not belonging to an open tab and rewrites the active tabs' journal.
+pub fn Screen.forget_recovery_confirm(mut s: Screen) {
+    s.recovery_raw = ""
+    s.remember_recovery()
+    s.settings_forget_ask = false
+    s.settings_note = .Some(s.lang.pick(
+        "Diários de recuperação esquecidos.",
+        "Recovery journals forgotten.",
+    ))
     s.dirty = true
 }
 

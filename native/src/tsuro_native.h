@@ -11,5 +11,6 @@ int tsuro_native_spool(const unsigned char *printer, size_t printer_len,
 int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
                             const unsigned char *content, size_t content_len,
                             unsigned char *out, size_t out_cap);
+int tsuro_native_prefers_dark(void);
 
 #endif

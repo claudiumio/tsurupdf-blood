@@ -89,6 +89,7 @@ pub fn build_palette(
     labels: PageLabels,
     outline: Vec<sumi.OutlineItem>,
     bookmarks: Vec<BookmarkEntry>,
+    lang: Lang,
 ) -> Vec<PaletteItem> {
     let out = Vec.new<PaletteItem>()
     let folded = sumi.fold_text(query.trim())
@@ -96,8 +97,8 @@ pub fn build_palette(
     if !folded.is_empty() {
         match palette_goto_target(labels, query, pages) {
             .Some(target) => out.push(PaletteItem {
-                label: "Ir para página ${labels.titled(target)}",
-                detail: "Ir para página".clone(),
+                label: lang.pick("Ir para página ${labels.titled(target)}", "Go to page ${labels.titled(target)}"),
+                detail: lang.pick("Ir para página", "Go to page"),
                 action: PaletteAction.GoTo { page: target.index() },
             }),
             .None => (),
@@ -107,7 +108,7 @@ pub fn build_palette(
         for i in 0..outline.len() {
             let entry = outline[i]
             if palette_matches(folded, entry.title) {
-                let detail = "Sumário · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}"
+                let detail = lang.pick("Sumário · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}", "Outline · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}")
                 out.push(PaletteItem {
                     label: entry.title.clone(),
                     detail,
@@ -118,7 +119,7 @@ pub fn build_palette(
         for i in 0..bookmarks.len() {
             let bm = bookmarks[i]
             let page_label = labels.titled(PageNo.from_index(bm.page.to_u32()))
-            let label = "Marcador página ${page_label}"
+            let label = lang.pick("Marcador página ${page_label}", "Bookmark page ${page_label}")
             let note_match = match bm.note {
                 .Some(note) => palette_matches(folded, note),
                 .None => false,
@@ -126,7 +127,7 @@ pub fn build_palette(
             if palette_matches(folded, label) || note_match {
                 let detail = match bm.note {
                     .Some(note) => mark_snippet(note, MARK_TEXT_CAP),
-                    .None => "Marcador".clone(),
+                    .None => lang.pick("Marcador", "Bookmark"),
                 }
                 out.push(PaletteItem {
                     label,
@@ -136,35 +137,35 @@ pub fn build_palette(
             }
         }
     }
-    push_palette(mut out, folded, "Abrir PDF…", "Cmd/Ctrl+O", PaletteAction.Open)
-    push_palette(mut out, folded, "Nova aba", "Cmd/Ctrl+T", PaletteAction.NewTab)
+    push_palette(mut out, folded, lang.pick("Abrir PDF…", "Open PDF…"), "Cmd/Ctrl+O", PaletteAction.Open)
+    push_palette(mut out, folded, lang.pick("Nova aba", "New tab"), "Cmd/Ctrl+T", PaletteAction.NewTab)
     if has_doc {
-        push_palette(mut out, folded, "Fechar aba", "Cmd/Ctrl+W", PaletteAction.CloseTab)
-        push_palette(mut out, folded, "Próxima aba", "Ctrl+Tab", PaletteAction.NextTab)
-        push_palette(mut out, folded, "Aba anterior", "Ctrl+Shift+Tab", PaletteAction.PrevTab)
-        push_palette(mut out, folded, "Buscar no documento", "Cmd/Ctrl+F", PaletteAction.Find)
-        push_palette(mut out, folded, "Aumentar zoom", "+", PaletteAction.ZoomIn)
-        push_palette(mut out, folded, "Diminuir zoom", "−", PaletteAction.ZoomOut)
-        push_palette(mut out, folded, "Ajustar à página", "Cmd/Ctrl+0", PaletteAction.FitPage)
-        push_palette(mut out, folded, "Ajustar à largura", "Cmd/Ctrl+1", PaletteAction.FitWidth)
-        push_palette(mut out, folded, "Girar página 90°", "R", PaletteAction.Rotate)
-        push_palette(mut out, folded, "Alternar modo de página", "Página única / rolagem contínua", PaletteAction.ToggleViewMode)
-        push_palette(mut out, folded, "Página anterior", "←", PaletteAction.PrevPage)
-        push_palette(mut out, folded, "Próxima página", "→", PaletteAction.NextPage)
-        push_palette(mut out, folded, "Primeira página", "Home", PaletteAction.FirstPage)
-        push_palette(mut out, folded, "Última página", "End", PaletteAction.LastPage)
-        push_palette(mut out, folded, "Voltar no histórico", "Alt+←", PaletteAction.HistoryBack)
-        push_palette(mut out, folded, "Avançar no histórico", "Alt+→", PaletteAction.HistoryForward)
-        push_palette(mut out, folded, "Mostrar ou ocultar páginas", "Painel", PaletteAction.TogglePages)
-        push_palette(mut out, folded, "Marcar ou desmarcar página", "B", PaletteAction.ToggleBookmark)
-        push_palette(mut out, folded, "Desfazer marcação", "Z", PaletteAction.UndoMark)
-        push_palette(mut out, folded, "Refazer marcação", "Shift+Z", PaletteAction.RedoMark)
-        push_palette(mut out, folded, "Salvar cópia com marcações", "Cmd/Ctrl+S", PaletteAction.SaveCopy)
-        push_palette(mut out, folded, "Imprimir", "Cmd/Ctrl+P", PaletteAction.Print)
-        push_palette(mut out, folded, "Verificar assinaturas digitais", "Assinaturas", PaletteAction.VerifySignatures)
-        push_palette(mut out, folded, "Copiar marcações em Markdown", "M", PaletteAction.CopyMarks)
-        push_palette(mut out, folded, "Exportar marcações em Markdown", "Cmd/Ctrl+E", PaletteAction.ExportMarks)
+        push_palette(mut out, folded, lang.pick("Fechar aba", "Close tab"), "Cmd/Ctrl+W", PaletteAction.CloseTab)
+        push_palette(mut out, folded, lang.pick("Próxima aba", "Next tab"), "Ctrl+Tab", PaletteAction.NextTab)
+        push_palette(mut out, folded, lang.pick("Aba anterior", "Previous tab"), "Ctrl+Shift+Tab", PaletteAction.PrevTab)
+        push_palette(mut out, folded, lang.pick("Buscar no documento", "Find in document"), "Cmd/Ctrl+F", PaletteAction.Find)
+        push_palette(mut out, folded, lang.pick("Aumentar zoom", "Zoom in"), "+", PaletteAction.ZoomIn)
+        push_palette(mut out, folded, lang.pick("Diminuir zoom", "Zoom out"), "−", PaletteAction.ZoomOut)
+        push_palette(mut out, folded, lang.pick("Ajustar à página", "Fit page"), "Cmd/Ctrl+0", PaletteAction.FitPage)
+        push_palette(mut out, folded, lang.pick("Ajustar à largura", "Fit width"), "Cmd/Ctrl+1", PaletteAction.FitWidth)
+        push_palette(mut out, folded, lang.pick("Girar página 90°", "Rotate page 90°"), "R", PaletteAction.Rotate)
+        push_palette(mut out, folded, lang.pick("Alternar modo de página", "Toggle page mode"), lang.pick("Página única / rolagem contínua", "Single page / continuous scroll"), PaletteAction.ToggleViewMode)
+        push_palette(mut out, folded, lang.pick("Página anterior", "Previous page"), "←", PaletteAction.PrevPage)
+        push_palette(mut out, folded, lang.pick("Próxima página", "Next page"), "→", PaletteAction.NextPage)
+        push_palette(mut out, folded, lang.pick("Primeira página", "First page"), "Home", PaletteAction.FirstPage)
+        push_palette(mut out, folded, lang.pick("Última página", "Last page"), "End", PaletteAction.LastPage)
+        push_palette(mut out, folded, lang.pick("Voltar no histórico", "History back"), "Alt+←", PaletteAction.HistoryBack)
+        push_palette(mut out, folded, lang.pick("Avançar no histórico", "History forward"), "Alt+→", PaletteAction.HistoryForward)
+        push_palette(mut out, folded, lang.pick("Mostrar ou ocultar páginas", "Show or hide pages"), lang.pick("Painel", "Sidebar"), PaletteAction.TogglePages)
+        push_palette(mut out, folded, lang.pick("Marcar ou desmarcar página", "Bookmark or unbookmark page"), "B", PaletteAction.ToggleBookmark)
+        push_palette(mut out, folded, lang.pick("Desfazer marcação", "Undo mark"), "Z", PaletteAction.UndoMark)
+        push_palette(mut out, folded, lang.pick("Refazer marcação", "Redo mark"), "Shift+Z", PaletteAction.RedoMark)
+        push_palette(mut out, folded, lang.pick("Salvar cópia com marcações", "Save copy with marks"), "Cmd/Ctrl+S", PaletteAction.SaveCopy)
+        push_palette(mut out, folded, lang.pick("Imprimir", "Print"), "Cmd/Ctrl+P", PaletteAction.Print)
+        push_palette(mut out, folded, lang.pick("Verificar assinaturas digitais", "Verify digital signatures"), lang.pick("Assinaturas", "Signatures"), PaletteAction.VerifySignatures)
+        push_palette(mut out, folded, lang.pick("Copiar marcações em Markdown", "Copy marks as Markdown"), "M", PaletteAction.CopyMarks)
+        push_palette(mut out, folded, lang.pick("Exportar marcações em Markdown", "Export marks as Markdown"), "Cmd/Ctrl+E", PaletteAction.ExportMarks)
     }
-    push_palette(mut out, folded, "Alternar tema", "Claro/escuro", PaletteAction.ToggleTheme)
+    push_palette(mut out, folded, lang.pick("Alternar tema", "Toggle theme"), lang.pick("Claro/escuro", "Light/dark"), PaletteAction.ToggleTheme)
     out
 }

@@ -196,7 +196,7 @@ test "named color picks the ink of the next mark, default restores per-kind and 
     s.set_mark_color(.Some(MarkColor.Green))
     assert s.mark_color is .Some(MarkColor.Green)
     match s.take_prefs_request() {
-        .Some(raw) => assert raw == "theme=dark\nannot_color=green\n",
+        .Some(raw) => assert raw == "theme=system\nlang=pt\nannot_color=green\n",
         .None => assert false,
     }
     s.apply_mark(MarkKind.Highlight)
@@ -206,7 +206,7 @@ test "named color picks the ink of the next mark, default restores per-kind and 
     s.set_mark_color(.None)
     assert s.mark_color is .None
     match s.take_prefs_request() {
-        .Some(raw) => assert raw == "theme=dark\n",
+        .Some(raw) => assert raw == "theme=system\nlang=pt\n",
         .None => assert false,
     }
     sel_select_all(mut w, mut s)
@@ -274,7 +274,7 @@ test "digit keys choose named colors and zero restores defaults" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 52u32 }, mods: ui.Mods {} })
     assert s.mark_color is .Some(MarkColor.Red)
     match s.take_prefs_request() {
-        .Some(raw) => assert raw == "theme=dark\nannot_color=red\n",
+        .Some(raw) => assert raw == "theme=system\nlang=pt\nannot_color=red\n",
         .None => assert false,
     }
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 53u32 }, mods: ui.Mods {} })
@@ -282,7 +282,7 @@ test "digit keys choose named colors and zero restores defaults" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 48u32 }, mods: ui.Mods {} })
     assert s.mark_color is .None
     match s.take_prefs_request() {
-        .Some(raw) => assert raw == "theme=dark\n",
+        .Some(raw) => assert raw == "theme=system\nlang=pt\n",
         .None => assert false,
     }
 }

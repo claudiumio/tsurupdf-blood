@@ -1,7 +1,9 @@
 #include "tsuro_native.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 
 static void put_text(unsigned char *out, size_t cap, const char *text) {
     if (!out || cap == 0) return;
@@ -39,4 +41,20 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
     (void)content_len;
     put_text(out, out_cap, "Verificacao criptografica indisponivel no Windows");
     return -1;
+}
+/* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
+
+int tsuro_native_prefers_dark(void) {
+    const char *value = getenv("TSURO_OS_THEME");
+    if (value && value[0]) {
+        if (_stricmp(value, "dark") == 0) return 1;
+        if (_stricmp(value, "light") == 0) return 0;
+    }
+    DWORD light = 1;
+    DWORD size = sizeof(light);
+    LONG r = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
+    if (r != ERROR_SUCCESS) return -1;
+    return light == 0 ? 1 : 0;
 }

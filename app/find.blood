@@ -35,10 +35,10 @@ pub fn next_hit(current: u64, total: u64, forward: bool) -> u64 {
     (current + step) % total
 }
 
-pub fn find_status(query: str, current: u64, total: u64) -> str {
+pub fn find_status(query: str, current: u64, total: u64, lang: Lang) -> str {
     if find_query(query).is_empty() { return "" }
-    if total == 0u64 { return "Sem resultados" }
-    "${current + 1u64} de ${total}"
+    if total == 0u64 { return lang.pick("Sem resultados", "No results") }
+    lang.pick("${current + 1u64} de ${total}", "${current + 1u64} of ${total}")
 }
 
 fn rect_subpath(r: sumi.Rect, factor: f32) -> sumi.Subpath {

@@ -1,0 +1,23 @@
+namespace tsuro
+
+test "language codes labels and prefs parse" {
+    assert Lang.Pt.code() == "pt" && Lang.En.code() == "en"
+    assert Lang.Pt.label() == "Português" && Lang.En.label() == "English"
+    assert parse_lang("pt") is .Some(Lang.Pt)
+    assert parse_lang(" EN ") is .Some(Lang.En)
+    assert parse_lang("es") is .None
+    assert parse_lang_pref("theme=dark\nlang=en\n") is .Some(Lang.En)
+    assert parse_lang_pref("theme=dark\n") is .None
+    assert Lang.Pt.pick("Olá", "Hello") == "Olá"
+    assert Lang.En.pick("Olá", "Hello") == "Hello"
+}
+
+test "locale fallback follows POSIX precedence" {
+    assert lang_from_locale("", "", "") is Lang.En
+    assert lang_from_locale("C", "POSIX", "") is Lang.En
+    assert lang_from_locale("pt_BR.UTF-8", "en_US.UTF-8", "") is Lang.Pt
+    assert lang_from_locale("", "en_US.UTF-8", "pt_BR:en") is Lang.En
+    assert lang_from_locale("C", "", "pt_BR:en") is Lang.Pt
+    assert lang_from_locale("", "", "en_US:pt") is Lang.En
+    assert lang_from_locale("de_DE.UTF-8", "", "") is Lang.En
+}

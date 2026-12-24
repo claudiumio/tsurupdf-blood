@@ -32,7 +32,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
     screen.bookmarks = parse_bookmarks(read_bookmarks())
     screen.recovery_raw = read_recovery()
     let prefs_raw = read_prefs()
-    screen.apply_theme(parse_prefs(prefs_raw) is ThemePref.Light)
+    let pref = parse_prefs(prefs_raw)
+    screen.lang = parse_lang_pref(prefs_raw) ?? locale_lang()
+    screen.os_dark = tsuro.native.os_prefers_dark()
+    screen.theme_pref = pref
+    screen.apply_theme(resolve_theme(pref, screen.os_dark))
     screen.mark_color = parse_color_pref(prefs_raw)
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
@@ -146,7 +150,7 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
                 s.dirty = true
             } else {
                 s.drop_recent(path)
-                s.note_status("Não foi possível abrir ${path}.")
+                s.note_status(s.lang.pick("Não foi possível abrir ${path}.", "Could not open ${path}."))
             }
         }
     }
@@ -159,6 +163,14 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
         let entries = open_entries(dir, listed)
         s.finish_open_listing(dir, move entries)
     }
+}
+
+/// Interface language from LC_ALL/LANG/LANGUAGE when prefs has no `lang=`.
+fn locale_lang() -> Lang needs { std.sys.Env } {
+    let all = try { std.os.env("LC_ALL")? } catch { _ => "".clone() }
+    let lang = try { std.os.env("LANG")? } catch { _ => "".clone() }
+    let list = try { std.os.env("LANGUAGE")? } catch { _ => "".clone() }
+    lang_from_locale(all, lang, list)
 }
 
 /// `$TSURO_PREFS`, else the prefs file next to the recents list.
@@ -183,8 +195,9 @@ fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
 
 /// Applies a pending theme to the native window and persists the preference.
 fn service_theme(mut sh: ui.Window, mut s: Screen) needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
-    let .Some(light) = s.take_theme_request() else { return }
-    let _ = sh.set_theme(if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+    if s.take_theme_request() is .Some(light) {
+        let _ = sh.set_theme(if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+    }
     let .Some(text) = s.take_prefs_request() else { return }
     let path = prefs_path()
     let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
@@ -318,12 +331,12 @@ fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
 fn service_export(mut s: Screen) needs { std.sys.Fs } {
     let .Some(requested) = s.take_export_request() else { return }
     let .Some(md) = marks_markdown(s.filename, s.marks, s.labels) else {
-        s.note_status("Nenhuma marcação para exportar.")
+        s.note_status(s.lang.pick("Nenhuma marcação para exportar.", "No marks to export."))
         return
     }
     let target = unique_export_target(requested)
     try { std.sys.write_text(target, md)? } catch { _ => {
-        s.note_status("Não foi possível escrever ${target}.")
+        s.note_status(s.lang.pick("Não foi possível escrever ${target}.", "Could not write ${target}."))
         return
     } }
     s.finish_export(target)
@@ -334,15 +347,15 @@ fn service_save(mut s: Screen) needs { std.sys.Fs } {
     let .Some(requested) = s.take_save_request() else { return }
     let target = unique_save_target(requested)
     if s.marks.is_empty() {
-        s.fail_save("Nenhuma marcação para salvar.")
+        s.fail_save(s.lang.pick("Nenhuma marcação para salvar.", "No marks to save."))
         return
     }
     let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
-        s.fail_save("Não foi possível preparar o arquivo com marcações.")
+        s.fail_save(s.lang.pick("Não foi possível preparar o arquivo com marcações.", "Could not prepare the marked copy."))
         return
     } }
     try { std.sys.Fs.write(target, saved)? } catch { _ => {
-        s.fail_save("Não foi possível escrever ${target}.")
+        s.fail_save(s.lang.pick("Não foi possível escrever ${target}.", "Could not write ${target}."))
         return
     } }
     s.finish_save(target)
@@ -371,7 +384,7 @@ fn service_print(mut s: Screen) needs { tsuro.native.Native } {
         return
     }
     let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
-        s.fail_print("Não foi possível preparar o arquivo com marcações.")
+        s.fail_print(s.lang.pick("Não foi possível preparar o arquivo com marcações.", "Could not prepare the marked copy."))
         return
     } }
     let result = spool_pdf(printer, saved.view_of(), title)
@@ -381,7 +394,7 @@ fn service_print(mut s: Screen) needs { tsuro.native.Native } {
     }
 }
 
-fn verify_signatures(data: [u8]) -> Vec<SignatureRow> needs { tsuro.native.Native } {
+fn verify_signatures(data: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.native.Native } {
     let rows = Vec.new<SignatureRow>()
     let sigs = sumi.extract_signatures(data)
     for i in 0..sigs.len() {
@@ -394,7 +407,7 @@ fn verify_signatures(data: [u8]) -> Vec<SignatureRow> needs { tsuro.native.Nativ
             tsuro.native.VerifyStatus.Unsupported => SigVerdict.Unsupported,
             tsuro.native.VerifyStatus.Unavailable => SigVerdict.Unavailable,
         }
-        rows.push(signature_row(sig, verdict, res.subject, res.detail))
+        rows.push(signature_row(sig, verdict, res.subject, res.detail, lang))
     }
     rows
 }
@@ -402,7 +415,7 @@ fn verify_signatures(data: [u8]) -> Vec<SignatureRow> needs { tsuro.native.Nativ
 /// Verifies every detached signature in the open document on request.
 fn service_sign(mut s: Screen) needs { tsuro.native.Native } {
     if !s.take_sign_request() { return }
-    let rows = verify_signatures(s.data.view_of())
+    let rows = verify_signatures(s.data.view_of(), s.lang)
     s.finish_signatures(move rows)
 }
 
@@ -437,13 +450,13 @@ fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
 fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
-        return .Some("Não foi possível abrir \"${path}\".")
+        return .Some(s.lang.pick("Não foi possível abrir \"${path}\"." , "Could not open \"${path}\"."))
     } }
     let pages = try { sumi.page_count(bytes.view_of())? } catch { _ => {
-        return .Some("O arquivo não é um PDF válido.")
+        return .Some(s.lang.pick("O arquivo não é um PDF válido.", "The file is not a valid PDF."))
     } }
     if pages == 0u64 {
-        return .Some("O PDF não tem páginas.")
+        return .Some(s.lang.pick("O PDF não tem páginas.", "The PDF has no pages."))
     }
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
     s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
@@ -467,7 +480,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
     }
     let idx = s.page.index().to_u64()
     let size = try { sumi.page_size(s.data.view_of(), idx, 1.0)? } catch { _ => {
-        s.error = .Some("Não foi possível ler esta página.")
+        s.error = .Some(s.lang.pick("Não foi possível ler esta página.", "Could not read this page."))
         return
     } }
     s.media = MediaBox { width: size.0, height: size.1 }
@@ -481,11 +494,11 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
     let canvas = try { sumi.render_page_with_fonts(
         s.data.view_of(), idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
     )? } catch { _ => {
-        s.error = .Some("Não foi possível renderizar esta página.")
+        s.error = .Some(s.lang.pick("Não foi possível renderizar esta página.", "Could not render this page."))
         return
     } }
     if canvas.width == 0u64 || canvas.height == 0u64 {
-        s.error = .Some("Página sem área visível.")
+        s.error = .Some(s.lang.pick("Página sem área visível.", "Page has no visible area."))
         return
     }
     if s.find_open {
@@ -531,11 +544,11 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
     let canvas = try { sumi.render_page_with_fonts(
         s.data.view_of(), idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
     )? } catch { _ => {
-        s.error = .Some("Não foi possível renderizar esta página.")
+        s.error = .Some(s.lang.pick("Não foi possível renderizar esta página.", "Could not render this page."))
         return
     } }
     if canvas.width == 0u64 || canvas.height == 0u64 {
-        s.error = .Some("Página sem área visível.")
+        s.error = .Some(s.lang.pick("Página sem área visível.", "Page has no visible area."))
         return
     }
     if s.find_open {

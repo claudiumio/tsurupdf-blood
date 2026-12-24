@@ -422,3 +422,79 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
     }
     return 1;
 }
+/* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
+
+static int env_prefers_dark(void) {
+    const char *value = getenv("TSURO_OS_THEME");
+    if (!value || !value[0]) return -1;
+    char low[16];
+    size_t n = strlen(value);
+    if (n >= sizeof(low)) n = sizeof(low) - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = value[i];
+        low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    low[n] = 0;
+    if (strstr(low, "dark")) return 1;
+    if (strstr(low, "light")) return 0;
+    return -1;
+}
+
+static int probe_dark_command(const char *cmd, int *known) {
+    *known = 0;
+    FILE *pipe = popen(cmd, "r");
+    if (!pipe) return -1;
+    char buf[256];
+    int saw = 0;
+    int dark = 0;
+    while (fgets(buf, sizeof(buf), pipe)) {
+        saw = 1;
+        char low[256];
+        size_t n = strlen(buf);
+        if (n >= sizeof(low)) n = sizeof(low) - 1;
+        for (size_t i = 0; i < n; i++) {
+            char c = buf[i];
+            low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+        }
+        low[n] = 0;
+        if (strstr(low, "dark")) dark = 1;
+    }
+    int status = pclose(pipe);
+    if (saw && status == 0) *known = 1;
+    return dark;
+}
+
+int tsuro_native_prefers_dark(void) {
+    int env = env_prefers_dark();
+    if (env >= 0) return env;
+#ifdef __APPLE__
+    int known = 0;
+    int dark = probe_dark_command("defaults read -g AppleInterfaceStyle 2>/dev/null", &known);
+    if (dark) return 1;
+    if (known) return 0;
+    return -1;
+#else
+    int known = 0;
+    int dark = probe_dark_command("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", &known);
+    if (known) {
+        if (dark) return 1;
+        int theme_known = 0;
+        int theme_dark = probe_dark_command("gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null", &theme_known);
+        if (theme_known) return theme_dark ? 1 : 0;
+        return 0;
+    }
+    const char *gtk = getenv("GTK_THEME");
+    if (gtk && gtk[0]) {
+        char low[128];
+        size_t n = strlen(gtk);
+        if (n >= sizeof(low)) n = sizeof(low) - 1;
+        for (size_t i = 0; i < n; i++) {
+            char c = gtk[i];
+            low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+        }
+        low[n] = 0;
+        return strstr(low, "dark") ? 1 : 0;
+    }
+    return -1;
+#endif
+}

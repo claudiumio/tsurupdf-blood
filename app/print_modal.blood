@@ -63,19 +63,19 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("print_header", ui.Box {
                     w: .Fill, h: .Hug, align: .Center,
                 }) { mut v =>
-                    v.text("print_title", "Imprimir", v.style(ui.Style {
+                    v.text("print_title", t.lang.pick("Imprimir", "Print"), v.style(ui.Style {
                         font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                         color: .Some(t.ink),
                     }))
                     v.spacer("print_header_push", .Fill, .Fixed(1.0))
-                    modal_close_button(mut v, t, "print_close", "Fechar impressão (Esc)", Msg.PrintClose)
+                    modal_close_button(mut v, t, "print_close", t.lang.pick("Fechar impressão (Esc)", "Close print (Esc)"), Msg.PrintClose)
                 }
                 let notes = if s.marks.len() == 0u64 {
-                    "O PDF será enviado sem marcações adicionais.".clone()
+                    t.lang.pick("O PDF será enviado sem marcações adicionais.", "The PDF will be sent without extra marks.")
                 } else if s.marks.len() == 1u64 {
-                    "O PDF será enviado com 1 marcação desta sessão.".clone()
+                    t.lang.pick("O PDF será enviado com 1 marcação desta sessão.", "The PDF will be sent with 1 mark from this session.")
                 } else {
-                    "O PDF será enviado com ${s.marks.len()} marcações desta sessão.".clone()
+                    t.lang.pick("O PDF será enviado com ${s.marks.len()} marcações desta sessão.", "The PDF will be sent with ${s.marks.len()} marks from this session.")
                 }
                 v.text("print_subtitle", notes, v.style(ui.Style {
                     font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
@@ -85,7 +85,7 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.col("print_loading_box", ui.Box {
                         w: .Fill, h: .Fixed(72.0), align: .Center, justify: .Center,
                     }) { mut v =>
-                        v.text("print_loading", "Buscando impressoras…", v.style(ui.Style {
+                        v.text("print_loading", t.lang.pick("Buscando impressoras…", "Looking for printers…"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
@@ -100,7 +100,7 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                                 color: .Some(t.danger_ink),
                             }))
                         } else {
-                            v.text("print_empty_label", "Nenhuma impressora encontrada neste sistema.", v.style(ui.Style {
+                            v.text("print_empty_label", t.lang.pick("Nenhuma impressora encontrada neste sistema.", "No printers found on this system."), v.style(ui.Style {
                                 font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                                 color: .Some(t.muted),
                             }))
@@ -162,7 +162,11 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("print_footer", ui.Box {
                     w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                 }) { mut v =>
-                    let hint = if s.print_spooling { "Enviando para a impressora…" } else { "Enter imprimir · Esc fechar" }
+                    let hint = if s.print_spooling {
+                        t.lang.pick("Enviando para a impressora…", "Sending to the printer…")
+                    } else {
+                        t.lang.pick("Enter imprimir · Esc fechar", "Enter to print · Esc to close")
+                    }
                     v.text("print_hint", hint, v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                         color: .Some(t.faint),
@@ -181,8 +185,8 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         if !s.print_loading && !s.print_spooling { v.on_click(Msg.PrintRefresh) }
-                        v.describe(if s.print_loading || s.print_spooling { ui.DISABLED } else { 0u8 }, "Atualizar lista de impressoras")
-                        v.text("print_refresh_label", "Atualizar", v.style(ui.Style {
+                        v.describe(if s.print_loading || s.print_spooling { ui.DISABLED } else { 0u8 }, t.lang.pick("Atualizar lista de impressoras", "Refresh printer list"))
+                        v.text("print_refresh_label", t.lang.pick("Atualizar", "Refresh"), v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
@@ -200,8 +204,8 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         if !s.print_spooling { v.on_click(Msg.PrintClose) }
-                        v.describe(if s.print_spooling { ui.DISABLED } else { 0u8 }, "Cancelar")
-                        v.text("print_cancel_label", "Cancelar", v.style(ui.Style {
+                        v.describe(if s.print_spooling { ui.DISABLED } else { 0u8 }, t.lang.pick("Cancelar", "Cancel"))
+                        v.text("print_cancel_label", t.lang.pick("Cancelar", "Cancel"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
@@ -218,7 +222,11 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         if can_print { v.on_click(Msg.PrintSubmit) }
-                        let action_label = if s.print_spooling { "Enviando…" } else { "Imprimir" }
+                        let action_label = if s.print_spooling {
+                            t.lang.pick("Enviando…", "Sending…")
+                        } else {
+                            t.lang.pick("Imprimir", "Print")
+                        }
                         v.describe(if can_print { 0u8 } else { ui.DISABLED }, action_label)
                         v.text("print_submit_label", action_label, v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),

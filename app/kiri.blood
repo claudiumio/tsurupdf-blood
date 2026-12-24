@@ -94,6 +94,7 @@ pub struct Tokens {
     pub hairline_soft: ui.Color
     pub sheet_border: ui.Color
     pub washi: ui.Color
+    pub lang: Lang
 }
 
 pub fn Tokens.from_roles(r: Roles) -> Tokens {
@@ -126,7 +127,14 @@ pub fn Tokens.from_roles(r: Roles) -> Tokens {
         hairline_soft: rgb(r.hairline_soft),
         sheet_border: rgb(r.sheet_border),
         washi: rgb(r.washi_2),
+        lang: Lang.Pt,
     }
+}
+
+pub fn Tokens.with_lang(base: Tokens, lang: Lang) -> Tokens {
+    let out = base
+    out.lang = lang
+    out
 }
 
 pub fn Tokens.dark() -> Tokens { Tokens.from_roles(Roles.dark()) }

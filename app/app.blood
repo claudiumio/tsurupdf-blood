@@ -37,6 +37,7 @@ const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const SETTINGS_W: f32 = 448.0
+const SETTINGS_BODY_H: f32 = 430.0
 const PRINT_W: f32 = 480.0
 const SIGN_W: f32 = 540.0
 const HISTORY_CAP: u64 = 64
@@ -95,7 +96,11 @@ pub enum Msg {
     ToggleBookmark
     DeleteBookmark { page: u64 }
     ToggleTheme
-    SetTheme { light: bool }
+    SetThemePref { pref: ThemePref }
+    SetLang { lang: Lang }
+    ForgetRecoveryAsk
+    ForgetRecoveryCancel
+    ForgetRecoveryConfirm
     OpenSettings
     SettingsClose
     Print
@@ -252,11 +257,16 @@ pub struct Screen {
     recents: Vec<str>
     recents_request: Option<str>
     title_request: Option<str>
+    lang: Lang
+    theme_pref: ThemePref
+    os_dark: Option<bool>
     light: bool
     icons_dark: Icons
     icons_light: Icons
     prefs_request: Option<str>
     theme_request: Option<bool>
+    settings_forget_ask: bool
+    settings_note: Option<str>
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -358,11 +368,16 @@ pub fn Screen.new(
         recents: Vec.new<str>(),
         recents_request: .None,
         title_request: .None,
+        lang: Lang.Pt,
+        theme_pref: ThemePref.System,
+        os_dark: .None,
         light: false,
         icons_dark: icons,
         icons_light: icons,
         prefs_request: .None,
         theme_request: .None,
+        settings_forget_ask: false,
+        settings_note: .None,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -568,14 +583,18 @@ pub fn Screen.toggle_bookmark(mut s: Screen) {
     let marked = has_bookmark(s.bookmarks, s.path, page)
     s.bookmarks = toggle_bookmark_in(s.bookmarks, s.path, page)
     s.bookmarks_request = .Some(bookmarks_text(s.bookmarks))
-    s.note_status(if marked { "Marcador removido." } else { "Página marcada." })
+    s.note_status(if marked {
+        s.lang.pick("Marcador removido.", "Bookmark removed.")
+    } else {
+        s.lang.pick("Página marcada.", "Page bookmarked.")
+    })
 }
 
 pub fn Screen.delete_bookmark(mut s: Screen, page: u64) {
     if s.path.is_empty() { return }
     s.bookmarks = remove_bookmark_in(s.bookmarks, s.path, page)
     s.bookmarks_request = .Some(bookmarks_text(s.bookmarks))
-    s.note_status("Marcador removido.")
+    s.note_status(s.lang.pick("Marcador removido.", "Bookmark removed."))
 }
 
 /// Applies a stored reading position for `path`, if any, and starts a fresh history.
@@ -732,7 +751,11 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToggleBookmark => s.toggle_bookmark(),
         .DeleteBookmark { page } => s.delete_bookmark(page),
         .ToggleTheme => s.toggle_theme(),
-        .SetTheme { light } => s.set_theme_choice(light),
+        .SetThemePref { pref } => s.set_theme_pref(pref),
+        .SetLang { lang } => s.set_lang_choice(lang),
+        .ForgetRecoveryAsk => s.forget_recovery_ask(),
+        .ForgetRecoveryCancel => s.forget_recovery_cancel(),
+        .ForgetRecoveryConfirm => s.forget_recovery_confirm(),
         .OpenSettings => s.open_settings(mut cmds),
         .SettingsClose => s.close_settings(),
         .Print => s.open_print(mut cmds),
@@ -939,7 +962,7 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
 pub fn Screen.start_note(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pages == 0u64 { return }
     let .Some(sel) = s.selection else {
-        s.note_status("Selecione um trecho para criar uma nota.")
+        s.note_status(s.lang.pick("Selecione um trecho para criar uma nota.", "Select text to add a note."))
         return
     }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
@@ -1059,7 +1082,7 @@ pub fn Screen.undo_mark(mut s: Screen) {
     s.marks = previous
     s.remember_recovery()
     s.invalidate_render()
-    s.note_status("Marcações desfeitas.")
+    s.note_status(s.lang.pick("Marcações desfeitas.", "Marks undone."))
 }
 
 pub fn Screen.redo_mark(mut s: Screen) {
@@ -1074,7 +1097,7 @@ pub fn Screen.redo_mark(mut s: Screen) {
     s.marks = next
     s.remember_recovery()
     s.invalidate_render()
-    s.note_status("Marcações refeitas.")
+    s.note_status(s.lang.pick("Marcações refeitas.", "Marks redone."))
 }
 
 pub fn Screen.take_recovery_request(mut s: Screen) -> Option<str> {
@@ -1107,14 +1130,14 @@ pub fn Screen.restore_recovery(mut s: Screen, path: str) {
         let restored = parse_recovery(raw, path)
         if !restored.is_empty() {
             s.marks = restored
-            s.note_status("Marcações recuperadas.")
+            s.note_status(s.lang.pick("Marcações recuperadas.", "Marks recovered."))
         }
     }
     s.remember_recovery()
 }
 
 pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
-    build_palette(s.palette_field.value, s.pages, s.labels, s.outline, s.document_bookmarks())
+    build_palette(s.palette_field.value, s.pages, s.labels, s.outline, s.document_bookmarks(), s.lang)
 }
 
 pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
@@ -1214,13 +1237,15 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
 /// Applies a theme: tokens, icon tint set and the native window appearance.
 pub fn Screen.apply_theme(mut s: Screen, light: bool) {
     s.light = light
-    s.tokens = if light { Tokens.light() } else { Tokens.dark() }
+    let base = if light { Tokens.light() } else { Tokens.dark() }
+    s.tokens = base.with_lang(s.lang)
     s.icons = if light { s.icons_light } else { s.icons_dark }
     s.dirty = true
 }
 
 pub fn Screen.toggle_theme(mut s: Screen) {
-    s.set_theme_choice(!s.light)
+    let next = if s.light { ThemePref.Dark } else { ThemePref.Light }
+    s.set_theme_pref(next)
 }
 
 pub fn Screen.take_theme_request(mut s: Screen) -> Option<bool> {
@@ -1256,16 +1281,16 @@ pub fn Screen.request_copy_marks(mut s: Screen) {
     match marks_markdown(s.filename, s.marks, s.labels) {
         .Some(md) => {
             s.clipboard_request = .Some(md)
-            s.note_status("Marcações copiadas em Markdown.")
+            s.note_status(s.lang.pick("Marcações copiadas em Markdown.", "Marks copied as Markdown."))
         },
-        .None => s.note_status("Nenhuma marcação para copiar."),
+        .None => s.note_status(s.lang.pick("Nenhuma marcação para copiar.", "No marks to copy.")),
     }
 }
 
 /// Asks the main loop to write the session marks as a Markdown file next to the document.
 pub fn Screen.request_export_marks(mut s: Screen) {
     if s.marks.is_empty() || s.path.is_empty() {
-        s.note_status("Nenhuma marcação para exportar.")
+        s.note_status(s.lang.pick("Nenhuma marcação para exportar.", "No marks to export."))
         return
     }
     s.export_request = .Some(export_filename(s.path))
@@ -1276,7 +1301,7 @@ pub fn Screen.take_export_request(mut s: Screen) -> Option<str> {
 }
 
 pub fn Screen.finish_export(mut s: Screen, target: str) {
-    s.note_status("Marcações exportadas para ${target}")
+    s.note_status(s.lang.pick("Marcações exportadas para ${target}", "Marks exported to ${target}"))
 }
 
 /// Asks the main loop to write a copy with the session marks, next to the document.
@@ -1291,7 +1316,7 @@ pub fn Screen.take_save_request(mut s: Screen) -> Option<str> {
 
 pub fn Screen.finish_save(mut s: Screen, target: str) {
     s.recovery_request = .Some(s.recovery_journal(false))
-    s.note_status("Marcações salvas em ${target}")
+    s.note_status(s.lang.pick("Marcações salvas em ${target}", "Marks saved to ${target}"))
 }
 
 pub fn Screen.fail_save(mut s: Screen, message: str) {
@@ -1316,8 +1341,7 @@ pub fn Screen.drop_recent(mut s: Screen, path: str) {
 /// Picks the ink used by the next mark (None restores per-kind defaults) and asks to persist it.
 pub fn Screen.set_mark_color(mut s: Screen, color: Option<MarkColor>) {
     s.mark_color = color
-    let pref = if s.light { ThemePref.Light } else { ThemePref.Dark }
-    s.prefs_request = .Some(prefs_text_with(pref, color))
+    s.persist_prefs()
     s.dirty = true
 }
 
@@ -1598,7 +1622,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
         gap: 8.0,
         align: .Center,
     }) { mut v =>
-        icon_button(mut v, t, "open", s.icons.open, "Abrir PDF (Cmd/Ctrl+O)", true, false, BUTTON_BOX, ICON_BOX, Msg.Open)
+        icon_button(mut v, t, "open", s.icons.open, t.lang.pick("Abrir PDF (Cmd/Ctrl+O)", "Open PDF (Cmd/Ctrl+O)"), true, false, BUTTON_BOX, ICON_BOX, Msg.Open)
         divider(mut v, t, "sep_open")
         tab_strip(mut v, t, s)
         v.spacer("push", .Fill, .Fixed(1.0))
@@ -1606,13 +1630,18 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
             search_pill(mut v, s)
             divider(mut v, t, "sep_search")
         }
-        icon_button(mut v, t, "theme", s.icons.theme, if s.light { "Tema escuro" } else { "Tema claro" }, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
-        icon_button(mut v, t, "more", s.icons.more, "Configurações (,)", true, s.settings_open, BUTTON_BOX, ICON_BOX, Msg.OpenSettings)
+        let theme_tip = if s.light {
+            t.lang.pick("Tema escuro", "Dark theme")
+        } else {
+            t.lang.pick("Tema claro", "Light theme")
+        }
+        icon_button(mut v, t, "theme", s.icons.theme, theme_tip, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
+        icon_button(mut v, t, "more", s.icons.more, t.lang.pick("Configurações (,)", "Settings (,)"), true, s.settings_open, BUTTON_BOX, ICON_BOX, Msg.OpenSettings)
     }
 }
 
-fn tab_title(name: str) -> str {
-    if name.is_empty() { return "Sem título".clone() }
+fn tab_title(name: str, lang: Lang) -> str {
+    if name.is_empty() { return lang.pick("Sem título", "Untitled") }
     let total = 0u64
     for _ in name.chars() { total = total + 1u64 }
     if total <= 16u64 { return name.clone() }
@@ -1653,7 +1682,7 @@ fn tab_strip(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
 }
 
 fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool) {
-    let title = tab_title(name)
+    let title = tab_title(name, t.lang)
     let style = v.style(ui.Style {
         bg: if active { .Some(t.fill_1) } else { .Some(t.chrome) },
         border_w: 1.0,
@@ -1694,7 +1723,7 @@ fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, d
                 align: .Center, justify: .Center,
             }) { mut v =>
                 v.on_click(Msg.CloseTab)
-                v.describe(0u8, "Fechar aba (Cmd/Ctrl+W)")
+                v.describe(0u8, t.lang.pick("Fechar aba (Cmd/Ctrl+W)", "Close tab (Cmd/Ctrl+W)"))
                 v.text("tab_close_label", "×", v.style(ui.Style {
                     font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                     color: .Some(t.muted),
@@ -1726,7 +1755,7 @@ fn doc_pill(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
                 w: .Fixed(6.0), h: .Fixed(6.0),
             })
         }
-        v.text("doc_name", fit_filename(s.filename), v.style(ui.Style {
+        v.text("doc_name", fit_filename(s.filename, t.lang), v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, if has_doc { FACE_SEMIBOLD } else { FACE_REGULAR }),
             color: .Some(if has_doc { t.ink } else { t.muted }),
         }))
@@ -1762,12 +1791,12 @@ fn search_pill(mut v: ui.View<Msg>, s: Screen) {
             pad: ui.Insets.xy(2.0, 0.0),
             focus_for: v.scope_id().child("find_input"),
         })
-        v.text_field("find_input", "Buscar no documento", s.find_field, ui.FieldSpec {
+        v.text_field("find_input", t.lang.pick("Buscar no documento", "Find in document"), s.find_field, ui.FieldSpec {
             w: ui.Sizing.Fixed { pt: SEARCH_W },
             h: ui.Sizing.Fixed { pt: 24.0 },
             style: field_st,
         }, find_changed)
-        let status = find_status(s.find_field.value, s.find_current, s.find_hits.len())
+        let status = find_status(s.find_field.value, s.find_current, s.find_hits.len(), t.lang)
         if !status.is_empty() {
             v.text("find_status", status, v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
@@ -1787,7 +1816,7 @@ fn search_pill(mut v: ui.View<Msg>, s: Screen) {
                 justify: .Center,
             }) { mut v =>
                 v.on_click(Msg.FindClose)
-                v.describe(0u8, "Fechar busca (Esc)")
+                v.describe(0u8, t.lang.pick("Fechar busca (Esc)", "Close find (Esc)"))
                 v.text("find_close_label", "×", v.style(ui.Style {
                     font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                     color: .Some(t.muted),
@@ -1816,27 +1845,36 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         divider(mut v, t, "sep_pager")
         zoom_pill(mut v, s, has_doc)
         divider(mut v, t, "sep_zoom")
-        icon_button(mut v, t, "rotate", s.icons.rotate, "Girar página 90° (R)", has_doc, s.rotation != 0u32, BUTTON_BOX, ICON_BOX, Msg.Rotate)
+        icon_button(mut v, t, "rotate", s.icons.rotate, t.lang.pick("Girar página 90° (R)", "Rotate page 90° (R)"), has_doc, s.rotation != 0u32, BUTTON_BOX, ICON_BOX, Msg.Rotate)
         let mode_icon = if s.view_mode is ViewMode.Continuous { s.icons.page_single } else { s.icons.continuous }
-        let mode_tip = if s.view_mode is ViewMode.Continuous { "Página única" } else { "Rolagem contínua" }
+        let mode_tip = if s.view_mode is ViewMode.Continuous {
+            t.lang.pick("Página única", "Single page")
+        } else {
+            t.lang.pick("Rolagem contínua", "Continuous scroll")
+        }
         icon_button(mut v, t, "view_mode", mode_icon, mode_tip, has_doc, s.view_mode is ViewMode.Continuous, BUTTON_BOX, ICON_BOX, Msg.ToggleViewMode)
         divider(mut v, t, "sep_rotate")
         mark_tools(mut v, t, s.icons, has_sel)
         mark_swatches(mut v, t, s)
         if !has_sel {
-            v.text("mark_hint", "Selecione um trecho para marcar", v.style(ui.Style {
+            v.text("mark_hint", t.lang.pick("Selecione um trecho para marcar", "Select text to mark"), v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                 color: .Some(t.faint),
             }))
         }
         v.spacer("push", .Fill, .Fixed(1.0))
-        icon_button(mut v, t, "save", s.icons.save_copy, "Salvar cópia com marcações", s.marks.len() > 0u64, false, BUTTON_BOX, ICON_BOX, Msg.SaveCopy)
+        icon_button(mut v, t, "save", s.icons.save_copy, t.lang.pick("Salvar cópia com marcações", "Save copy with marks"), s.marks.len() > 0u64, false, BUTTON_BOX, ICON_BOX, Msg.SaveCopy)
         let marked = s.is_bookmarked()
-        icon_button(mut v, t, "bookmark", s.icons.bookmark, if marked { "Remover marcador (B)" } else { "Marcar página (B)" }, has_doc, marked, BUTTON_BOX, ICON_BOX, Msg.ToggleBookmark)
-        icon_button(mut v, t, "print", s.icons.print, "Imprimir (Cmd/Ctrl+P)", has_doc, s.print_open, BUTTON_BOX, ICON_BOX, Msg.Print)
+        let mark_tip = if marked {
+            t.lang.pick("Remover marcador (B)", "Remove bookmark (B)")
+        } else {
+            t.lang.pick("Marcar página (B)", "Bookmark page (B)")
+        }
+        icon_button(mut v, t, "bookmark", s.icons.bookmark, mark_tip, has_doc, marked, BUTTON_BOX, ICON_BOX, Msg.ToggleBookmark)
+        icon_button(mut v, t, "print", s.icons.print, t.lang.pick("Imprimir (Cmd/Ctrl+P)", "Print (Cmd/Ctrl+P)"), has_doc, s.print_open, BUTTON_BOX, ICON_BOX, Msg.Print)
         let pages_icon = if s.pages_open { s.icons.pages_active } else { s.icons.pages }
-        icon_button(mut v, t, "pages", pages_icon, "Mostrar ou ocultar páginas", has_doc, s.pages_open, BUTTON_BOX, ICON_BOX, Msg.TogglePages)
-        icon_button(mut v, t, "sign", s.icons.sign, "Ver assinaturas digitais", has_doc, s.sign_open, BUTTON_BOX, ICON_BOX, Msg.Sign)
+        icon_button(mut v, t, "pages", pages_icon, t.lang.pick("Mostrar ou ocultar páginas", "Show or hide pages"), has_doc, s.pages_open, BUTTON_BOX, ICON_BOX, Msg.TogglePages)
+        icon_button(mut v, t, "sign", s.icons.sign, t.lang.pick("Ver assinaturas digitais", "View digital signatures"), has_doc, s.sign_open, BUTTON_BOX, ICON_BOX, Msg.Sign)
     }
 }
 
@@ -1851,7 +1889,7 @@ fn pager_pill(mut v: ui.View<Msg>, s: Screen, has_doc: bool, at_first: bool, at_
         gap: 2.0,
         align: .Center,
     }) { mut v =>
-        icon_button(mut v, t, "prev", s.icons.prev, "Página anterior", !at_first, false, SMALL_BUTTON, 14.0, Msg.PrevPage)
+        icon_button(mut v, t, "prev", s.icons.prev, t.lang.pick("Página anterior", "Previous page"), !at_first, false, SMALL_BUTTON, 14.0, Msg.PrevPage)
         let label = if has_doc { s.labels.titled(s.page) } else { "—" }
         v.text("page_label", label, v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
@@ -1861,7 +1899,7 @@ fn pager_pill(mut v: ui.View<Msg>, s: Screen, has_doc: bool, at_first: bool, at_
             font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
             color: .Some(t.muted),
         }))
-        icon_button(mut v, t, "next", s.icons.next, "Próxima página", !at_last, false, SMALL_BUTTON, 14.0, Msg.NextPage)
+        icon_button(mut v, t, "next", s.icons.next, t.lang.pick("Próxima página", "Next page"), !at_last, false, SMALL_BUTTON, 14.0, Msg.NextPage)
     }
 }
 
@@ -1877,24 +1915,24 @@ fn zoom_pill(mut v: ui.View<Msg>, s: Screen, has_doc: bool) {
         gap: 1.0,
         align: .Center,
     }) { mut v =>
-        icon_button(mut v, t, "zoom_out", s.icons.zoom_out, "Diminuir zoom", has_doc, false, SMALL_BUTTON, 14.0, Msg.ZoomOut)
+        icon_button(mut v, t, "zoom_out", s.icons.zoom_out, t.lang.pick("Diminuir zoom", "Zoom out"), has_doc, false, SMALL_BUTTON, 14.0, Msg.ZoomOut)
         v.text("zoom", label, v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
             color: .Some(if has_doc { t.ink } else { t.muted }),
         }))
-        icon_button(mut v, t, "zoom_in", s.icons.zoom_in, "Aumentar zoom", has_doc, false, SMALL_BUTTON, 14.0, Msg.ZoomIn)
+        icon_button(mut v, t, "zoom_in", s.icons.zoom_in, t.lang.pick("Aumentar zoom", "Zoom in"), has_doc, false, SMALL_BUTTON, 14.0, Msg.ZoomIn)
         divider(mut v, t, "sep_fit")
-        icon_button(mut v, t, "fit_page", s.icons.fit_page, "Ajustar à página", has_doc, false, SMALL_BUTTON, 14.0, Msg.FitPage)
-        icon_button(mut v, t, "fit_width", s.icons.fit_width, "Ajustar à largura", has_doc, false, SMALL_BUTTON, 14.0, Msg.FitWidth)
+        icon_button(mut v, t, "fit_page", s.icons.fit_page, t.lang.pick("Ajustar à página", "Fit page"), has_doc, false, SMALL_BUTTON, 14.0, Msg.FitPage)
+        icon_button(mut v, t, "fit_width", s.icons.fit_width, t.lang.pick("Ajustar à largura", "Fit width"), has_doc, false, SMALL_BUTTON, 14.0, Msg.FitWidth)
     }
 }
 
 fn mark_tools(mut v: ui.View<Msg>, t: Tokens, icons: Icons, has_sel: bool) {
     v.row("mark_tools", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
-        icon_button(mut v, t, "mark_highlight", icons.highlighter, "Destacar (H)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkHighlight)
-        icon_button(mut v, t, "mark_underline", icons.underline, "Sublinhar (U)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkUnderline)
-        icon_button(mut v, t, "mark_strike", icons.strike, "Riscar (S)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkStrikeOut)
-        icon_button(mut v, t, "mark_note", icons.note, "Adicionar nota (N)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkNote)
+        icon_button(mut v, t, "mark_highlight", icons.highlighter, t.lang.pick("Destacar (H)", "Highlight (H)"), has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkHighlight)
+        icon_button(mut v, t, "mark_underline", icons.underline, t.lang.pick("Sublinhar (U)", "Underline (U)"), has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkUnderline)
+        icon_button(mut v, t, "mark_strike", icons.strike, t.lang.pick("Riscar (S)", "Strike out (S)"), has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkStrikeOut)
+        icon_button(mut v, t, "mark_note", icons.note, t.lang.pick("Adicionar nota (N)", "Add note (N)"), has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkNote)
     }
 }
 
@@ -1918,7 +1956,7 @@ fn mark_swatches(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
                 align: .Center, justify: .Center,
             }) { mut v =>
                 v.on_click(Msg.MarkColor { color: .Some(color) })
-                v.describe(if selected { ui.SELECTED } else { 0u8 }, "Cor ${mark_color_label(color)} (${i + 1u64})")
+                v.describe(if selected { ui.SELECTED } else { 0u8 }, "${t.lang.pick("Cor", "Color")} ${mark_color_label(color, t.lang)} (${i + 1u64})")
                 v.rect("swatch", ui.Box { style: dot, w: .Fixed(12.0), h: .Fixed(12.0) })
             }
         }
@@ -1957,7 +1995,7 @@ fn sidebar(mut v: ui.View<Msg>, s: Screen) {
         h: .Fill,
         gap: 10.0,
     }) { mut v =>
-        v.text("side_cap", "NAVEGAÇÃO", v.style(ui.Style {
+        v.text("side_cap", t.lang.pick("NAVEGAÇÃO", "NAVIGATION"), v.style(ui.Style {
             font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
             color: .Some(t.muted),
         }))
@@ -1980,9 +2018,9 @@ fn side_tabs(mut v: ui.View<Msg>, s: Screen) {
         gap: 2.0,
         align: .Center,
     }) { mut v =>
-        side_tab(mut v, t, "pages_tab", "Páginas", s.side_tab == 0u64, 0u64)
-        side_tab(mut v, t, "outline_tab", "Sumário", s.side_tab == 1u64, 1u64)
-        side_tab(mut v, t, "marks_tab", "Marcações", s.side_tab == 2u64, 2u64)
+        side_tab(mut v, t, "pages_tab", t.lang.pick("Páginas", "Pages"), s.side_tab == 0u64, 0u64)
+        side_tab(mut v, t, "outline_tab", t.lang.pick("Sumário", "Outline"), s.side_tab == 1u64, 1u64)
+        side_tab(mut v, t, "marks_tab", t.lang.pick("Marcações", "Marks"), s.side_tab == 2u64, 2u64)
     }
 }
 
@@ -2027,7 +2065,7 @@ fn thumb_list(mut v: ui.View<Msg>, s: Screen) {
 
 fn bookmark_list(mut v: ui.View<Msg>, t: Tokens, s: Screen, marks: Vec<BookmarkEntry>) {
     v.col("bookmark_section", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        v.text("bookmarks_cap", "MARCADORES", v.style(ui.Style {
+        v.text("bookmarks_cap", t.lang.pick("MARCADORES", "BOOKMARKS"), v.style(ui.Style {
             font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
             color: .Some(t.muted),
         }))
@@ -2061,8 +2099,8 @@ fn bookmark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, entry: BookmarkEntry)
         align: .Center,
     }) { mut v =>
         v.on_click(Msg.OpenPage { index: entry.page })
-        v.describe(if selected { ui.SELECTED } else { 0u8 }, "Marcador página ${page_label}")
-        v.text("bookmark_page", "Página ${page_label}", v.style(ui.Style {
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, t.lang.pick("Marcador página ${page_label}", "Bookmark page ${page_label}"))
+        v.text("bookmark_page", t.lang.pick("Página ${page_label}", "Page ${page_label}"), v.style(ui.Style {
             font: ui.Font.sized(SMALL_PT, if selected { FACE_SEMIBOLD } else { FACE_MEDIUM }),
             color: .Some(if selected { t.ink } else { t.muted }),
         }))
@@ -2083,7 +2121,7 @@ fn bookmark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, entry: BookmarkEntry)
             align: .Center, justify: .Center,
         }) { mut v =>
             v.on_click(Msg.DeleteBookmark { page: entry.page })
-            v.describe(0u8, "Remover marcador")
+            v.describe(0u8, t.lang.pick("Remover marcador", "Remove bookmark"))
             v.text("bookmark_delete_label", "×", v.style(ui.Style {
                 font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                 color: .Some(t.muted),
@@ -2113,7 +2151,7 @@ fn thumb_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
         pad: ui.Insets.xy(0.0, 4.0),
     }) { mut v =>
         v.on_click(Msg.OpenPage { index })
-        v.describe(if selected { ui.SELECTED } else { 0u8 }, "Página ${label}")
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, t.lang.pick("Página ${label}", "Page ${label}"))
         v.col("sheet", ui.Box {
             style: sheet,
             w: .Fixed(THUMB_SHEET_W),
@@ -2144,7 +2182,7 @@ fn outline_list(mut v: ui.View<Msg>, s: Screen) {
         v.col("outline_empty", ui.Box {
             w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0),
         }) { mut v =>
-            v.text("outline_empty_label", "Este documento não tem sumário.", v.style(ui.Style {
+            v.text("outline_empty_label", t.lang.pick("Este documento não tem sumário.", "This document has no outline."), v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
@@ -2184,7 +2222,7 @@ fn marks_list(mut v: ui.View<Msg>, s: Screen) {
         v.col("marks_empty", ui.Box {
             w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0),
         }) { mut v =>
-            v.text("marks_empty_label", "Nenhuma marcação nesta sessão.", v.style(ui.Style {
+            v.text("marks_empty_label", t.lang.pick("Nenhuma marcação nesta sessão.", "No marks in this session."), v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
@@ -2217,9 +2255,9 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
         v.col("mark_body", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
             if mark.kind is MarkKind.Note {
                 v.on_click(Msg.EditNote { index })
-                v.describe(0u8, "Editar nota")
+                v.describe(0u8, t.lang.pick("Editar nota", "Edit note"))
             }
-            v.text("mark_kind", mark_kind_label(mark.kind), v.style(ui.Style {
+            v.text("mark_kind", mark_kind_label(mark.kind, t.lang), v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                 color: .Some(t.ink),
             }))
@@ -2245,7 +2283,7 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
             align: .Center, justify: .Center,
         }) { mut v =>
             v.on_click(Msg.DeleteMark { index })
-            v.describe(0u8, "Remover marcação")
+            v.describe(0u8, t.lang.pick("Remover marcação", "Remove mark"))
             v.text("mark_delete_label", "×", v.style(ui.Style {
                 font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                 color: .Some(t.muted),
@@ -2288,7 +2326,7 @@ fn open_modal(mut v: ui.View<Msg>, s: Screen) {
             }) { mut v =>
                 bind_open_keys(mut v)
                 v.describe_dialog()
-                v.text("open_title", "Abrir PDF", v.style(ui.Style {
+                v.text("open_title", t.lang.pick("Abrir PDF", "Open PDF"), v.style(ui.Style {
                     font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                     color: .Some(t.ink),
                 }))
@@ -2323,10 +2361,15 @@ fn bind_confirm_keys(mut v: ui.View<Msg>) {
 fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
     let t = s.tokens
     let count = s.marks.len()
-    let (what, them) = if count == 1u64 {
-        ("1 marcação".clone(), "mantê-la".clone())
+    let what = if count == 1u64 {
+        t.lang.pick("1 marcação", "1 mark")
     } else {
-        ("${count} marcações", "mantê-las")
+        t.lang.pick("${count} marcações", "${count} marks")
+    }
+    let them = if count == 1u64 {
+        t.lang.pick("mantê-la", "keep it")
+    } else {
+        t.lang.pick("mantê-las", "keep them")
     }
     let overlay = v.style(ui.Style {
         overlay: true
@@ -2360,11 +2403,11 @@ fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
             }) { mut v =>
                 bind_confirm_keys(mut v)
                 v.describe_dialog()
-                v.text("confirm_title", "Descartar marcações?", v.style(ui.Style {
+                v.text("confirm_title", t.lang.pick("Descartar marcações?", "Discard marks?"), v.style(ui.Style {
                     font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                     color: .Some(t.ink),
                 }))
-                v.text("confirm_detail", "Abrir outro PDF descarta ${what} desta sessão. Salve uma cópia antes se quiser ${them}.", v.style(ui.Style {
+                v.text("confirm_detail", t.lang.pick("Abrir outro PDF descarta ${what} desta sessão. Salve uma cópia antes se quiser ${them}.", "Opening another PDF discards ${what} from this session. Save a copy first if you want to ${them}."), v.style(ui.Style {
                     font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                     color: .Some(t.muted),
                 }))
@@ -2387,8 +2430,8 @@ fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
                         justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.CancelOpen)
-                        v.describe(0u8, "Cancelar")
-                        v.text("confirm_cancel_label", "Cancelar", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Cancelar", "Cancel"))
+                        v.text("confirm_cancel_label", t.lang.pick("Cancelar", "Cancel"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
@@ -2408,8 +2451,8 @@ fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
                         justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.ConfirmOpen)
-                        v.describe(0u8, "Descartar e abrir")
-                        v.text("confirm_discard_label", "Descartar e abrir", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Descartar e abrir", "Discard and open"))
+                        v.text("confirm_discard_label", t.lang.pick("Descartar e abrir", "Discard and open"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.page),
                         }))
@@ -2469,7 +2512,7 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
             }) { mut v =>
                 bind_note_keys(mut v)
                 v.describe_dialog()
-                v.text("note_title", if editing { "Editar nota" } else { "Nova nota" }, v.style(ui.Style {
+                v.text("note_title", if editing { t.lang.pick("Editar nota", "Edit note") } else { t.lang.pick("Nova nota", "New note") }, v.style(ui.Style {
                     font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                     color: .Some(t.ink),
                 }))
@@ -2489,7 +2532,7 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                     pad: ui.Insets.xy(8.0, 0.0),
                     focus_for: v.scope_id().child("note_input"),
                 })
-                v.text_field("note_input", "Escreva uma nota…", s.note_field, ui.FieldSpec {
+                v.text_field("note_input", t.lang.pick("Escreva uma nota…", "Write a note…"), s.note_field, ui.FieldSpec {
                     w: ui.Sizing.Fill,
                     h: ui.Sizing.Fixed { pt: 32.0 },
                     style: field_st,
@@ -2497,7 +2540,7 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("note_actions", ui.Box {
                     w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                 }) { mut v =>
-                    v.text("note_hint", "Enter salvar · Esc cancelar", v.style(ui.Style {
+                    v.text("note_hint", t.lang.pick("Enter salvar · Esc cancelar", "Enter to save · Esc to cancel"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                         color: .Some(t.faint),
                     }))
@@ -2517,8 +2560,8 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                         justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.NoteCancel)
-                        v.describe(0u8, "Cancelar")
-                        v.text("note_cancel_label", "Cancelar", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Cancelar", "Cancel"))
+                        v.text("note_cancel_label", t.lang.pick("Cancelar", "Cancel"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
@@ -2538,8 +2581,8 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                         justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.NoteSave)
-                        v.describe(0u8, "Salvar nota")
-                        v.text("note_save_label", "Salvar", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Salvar nota", "Save note"))
+                        v.text("note_save_label", t.lang.pick("Salvar", "Save"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.accent_contrast),
                         }))
@@ -2556,13 +2599,13 @@ fn bind_settings_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 44u32 }, plain, Msg.SettingsClose)
 }
 
-fn settings_theme_button(
+fn settings_segment_button(
     mut v: ui.View<Msg>,
     t: Tokens,
     key: str,
     label: str,
-    light: bool,
     selected: bool,
+    move msg: Msg,
 ) {
     let style = v.style(ui.Style {
         bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
@@ -2574,15 +2617,48 @@ fn settings_theme_button(
     })
     v.row(key, ui.Box {
         style: style,
-        w: .Fixed(198.0),
+        w: .Fill,
         h: .Fixed(30.0),
         align: .Center,
         justify: .Center,
     }) { mut v =>
-        v.on_click(Msg.SetTheme { light })
+        v.on_click(move msg)
         v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
-        v.text("theme_choice_label", label, v.style(ui.Style {
+        v.text("segment_label", label, v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            color: .Some(if selected { t.accent } else { t.ink }),
+        }))
+    }
+}
+
+fn settings_text_button(
+    mut v: ui.View<Msg>,
+    t: Tokens,
+    key: str,
+    label: str,
+    selected: bool,
+    move msg: Msg,
+) {
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
+        border_w: 1.0,
+        border: .Some(if selected { t.accent } else { t.line }),
+        hover_bg: .Some(t.hover),
+        pressed_bg: .Some(t.line),
+        radius: 7.0,
+    })
+    v.row(key, ui.Box {
+        style: style,
+        w: .Hug,
+        h: .Fixed(28.0),
+        pad: ui.Insets.xy(12.0, 0.0),
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
+        v.text("text_button_label", label, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
             color: .Some(if selected { t.accent } else { t.ink }),
         }))
     }
@@ -2594,8 +2670,8 @@ fn settings_swatch(mut v: ui.View<Msg>, t: Tokens, index: u64, color: Option<Mar
         .None => t.fill_3,
     }
     let description = match color {
-        .Some(c) => "Cor ${mark_color_label(c)}",
-        .None => "Cor automática (padrão por tipo)",
+        .Some(c) => "${t.lang.pick("Cor", "Color")} ${mark_color_label(c, t.lang)}",
+        .None => t.lang.pick("Cor automática (padrão por tipo)", "Automatic color (per-kind default)"),
     }
     let style = v.style(ui.Style {
         bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
@@ -2684,7 +2760,7 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("settings_header", ui.Box {
                     w: .Fill, h: .Hug, align: .Center,
                 }) { mut v =>
-                    v.text("settings_title", "Configurações", v.style(ui.Style {
+                    v.text("settings_title", t.lang.pick("Configurações", "Settings"), v.style(ui.Style {
                         font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                         color: .Some(t.ink),
                     }))
@@ -2699,31 +2775,73 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.SettingsClose)
-                        v.describe(0u8, "Fechar configurações (Esc)")
+                        v.describe(0u8, t.lang.pick("Fechar configurações (Esc)", "Close settings (Esc)"))
                         v.text("settings_close_label", "×", v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.muted),
                         }))
                     }
                 }
+                v.scroll("settings_body", ui.Box {
+                    w: .Fill, h: .Fixed(SETTINGS_BODY_H), gap: 12.0,
+                }) { mut v =>
                 v.col("settings_appearance", ui.Box {
                     w: .Fill, h: .Hug, gap: 6.0,
                 }) { mut v =>
-                    v.text("settings_appearance_label", "APARÊNCIA", v.style(ui.Style {
+                    v.text("settings_appearance_label", t.lang.pick("APARÊNCIA", "APPEARANCE"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                         color: .Some(t.muted),
                     }))
                     v.row("settings_theme_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 6.0, align: .Center,
                     }) { mut v =>
-                        settings_theme_button(mut v, t, "theme_dark", "Escuro", false, !s.light)
-                        settings_theme_button(mut v, t, "theme_light", "Claro", true, s.light)
+                        settings_segment_button(mut v, t, "theme_light", t.lang.pick("Claro", "Light"), s.theme_pref is ThemePref.Light, Msg.SetThemePref { pref: ThemePref.Light })
+                        settings_segment_button(mut v, t, "theme_dark", t.lang.pick("Escuro", "Dark"), s.theme_pref is ThemePref.Dark, Msg.SetThemePref { pref: ThemePref.Dark })
+                        settings_segment_button(mut v, t, "theme_system", t.lang.pick("Sistema", "System"), s.theme_pref is ThemePref.System, Msg.SetThemePref { pref: ThemePref.System })
+                    }
+                }
+                v.col("settings_reading", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
+                }) { mut v =>
+                    v.text("settings_reading_label", t.lang.pick("LEITURA", "READING"), v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    v.row("settings_reading_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                    }) { mut v =>
+                        v.text("settings_continuous_label", t.lang.pick("Rolagem contínua", "Continuous scroll"), v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.ink),
+                        }))
+                        v.spacer("settings_reading_push", .Fill, .Fixed(1.0))
+                        let continuous = s.view_mode is ViewMode.Continuous
+                        let state_text = if continuous {
+                            t.lang.pick("Ativada", "On")
+                        } else {
+                            t.lang.pick("Desativada", "Off")
+                        }
+                        settings_text_button(mut v, t, "settings_continuous", state_text, continuous, Msg.ToggleViewMode)
+                    }
+                }
+                v.col("settings_language", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
+                }) { mut v =>
+                    v.text("settings_language_label", t.lang.pick("IDIOMA", "LANGUAGE"), v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    v.row("settings_language_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                    }) { mut v =>
+                        settings_segment_button(mut v, t, "lang_pt", "Português", s.lang is Lang.Pt, Msg.SetLang { lang: Lang.Pt })
+                        settings_segment_button(mut v, t, "lang_en", "English", s.lang is Lang.En, Msg.SetLang { lang: Lang.En })
                     }
                 }
                 v.col("settings_marks", ui.Box {
                     w: .Fill, h: .Hug, gap: 6.0,
                 }) { mut v =>
-                    v.text("settings_marks_label", "MARCAÇÕES", v.style(ui.Style {
+                    v.text("settings_marks_label", t.lang.pick("MARCAÇÕES", "MARKS"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                         color: .Some(t.muted),
                     }))
@@ -2737,35 +2855,71 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         }
                     }
                     let color_text = match s.mark_color {
-                        .Some(c) => "Cor padrão: ${mark_color_label(c)}",
-                        .None => "Cor padrão: automática por tipo",
+                        .Some(c) => "${t.lang.pick("Cor padrão", "Default color")}: ${mark_color_label(c, t.lang)}",
+                        .None => t.lang.pick("Cor padrão: automática por tipo", "Default color: automatic per kind"),
                     }
                     v.text("settings_color_value", color_text, v.style(ui.Style {
                         font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                         color: .Some(t.muted),
                     }))
                 }
-                v.col("settings_shortcuts", ui.Box {
-                    w: .Fill, h: .Hug, gap: 3.0,
+                v.col("settings_recovery", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
                 }) { mut v =>
-                    v.text("settings_shortcuts_label", "ATALHOS", v.style(ui.Style {
+                    v.text("settings_recovery_label", t.lang.pick("RECUPERAÇÃO", "RECOVERY"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                         color: .Some(t.muted),
                     }))
-                    settings_shortcut_row(mut v, t, "shortcut_open", "Abrir PDF", "Cmd/Ctrl+O")
-                    settings_shortcut_row(mut v, t, "shortcut_find", "Buscar no documento", "Cmd/Ctrl+F")
-                    settings_shortcut_row(mut v, t, "shortcut_tabs", "Nova aba · fechar aba · trocar", "Cmd/Ctrl+T/W · Ctrl+Tab")
-                    settings_shortcut_row(mut v, t, "shortcut_save", "Salvar cópia · exportar Markdown", "Cmd/Ctrl+S/E")
-                    settings_shortcut_row(mut v, t, "shortcut_history", "Desfazer · refazer marcação", "Z · Shift+Z")
-                    settings_shortcut_row(mut v, t, "shortcut_marks", "Destacar · sublinhar · riscar · nota", "H · U · S · N")
-                    settings_shortcut_row(mut v, t, "shortcut_page", "Girar página · marcar página", "R · B")
-                    settings_shortcut_row(mut v, t, "shortcut_print", "Imprimir documento", "Cmd/Ctrl+P")
-                    settings_shortcut_row(mut v, t, "shortcut_palette", "Paleta de comandos", "Cmd/Ctrl+K")
+                    if s.settings_forget_ask {
+                        v.text("settings_forget_prompt", t.lang.pick(
+                            "Apaga os diários sem sessão aberta. As marcações não salvas neles somem.",
+                            "Deletes journals with no open session. Their unsaved marks are lost.",
+                        ), v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                        v.row("settings_forget_actions", ui.Box {
+                            w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                        }) { mut v =>
+                            settings_text_button(mut v, t, "settings_forget_cancel", t.lang.pick("Cancelar", "Cancel"), false, Msg.ForgetRecoveryCancel)
+                            settings_text_button(mut v, t, "settings_forget_confirm", t.lang.pick("Esquecer", "Forget"), true, Msg.ForgetRecoveryConfirm)
+                        }
+                    } else {
+                        v.row("settings_forget_row", ui.Box {
+                            w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                        }) { mut v =>
+                            settings_text_button(mut v, t, "settings_forget", t.lang.pick("Esquecer diários de recuperação…", "Forget recovery journals…"), false, Msg.ForgetRecoveryAsk)
+                        }
+                    }
+                    if s.settings_note is .Some(note) {
+                        v.text("settings_recovery_note", note, v.style(ui.Style {
+                            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                            color: .Some(t.green),
+                        }))
+                    }
+                }
+                v.col("settings_shortcuts", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                }) { mut v =>
+                    v.text("settings_shortcuts_label", t.lang.pick("ATALHOS", "SHORTCUTS"), v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    settings_shortcut_row(mut v, t, "shortcut_open", t.lang.pick("Abrir PDF", "Open PDF"), "Cmd/Ctrl+O")
+                    settings_shortcut_row(mut v, t, "shortcut_find", t.lang.pick("Buscar no documento", "Find in document"), "Cmd/Ctrl+F")
+                    settings_shortcut_row(mut v, t, "shortcut_tabs", t.lang.pick("Nova aba · fechar aba · trocar", "New tab · close tab · switch"), "Cmd/Ctrl+T/W · Ctrl+Tab")
+                    settings_shortcut_row(mut v, t, "shortcut_save", t.lang.pick("Salvar cópia · exportar Markdown", "Save copy · export Markdown"), "Cmd/Ctrl+S/E")
+                    settings_shortcut_row(mut v, t, "shortcut_history", t.lang.pick("Desfazer · refazer marcação", "Undo · redo mark"), "Z · Shift+Z")
+                    settings_shortcut_row(mut v, t, "shortcut_marks", t.lang.pick("Destacar · sublinhar · riscar · nota", "Highlight · underline · strike · note"), "H · U · S · N")
+                    settings_shortcut_row(mut v, t, "shortcut_page", t.lang.pick("Girar página · marcar página", "Rotate page · bookmark page"), "R · B")
+                    settings_shortcut_row(mut v, t, "shortcut_print", t.lang.pick("Imprimir documento", "Print document"), "Cmd/Ctrl+P")
+                    settings_shortcut_row(mut v, t, "shortcut_palette", t.lang.pick("Paleta de comandos", "Command palette"), "Cmd/Ctrl+K")
+                }
                 }
                 v.row("settings_footer", ui.Box {
                     w: .Fill, h: .Hug, align: .Center,
                 }) { mut v =>
-                    v.text("settings_hint", "Alterações salvas automaticamente", v.style(ui.Style {
+                    v.text("settings_hint", t.lang.pick("Alterações salvas automaticamente", "Changes saved automatically"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                         color: .Some(t.faint),
                     }))
@@ -2782,8 +2936,8 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.SettingsClose)
-                        v.describe(0u8, "Fechar configurações")
-                        v.text("settings_done_label", "Fechar", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Fechar configurações", "Close settings"))
+                        v.text("settings_done_label", t.lang.pick("Fechar", "Close"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.accent_contrast),
                         }))
@@ -2853,7 +3007,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                     pad: ui.Insets.xy(8.0, 0.0),
                     focus_for: v.scope_id().child("palette_input"),
                 })
-                v.text_field("palette_input", "Buscar comando, página, sumário ou marcador…", s.palette_field, ui.FieldSpec {
+                v.text_field("palette_input", t.lang.pick("Buscar comando, página, sumário ou marcador…", "Search command, page, outline or bookmark…"), s.palette_field, ui.FieldSpec {
                     w: ui.Sizing.Fill,
                     h: ui.Sizing.Fixed { pt: 32.0 },
                     style: field_st,
@@ -2862,7 +3016,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.col("palette_empty", ui.Box {
                         w: .Fill, h: .Fixed(60.0), align: .Center, justify: .Center,
                     }) { mut v =>
-                        v.text("palette_empty_label", "Nenhum comando encontrado.", v.style(ui.Style {
+                        v.text("palette_empty_label", t.lang.pick("Nenhum comando encontrado.", "No commands found."), v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
@@ -2905,7 +3059,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("palette_footer", ui.Box {
                     w: .Fill, h: .Hug, align: .Center,
                 }) { mut v =>
-                    v.text("palette_hint", "↑/↓ navegar · Enter executar · Esc fechar", v.style(ui.Style {
+                    v.text("palette_hint", t.lang.pick("↑/↓ navegar · Enter executar · Esc fechar", "↑/↓ navigate · Enter run · Esc close"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                         color: .Some(t.faint),
                     }))
@@ -2929,9 +3083,9 @@ fn open_list(mut v: ui.View<Msg>, s: Screen) {
     let count = s.open_entries.len()
     if count == 0u64 {
         let message = if s.open_list_request is .Some(_) {
-            "Carregando…"
+            t.lang.pick("Carregando…", "Loading…")
         } else {
-            "Nenhum PDF encontrado nesta pasta."
+            t.lang.pick("Nenhum PDF encontrado nesta pasta.", "No PDFs found in this folder.")
         }
         v.col("open_empty", ui.Box {
             w: .Fill, h: .Fixed(OPEN_LIST_H), align: .Center, justify: .Center,
@@ -2983,7 +3137,7 @@ fn open_footer(mut v: ui.View<Msg>, t: Tokens) {
     v.row("open_footer", ui.Box {
         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
     }) { mut v =>
-        v.text("open_hint", "↑/↓ navegar · Enter abrir · Esc fechar", v.style(ui.Style {
+        v.text("open_hint", t.lang.pick("↑/↓ navegar · Enter abrir · Esc fechar", "↑/↓ navigate · Enter open · Esc close"), v.style(ui.Style {
             font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
             color: .Some(t.faint),
         }))
@@ -3003,7 +3157,7 @@ fn open_footer(mut v: ui.View<Msg>, t: Tokens) {
             justify: .Center,
         }) { mut v =>
             v.on_click(Msg.OpenCancel)
-            v.text("open_cancel_label", "Cancelar", v.style(ui.Style {
+            v.text("open_cancel_label", t.lang.pick("Cancelar", "Cancel"), v.style(ui.Style {
                 font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                 color: .Some(t.ink),
             }))
@@ -3026,7 +3180,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
             w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0,
             pad: ui.Insets.xy(STAGE_PAD, STAGE_PAD),
         }) { mut v =>
-            v.text("error_title", "Não foi possível abrir o arquivo", v.style(ui.Style {
+            v.text("error_title", t.lang.pick("Não foi possível abrir o arquivo", "Could not open the file"), v.style(ui.Style {
                 font: ui.Font.sized(TITLE_PT, FACE_SEMIBOLD),
                 color: .Some(t.ink),
             }))
@@ -3034,7 +3188,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                 font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
-            primary_button(mut v, t, "error_open", "Abrir PDF", Msg.Open)
+            primary_button(mut v, t, "error_open", t.lang.pick("Abrir PDF", "Open PDF"), Msg.Open)
         }
         return
     }
@@ -3043,15 +3197,15 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
             w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0,
             pad: ui.Insets.xy(STAGE_PAD, STAGE_PAD),
         }) { mut v =>
-            v.text("empty_title", "Nenhum PDF aberto", v.style(ui.Style {
+            v.text("empty_title", t.lang.pick("Nenhum PDF aberto", "No PDF open"), v.style(ui.Style {
                 font: ui.Font.sized(TITLE_PT, FACE_SEMIBOLD),
                 color: .Some(t.ink),
             }))
-            v.text("empty_hint", "Abra um arquivo para ler, anotar e imprimir", v.style(ui.Style {
+            v.text("empty_hint", t.lang.pick("Abra um arquivo para ler, anotar e imprimir", "Open a file to read, annotate and print"), v.style(ui.Style {
                 font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
-            primary_button(mut v, t, "empty_open", "Abrir PDF", Msg.Open)
+            primary_button(mut v, t, "empty_open", t.lang.pick("Abrir PDF", "Open PDF"), Msg.Open)
             recents_list(mut v, t, s)
         }
         return
@@ -3092,7 +3246,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                     v.on_input(|move e| page_input(move e, dragging, page))
                 }
             } else {
-                v.text("pending", "Renderizando…", v.style(ui.Style {
+                v.text("pending", t.lang.pick("Renderizando…", "Rendering…"), v.style(ui.Style {
                     font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                     color: .Some(t.muted),
                 }))
@@ -3106,7 +3260,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
     let area = stage_size(window, s.sidebar_visible())
     let layouts = s.page_layouts()
     if layouts.len() == 0u64 {
-        v.text("pending", "Renderizando…", v.style(ui.Style {
+        v.text("pending", t.lang.pick("Renderizando…", "Rendering…"), v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
             color: .Some(t.muted),
         }))
@@ -3159,7 +3313,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
                     if ready {
                         v.image("page", ui.Size { w: layout.width, h: layout.height }, s.page_images[i].image)
                     } else {
-                        v.text("pending", "Renderizando…", v.style(ui.Style {
+                        v.text("pending", t.lang.pick("Renderizando…", "Rendering…"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
@@ -3181,7 +3335,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
 fn recents_list(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
     if s.recents.is_empty() { return }
     v.col("recents", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
-        v.text("recents_cap", "RECENTES", v.style(ui.Style {
+        v.text("recents_cap", t.lang.pick("RECENTES", "RECENT"), v.style(ui.Style {
             font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
             color: .Some(t.muted),
         }))
@@ -3202,7 +3356,7 @@ fn recent_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
         align: .Center,
     }) { mut v =>
         v.on_click(Msg.OpenRecent { index })
-        v.describe(0u8, "Abrir ${name}")
+        v.describe(0u8, t.lang.pick("Abrir ${name}", "Open ${name}"))
         v.text("recent_name", name, v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
             color: .Some(t.ink),
@@ -3242,7 +3396,7 @@ fn status_bar(mut v: ui.View<Msg>, s: Screen) {
                 color: .Some(t.muted),
             }))
         } else {
-            v.text("status_idle", "Nenhum documento aberto", v.style(ui.Style {
+            v.text("status_idle", t.lang.pick("Nenhum documento aberto", "No document open"), v.style(ui.Style {
                 font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
@@ -3311,7 +3465,7 @@ fn primary_button(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, move msg
 }
 
 fn status_page_text(s: Screen) -> str {
-    "Página ${s.labels.titled(s.page)} de ${s.page_count()}"
+    s.lang.pick("Página ${s.labels.titled(s.page)} de ${s.page_count()}", "Page ${s.labels.titled(s.page)} of ${s.page_count()}")
 }
 
 /// `<dir>/<stem>-marcado.pdf` for the document at `path`.
@@ -3348,14 +3502,14 @@ fn status_marks_text(s: Screen) -> str {
     if !text.is_empty() {
         let n = 0u64
         for _ in text.chars() { n = n + 1u64 }
-        return "Seleção: ${n} caracteres"
+        return s.lang.pick("Seleção: ${n} caracteres", "Selection: ${n} characters")
     }
-    if s.marks.len() > 0u64 { return "Marcações: ${s.marks.len()}" }
-    "Marcação: nenhuma"
+    if s.marks.len() > 0u64 { return s.lang.pick("Marcações: ${s.marks.len()}", "Marks: ${s.marks.len()}") }
+    s.lang.pick("Marcação: nenhuma", "Marks: none")
 }
 
-pub fn fit_filename(name: str) -> str {
-    if name.is_empty() { return "Nenhum PDF aberto" }
+pub fn fit_filename(name: str, lang: Lang) -> str {
+    if name.is_empty() { return lang.pick("Nenhum PDF aberto", "No PDF open") }
     let total = 0u64
     for _ in name.chars() { total = total + 1u64 }
     if total <= 28u64 { return name.clone() }
@@ -3378,12 +3532,12 @@ fn mark_ui_color(c: sumi.Rgba) -> ui.Color {
     ui.Color.srgb(c.r, c.g, c.b, 1.0)
 }
 
-fn mark_kind_label(kind: MarkKind) -> str {
+fn mark_kind_label(kind: MarkKind, lang: Lang) -> str {
     match kind {
-        MarkKind.Highlight => "Destaque",
-        MarkKind.Underline => "Sublinhado",
-        MarkKind.StrikeOut => "Riscado",
-        MarkKind.Note => "Nota",
+        MarkKind.Highlight => lang.pick("Destaque", "Highlight"),
+        MarkKind.Underline => lang.pick("Sublinhado", "Underline"),
+        MarkKind.StrikeOut => lang.pick("Riscado", "Strikeout"),
+        MarkKind.Note => lang.pick("Nota", "Note"),
     }
 }
 
@@ -3397,12 +3551,12 @@ fn mark_preview(mark: Mark) -> str {
     mark_snippet(mark.text, MARK_TEXT_CAP)
 }
 
-fn mark_color_label(c: MarkColor) -> str {
+fn mark_color_label(c: MarkColor, lang: Lang) -> str {
     match c {
-        MarkColor.Yellow => "amarela",
-        MarkColor.Blue => "azul",
-        MarkColor.Green => "verde",
-        MarkColor.Red => "vermelha",
-        MarkColor.Orange => "laranja",
+        MarkColor.Yellow => lang.pick("amarela", "yellow"),
+        MarkColor.Blue => lang.pick("azul", "blue"),
+        MarkColor.Green => lang.pick("verde", "green"),
+        MarkColor.Red => lang.pick("vermelha", "red"),
+        MarkColor.Orange => lang.pick("laranja", "orange"),
     }
 }

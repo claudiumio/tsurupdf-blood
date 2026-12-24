@@ -60,14 +60,14 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("sign_header", ui.Box {
                     w: .Fill, h: .Hug, align: .Center,
                 }) { mut v =>
-                    v.text("sign_title", "Assinaturas digitais", v.style(ui.Style {
+                    v.text("sign_title", t.lang.pick("Assinaturas digitais", "Digital signatures"), v.style(ui.Style {
                         font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
                         color: .Some(t.ink),
                     }))
                     v.spacer("sign_header_push", .Fill, .Fixed(1.0))
-                    modal_close_button(mut v, t, "sign_close", "Fechar assinaturas (Esc)", Msg.SignClose)
+                    modal_close_button(mut v, t, "sign_close", t.lang.pick("Fechar assinaturas (Esc)", "Close signatures (Esc)"), Msg.SignClose)
                 }
-                v.text("sign_subtitle", "Verificação local do CMS anexado ao PDF; a cadeia do certificado não é validada.", v.style(ui.Style {
+                v.text("sign_subtitle", t.lang.pick("Verificação local do CMS anexado ao PDF; a cadeia do certificado não é validada.", "Local verification of the CMS attached to the PDF; the certificate chain is not validated."), v.style(ui.Style {
                     font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                     color: .Some(t.muted),
                 }))
@@ -75,7 +75,7 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.col("sign_loading_box", ui.Box {
                         w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center,
                     }) { mut v =>
-                        v.text("sign_loading", "Verificando assinaturas…", v.style(ui.Style {
+                        v.text("sign_loading", t.lang.pick("Verificando assinaturas…", "Verifying signatures…"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
@@ -93,11 +93,11 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.col("sign_empty", ui.Box {
                         w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center, gap: 4.0,
                     }) { mut v =>
-                        v.text("sign_empty_title", "Nenhuma assinatura digital neste PDF.", v.style(ui.Style {
+                        v.text("sign_empty_title", t.lang.pick("Nenhuma assinatura digital neste PDF.", "No digital signature in this PDF."), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
-                        v.text("sign_empty_hint", "O arquivo não contém campos /ByteRange e /Contents assinados.", v.style(ui.Style {
+                        v.text("sign_empty_hint", t.lang.pick("O arquivo não contém campos /ByteRange e /Contents assinados.", "The file has no signed /ByteRange and /Contents fields."), v.style(ui.Style {
                             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
@@ -125,7 +125,7 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                                 h: .Hug,
                                 gap: 4.0,
                             }) { mut v =>
-                                v.describe(0u8, "Assinatura de ${row.signer}")
+                                v.describe(0u8, t.lang.pick("Assinatura de ${row.signer}", "Signature by ${row.signer}"))
                                 v.row("sign_row_head_${i}", ui.Box {
                                     w: .Fill, h: .Hug, align: .Center, gap: 8.0,
                                 }) { mut v =>
@@ -150,7 +150,7 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                                         pad: ui.Insets.xy(7.0, 0.0),
                                         align: .Center, justify: .Center,
                                     }) { mut v =>
-                                        v.text("sign_badge_label", signature_verdict_label(row.verdict), v.style(ui.Style {
+                                        v.text("sign_badge_label", signature_verdict_label(row.verdict, t.lang), v.style(ui.Style {
                                             font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                                             color: .Some(sign_badge_color(t, row.verdict)),
                                         }))
@@ -165,7 +165,7 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                                     color: .Some(t.faint),
                                 }))
                                 if !row.detail.is_empty() {
-                                    v.text("sign_detail", "Detalhe técnico: ${row.detail}", v.style(ui.Style {
+                                    v.text("sign_detail", t.lang.pick("Detalhe técnico: ${row.detail}", "Technical detail: ${row.detail}"), v.style(ui.Style {
                                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                                         color: .Some(t.faint),
                                     }))
@@ -177,7 +177,7 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("sign_footer", ui.Box {
                     w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                 }) { mut v =>
-                    v.text("sign_hint", "OpenSSL local · sem consulta de revogação", v.style(ui.Style {
+                    v.text("sign_hint", t.lang.pick("OpenSSL local · sem consulta de revogação", "Local OpenSSL · no revocation check"), v.style(ui.Style {
                         font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                         color: .Some(t.faint),
                     }))
@@ -195,8 +195,8 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         if !s.sign_loading { v.on_click(Msg.SignRefresh) }
-                        v.describe(if s.sign_loading { ui.DISABLED } else { 0u8 }, "Verificar novamente")
-                        v.text("sign_refresh_label", "Reverificar", v.style(ui.Style {
+                        v.describe(if s.sign_loading { ui.DISABLED } else { 0u8 }, t.lang.pick("Verificar novamente", "Verify again"))
+                        v.text("sign_refresh_label", t.lang.pick("Reverificar", "Reverify"), v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
                         }))
@@ -213,8 +213,8 @@ fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
                         align: .Center, justify: .Center,
                     }) { mut v =>
                         v.on_click(Msg.SignClose)
-                        v.describe(0u8, "Fechar assinaturas")
-                        v.text("sign_done_label", "Fechar", v.style(ui.Style {
+                        v.describe(0u8, t.lang.pick("Fechar assinaturas", "Close signatures"))
+                        v.text("sign_done_label", t.lang.pick("Fechar", "Close"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.accent_contrast),
                         }))

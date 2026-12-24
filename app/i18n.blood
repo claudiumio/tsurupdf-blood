@@ -1,0 +1,79 @@
+namespace tsuro
+
+// Interface language and locale detection. All screen text picks through
+// Lang.pick(pt, en); there is no untranslated fallback.
+
+@derive(Copy, Eq)
+pub enum Lang {
+    Pt
+    En
+}
+
+pub fn Lang.pick(lang: Lang, pt: str, en: str) -> str {
+    match lang {
+        .Pt => pt.clone(),
+        .En => en.clone(),
+    }
+}
+
+pub fn Lang.label(lang: Lang) -> str {
+    match lang {
+        .Pt => "Português".clone(),
+        .En => "English".clone(),
+    }
+}
+
+pub fn Lang.code(lang: Lang) -> str {
+    match lang {
+        .Pt => "pt".clone(),
+        .En => "en".clone(),
+    }
+}
+
+pub fn parse_lang(code: str) -> Option<Lang> {
+    let c = std.text.trim(code)
+    if c == "pt" || c == "PT" { return .Some(Lang.Pt) }
+    if c == "en" || c == "EN" { return .Some(Lang.En) }
+    .None
+}
+
+/// Reads `lang=pt|en` from the prefs file; absent or unknown returns None.
+pub fn parse_lang_pref(text: str) -> Option<Lang> {
+    for line in text.lines() {
+        let item = line.trim()
+        if item.starts_with("lang=") {
+            return parse_lang(item[5u64..item.len()])
+        }
+    }
+    .None
+}
+
+fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+fn locale_pick(value: str) -> str {
+    let c = std.text.trim(value)
+    if c.is_empty() || c == "C" || c == "POSIX" { return "".clone() }
+    c.clone()
+}
+
+/// POSIX locale precedence: LC_ALL, then LANG, then the first entry of LANGUAGE.
+/// Any pt* locale selects Portuguese; everything else falls back to English.
+pub fn lang_from_locale(lc_all: str, lang: str, language: str) -> Lang {
+    let from_list = {
+        let t = std.text.trim(language)
+        if t.is_empty() { "".clone() } else {
+            let parts = t.split(":")
+            if parts.len() > 0u64 { parts[0u64].clone() } else { "".clone() }
+        }
+    }
+    let picked = {
+        let a = locale_pick(lc_all)
+        if !a.is_empty() { a } else {
+            let b = locale_pick(lang)
+            if !b.is_empty() { b } else { locale_pick(from_list) }
+        }
+    }
+    if picked.is_empty() { return Lang.En }
+    let lower = ascii_lower(picked)
+    if lower.starts_with("pt") { Lang.Pt } else { Lang.En }
+}

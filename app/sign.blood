@@ -21,7 +21,7 @@ pub struct SignatureRow {
 }
 
 /// Common Name from the OpenSSL oneline subject (`/C=.../CN=Name/...`).
-pub fn signer_display_name(subject: str) -> str {
+pub fn signer_display_name(subject: str, lang: Lang) -> str {
     for part in subject.split("/") {
         if part.starts_with("CN=") {
             let name = part[3..].trim()
@@ -29,29 +29,29 @@ pub fn signer_display_name(subject: str) -> str {
         }
     }
     let trimmed = subject.trim()
-    if trimmed.is_empty() { "Titular não informado".clone() } else { trimmed.clone() }
+    if trimmed.is_empty() { lang.pick("Titular não informado", "Signer not provided") } else { trimmed.clone() }
 }
 
-pub fn signature_range_label(sig: sumi.PdfSignature) -> str {
-    "Cobertura: ${sig.b0}–${sig.b0 + sig.b1} e ${sig.b2}–${sig.b2 + sig.b3} bytes"
+pub fn signature_range_label(sig: sumi.PdfSignature, lang: Lang) -> str {
+    lang.pick("Cobertura: ${sig.b0}–${sig.b0 + sig.b1} e ${sig.b2}–${sig.b2 + sig.b3} bytes", "Coverage: ${sig.b0}–${sig.b0 + sig.b1} and ${sig.b2}–${sig.b2 + sig.b3} bytes")
 }
 
-pub fn signature_verdict_description(verdict: SigVerdict) -> str {
+pub fn signature_verdict_description(verdict: SigVerdict, lang: Lang) -> str {
     match verdict {
-        SigVerdict.Valid => "Assinatura íntegra. A cadeia do certificado não foi verificada.",
-        SigVerdict.Invalid => "Assinatura inválida ou documento alterado após a assinatura.",
-        SigVerdict.Unsupported => "Formato de assinatura não reconhecido ou não suportado.",
-        SigVerdict.Unavailable => "Não foi possível verificar: backend criptográfico indisponível.",
-    }.clone()
+        SigVerdict.Valid => lang.pick("Assinatura íntegra. A cadeia do certificado não foi verificada.", "Signature intact. The certificate chain was not verified."),
+        SigVerdict.Invalid => lang.pick("Assinatura inválida ou documento alterado após a assinatura.", "Invalid signature or document changed after signing."),
+        SigVerdict.Unsupported => lang.pick("Formato de assinatura não reconhecido ou não suportado.", "Unrecognized or unsupported signature format."),
+        SigVerdict.Unavailable => lang.pick("Não foi possível verificar: backend criptográfico indisponível.", "Could not verify: cryptographic backend unavailable."),
+    }
 }
 
-pub fn signature_verdict_label(verdict: SigVerdict) -> str {
+pub fn signature_verdict_label(verdict: SigVerdict, lang: Lang) -> str {
     match verdict {
-        SigVerdict.Valid => "ÍNTEGRA",
-        SigVerdict.Invalid => "INVÁLIDA",
-        SigVerdict.Unsupported => "NÃO SUPORTADA",
-        SigVerdict.Unavailable => "INDISPONÍVEL",
-    }.clone()
+        SigVerdict.Valid => lang.pick("ÍNTEGRA", "INTACT"),
+        SigVerdict.Invalid => lang.pick("INVÁLIDA", "INVALID"),
+        SigVerdict.Unsupported => lang.pick("NÃO SUPORTADA", "UNSUPPORTED"),
+        SigVerdict.Unavailable => lang.pick("INDISPONÍVEL", "UNAVAILABLE"),
+    }
 }
 
 pub fn signature_row(
@@ -59,13 +59,14 @@ pub fn signature_row(
     verdict: SigVerdict,
     subject: str,
     detail: str,
+    lang: Lang,
 ) -> SignatureRow {
     let trimmed = detail.trim()
     SignatureRow {
-        signer: signer_display_name(subject),
+        signer: signer_display_name(subject, lang),
         verdict,
-        range_label: signature_range_label(sig),
-        description: signature_verdict_description(verdict),
+        range_label: signature_range_label(sig, lang),
+        description: signature_verdict_description(verdict, lang),
         detail: if trimmed.is_empty() { "".clone() } else { trimmed.clone() },
     }
 }

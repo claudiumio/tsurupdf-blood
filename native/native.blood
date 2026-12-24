@@ -8,6 +8,7 @@ pub extern service Native {
     fn printers(mut out: [u8]) -> i32 = "tsuro_native_printers"
     fn spool(printer: [u8], pdf: [u8], title: [u8], mut out: [u8]) -> i32 = "tsuro_native_spool"
     fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
+    fn prefers_dark() -> i32 = "tsuro_native_prefers_dark"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -138,4 +139,9 @@ fn buffer_len(out: [u8]) -> i32 {
         continue(i + 1u64)
     }
     n.to_i32()
+}
+/// Detects whether the operating system prefers a dark appearance.
+pub fn os_prefers_dark() -> Option<bool> needs { Native } {
+    let value = Native.prefers_dark()
+    if value > 0i32 { .Some(true) } else if value == 0i32 { .Some(false) } else { .None }
 }

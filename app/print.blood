@@ -74,7 +74,7 @@ pub fn Screen.select_print(mut s: Screen, index: u64) {
 pub fn Screen.request_print(mut s: Screen) {
     if !s.print_open || s.print_loading || s.print_spooling { return }
     if s.print_printers.is_empty() {
-        s.print_error = .Some("Nenhuma impressora disponível para imprimir.".clone())
+        s.print_error = .Some(s.lang.pick("Nenhuma impressora disponível para imprimir.", "No printer available to print."))
         s.dirty = true
         return
     }
@@ -90,7 +90,7 @@ pub fn Screen.finish_print(mut s: Screen, job: u64) {
     s.print_loading = false
     s.print_open = false
     s.print_error = .None
-    s.note_status("Enviado para impressão (trabalho ${job}).")
+    s.note_status(s.lang.pick("Enviado para impressão (trabalho ${job}).", "Sent to print (job ${job})."))
 }
 
 pub fn Screen.fail_print(mut s: Screen, message: str) {

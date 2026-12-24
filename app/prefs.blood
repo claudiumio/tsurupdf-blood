@@ -1,27 +1,54 @@
 namespace tsuro
 
-// Window theme preference, stored as `theme=dark|light` in the prefs file.
+// Window theme preference and prefs file serialization:
+// `theme=system|dark|light`, `lang=pt|en`, optional `annot_color=<name>`.
 // The filesystem lives in main.blood; parsing and formatting stay pure.
 
+@derive(Copy, Eq)
 pub enum ThemePref {
-    Dark,
-    Light,
+    System
+    Dark
+    Light
+}
+
+pub fn theme_pref_name(pref: ThemePref) -> str {
+    match pref {
+        ThemePref.System => "system".clone(),
+        ThemePref.Dark => "dark".clone(),
+        ThemePref.Light => "light".clone(),
+    }
+}
+
+pub fn parse_theme_pref(text: str) -> Option<ThemePref> {
+    for line in text.lines() {
+        let item = line.trim()
+        if item == "theme=system" { return .Some(ThemePref.System) }
+        if item == "theme=light" { return .Some(ThemePref.Light) }
+        if item == "theme=dark" { return .Some(ThemePref.Dark) }
+    }
+    .None
 }
 
 pub fn parse_prefs(text: str) -> ThemePref {
-    for line in text.lines() {
-        let item = line.trim()
-        if item == "theme=light" { return ThemePref.Light }
-        if item == "theme=dark" { return ThemePref.Dark }
-    }
-    ThemePref.Dark
+    parse_theme_pref(text) ?? ThemePref.System
 }
 
 pub fn prefs_text(pref: ThemePref) -> str {
+    "theme=${theme_pref_name(pref)}\n"
+}
+
+/// Resolves a theme preference to whether the kiri light palette is used.
+/// System follows the detected OS appearance, defaulting to dark if unknown.
+pub fn resolve_theme(pref: ThemePref, os_dark: Option<bool>) -> bool {
     match pref {
-        ThemePref.Dark => "theme=dark\n",
-        ThemePref.Light => "theme=light\n",
+        ThemePref.Light => true,
+        ThemePref.Dark => false,
+        ThemePref.System => !(os_dark ?? true),
     }
+}
+
+pub fn theme_pref(light: bool) -> ThemePref {
+    if light { ThemePref.Light } else { ThemePref.Dark }
 }
 
 /// Reads `annot_color=<name>`; unset or unknown names mean per-kind defaults.
@@ -35,14 +62,20 @@ pub fn parse_color_pref(text: str) -> Option<MarkColor> {
     .None
 }
 
-pub fn prefs_text_with(pref: ThemePref, color: Option<MarkColor>) -> str {
-    let base = prefs_text(pref)
+/// Full prefs body with theme, interface language and optional mark color.
+pub fn prefs_text_all(pref: ThemePref, lang: Lang, color: Option<MarkColor>) -> str {
+    let base = "${prefs_text(pref)}lang=${lang.code()}\n"
     match color {
         .Some(c) => "${base}annot_color=${mark_color_name(c)}\n",
         .None => base,
     }
 }
 
-pub fn theme_pref(light: bool) -> ThemePref {
-    if light { ThemePref.Light } else { ThemePref.Dark }
+/// Legacy helper without a language key; kept for pure prefs tests.
+pub fn prefs_text_with(pref: ThemePref, color: Option<MarkColor>) -> str {
+    let base = prefs_text(pref)
+    match color {
+        .Some(c) => "${base}annot_color=${mark_color_name(c)}\n",
+        .None => base,
+    }
 }

@@ -1,14 +1,33 @@
 namespace tsuro
 
-test "prefs parse theme lines and default to dark" {
-    assert parse_prefs("") is ThemePref.Dark
+test "prefs parse theme lines and default to system" {
+    assert parse_prefs("") is ThemePref.System
+    assert parse_prefs("theme=system\n") is ThemePref.System
     assert parse_prefs("theme=dark\n") is ThemePref.Dark
     assert parse_prefs("theme=light\n") is ThemePref.Light
     assert parse_prefs("other=1\n  theme=light  \n") is ThemePref.Light
-    assert parse_prefs("theme=system\n") is ThemePref.Dark
+    assert parse_prefs("theme=neon\n") is ThemePref.System
+}
+
+test "prefs format writes requested theme" {
+    assert theme_pref_name(ThemePref.System) == "system"
+    assert prefs_text(ThemePref.System) == "theme=system\n"
     assert prefs_text(ThemePref.Light) == "theme=light\n"
     assert prefs_text(theme_pref(false)) == "theme=dark\n"
     assert prefs_text(theme_pref(true)) == "theme=light\n"
+}
+
+test "system theme resolves from OS appearance defaulting dark" {
+    assert !resolve_theme(ThemePref.System, .Some(true))
+    assert resolve_theme(ThemePref.System, .Some(false))
+    assert !resolve_theme(ThemePref.System, .None)
+    assert resolve_theme(ThemePref.Light, .Some(false))
+    assert !resolve_theme(ThemePref.Dark, .Some(true))
+}
+
+test "prefs text includes language and optional color" {
+    assert prefs_text_all(ThemePref.System, Lang.En, .None) == "theme=system\nlang=en\n"
+    assert prefs_text_all(ThemePref.Dark, Lang.Pt, .Some(MarkColor.Blue)) == "theme=dark\nlang=pt\nannot_color=blue\n"
 }
 
 test "toggling the theme swaps tokens, icons and requests persistence" {
@@ -19,13 +38,15 @@ test "toggling the theme swaps tokens, icons and requests persistence" {
     assert s.light
     assert s.tokens.bg != dark_bg
     assert s.tokens.bg == Tokens.light().bg && s.tokens.accent == Tokens.light().accent
+    assert s.theme_pref is ThemePref.Light
     assert s.theme_request is .Some(true)
     match s.take_prefs_request() {
-        .Some(text) => assert text == "theme=light\n",
+        .Some(text) => assert text == "theme=light\nlang=pt\n",
         .None => assert false,
     }
     s.toggle_theme()
     assert !s.light && s.tokens.bg == Tokens.dark().bg
+    assert s.theme_pref is ThemePref.Dark
     assert s.take_theme_request() is .Some(false)
     s.apply_theme(true)
     assert s.light && s.tokens.bg == Tokens.light().bg && s.dirty

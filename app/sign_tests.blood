@@ -12,23 +12,23 @@ fn sg_sample_sig() -> sumi.PdfSignature {
 
 test "signature row formats signer, coverage and verdicts" {
     let sig = sg_sample_sig()
-    let row = signature_row(sig, SigVerdict.Valid, "/C=BR/CN=Maria Silva/emailAddress=maria@example.test", "")
+    let row = signature_row(sig, SigVerdict.Valid, "/C=BR/CN=Maria Silva/emailAddress=maria@example.test", "", Lang.Pt)
     assert row.signer == "Maria Silva"
     assert row.range_label == "Cobertura: 0–100 e 120–140 bytes"
     assert row.description.contains("íntegra")
     assert row.detail.is_empty()
 
-    let bad = signature_row(sig, SigVerdict.Invalid, "", "digest failure")
+    let bad = signature_row(sig, SigVerdict.Invalid, "", "digest failure", Lang.Pt)
     assert bad.signer == "Titular não informado"
     assert bad.description.contains("alterado")
     assert bad.detail == "digest failure"
 
-    assert signature_verdict_label(SigVerdict.Valid) == "ÍNTEGRA"
-    assert signature_verdict_label(SigVerdict.Invalid) == "INVÁLIDA"
-    assert signature_verdict_label(SigVerdict.Unsupported) == "NÃO SUPORTADA"
-    assert signature_verdict_label(SigVerdict.Unavailable) == "INDISPONÍVEL"
-    assert signer_display_name("/O=ACME/OU=Docs") == "/O=ACME/OU=Docs"
-    assert signer_display_name("") == "Titular não informado"
+    assert signature_verdict_label(SigVerdict.Valid, Lang.Pt) == "ÍNTEGRA"
+    assert signature_verdict_label(SigVerdict.Invalid, Lang.Pt) == "INVÁLIDA"
+    assert signature_verdict_label(SigVerdict.Unsupported, Lang.Pt) == "NÃO SUPORTADA"
+    assert signature_verdict_label(SigVerdict.Unavailable, Lang.Pt) == "INDISPONÍVEL"
+    assert signer_display_name("/O=ACME/OU=Docs", Lang.Pt) == "/O=ACME/OU=Docs"
+    assert signer_display_name("", Lang.Pt) == "Titular não informado"
 }
 
 test "sign button opens verification modal, rows render and refresh clears it" {
@@ -48,7 +48,7 @@ test "sign button opens verification modal, rows render and refresh clears it" {
     assert w.rect_of(panel) is .Some(_)
 
     let rows = Vec.new<SignatureRow>()
-    rows.push(signature_row(sg_sample_sig(), SigVerdict.Invalid, "/CN=Maria Silva".clone(), "digest failure".clone()))
+    rows.push(signature_row(sg_sample_sig(), SigVerdict.Invalid, "/CN=Maria Silva".clone(), "digest failure".clone(), Lang.Pt))
     s.finish_signatures(move rows)
     assert !s.sign_loading && s.sign_rows.len() == 1u64
     w.invalidate()
