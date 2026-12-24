@@ -13,7 +13,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 
 ## Files
 
-- `lib.blood` — package entry; `page_count(data: [u8]) -> u64 fails { pdf.Error }` parses the document and counts the collected pages.
+- `lib.blood` — package entry; `page_count(data: [u8]) -> u64 fails { pdf.Error }` parses the document and counts the collected pages. `open_page_count(data)` is the same count for opening a file and fails with `OpenError.Encrypted` (trailer has `/Encrypt`; no decryption) or `OpenError.Invalid { error }`.
 - `outline.blood` — `/Outlines` parsing: `OutlineItem { title, page, depth }` and `outline(data, page_count)`, resolving `/Dest`, `/GoTo` actions and named destinations (`/Dests`, `/Names` name trees).
 - `sign.blood` — detached signature extraction: `PdfSignature { b0, b1, b2, b3, der }`, `extract_signatures(data)` scanning `/ByteRange` arrays and matching hex `/Contents` CMS blobs (with PDF whitespace/padding handling), `has_signature_field(data)` detecting `/Type /Sig` dictionaries or `/FT /Sig` fields even when their range is missing, and `signed_content(data, sig)` rebuilding the covered byte ranges. Cryptographic verification is outside `sumi`.
 - `save.blood` — incremental-update writer: `SaveKind`, `SaveMark { page, kind, color, contents, rects }` (rects in display space) and `save_marks(data, marks)` append annotation objects plus rewritten page dicts and a new xref section, converting display rects back to user space through the inverse page matrix; `contents` goes out as a UTF-16BE `/Contents` text string and value serialization keeps original object numbers.

@@ -21,3 +21,8 @@ test "locale fallback follows POSIX precedence" {
     assert lang_from_locale("", "", "en_US:pt") is Lang.En
     assert lang_from_locale("de_DE.UTF-8", "", "") is Lang.En
 }
+
+test "encrypted PDF gets its own open message in both languages" {
+    assert open_error_text(Lang.Pt, sumi.OpenError.Encrypted).contains("criptografado")
+    assert open_error_text(Lang.En, sumi.OpenError.Encrypted).contains("encrypted")
+}
