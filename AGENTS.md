@@ -16,9 +16,11 @@ Before proposing or implementing a change, ask: does this make reading, annotati
   export PATH=$HOME/.blood/bin:$PATH
   ```
 
-- **Workspace:** `workspace.blood` with two members:
+- **Workspace:** `workspace.blood` with members `app`, `sumi`, `probe` and `native`:
   - `app/` — package `tsuro`, entry `tsuro.main`. Desktop UI built on the Blood `ui`, `ui.app` and `svg` packages. Chrome and UI state live here; no PDF parsing.
-  - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content, raster, text extraction and search (`sumi/extract.blood`) live here; no I/O.
+  - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content, raster, text extraction/search and detached signature extraction (`sumi/sign.blood`) live here; no I/O.
+  - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification; Windows is a compiling stub. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
+  - `probe/` — package `probe`. Headless CLI for render/text/find/outline/save plus `--printers`, `--verify` and `--spool <printer>` checks.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
 - `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`).
@@ -33,7 +35,7 @@ Run from the repository root:
 export PATH=$HOME/.blood/bin:$PATH
 
 blood check                        # typecheck and ownership
-blood test                         # tests in app and sumi
+blood test                         # tests in app, sumi, native and probe
 blood build app -o tsuro-app      # build tsuro.main -> ./tsuro-app
 ./tsuro-app                        # run the app
 ```
@@ -67,7 +69,7 @@ blood build app -o tsuro-app      # build tsuro.main -> ./tsuro-app
 - **Never reintroduce a web frontend.** The UI is native Blood (`app/` on the `ui` package): no HTML/CSS/JS frontend, no webview.
 - **Ask before adding dependencies** (a new `Dep` in `package.blood`) or changing `package.lock`.
 - **Never edit `.blood/`** (vendored packages) or `package.lock` by hand.
-- **Keep layers apart:** PDF parsing, geometry and rasterization belong in `sumi/`; UI chrome and UI state belong in `app/`. `app/` never calls `pdf.*` directly.
+- **Keep layers apart:** PDF parsing, geometry, rasterization and raw `/ByteRange` signature extraction belong in `sumi/`; UI chrome and UI state belong in `app/`; all FFI/C lives in `native/`. `app/` never calls `pdf.*` directly, and signatures verify through `tsuro.native`/OpenSSL, never hand-rolled crypto.
 - **Never commit secrets, keys or tokens.**
 - **Never run destructive git commands** (`push --force`, `reset --hard`) without explicit approval.
 

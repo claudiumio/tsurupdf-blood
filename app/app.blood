@@ -37,6 +37,8 @@ const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const SETTINGS_W: f32 = 448.0
+const PRINT_W: f32 = 480.0
+const SIGN_W: f32 = 540.0
 const HISTORY_CAP: u64 = 64
 const MARK_HISTORY_CAP: u64 = 64
 
@@ -98,6 +100,12 @@ pub enum Msg {
     SettingsClose
     Print
     Sign
+    PrintSelect { index: u64 }
+    PrintSubmit
+    PrintClose
+    PrintRefresh
+    SignClose
+    SignRefresh
     More
     PrevPage
     NextPage
@@ -201,6 +209,19 @@ pub struct Screen {
     palette_field: ui.TextField
     palette_selected: u64
     settings_open: bool
+    print_open: bool
+    print_loading: bool
+    print_spooling: bool
+    print_printers: Vec<str>
+    print_selected: u64
+    print_error: Option<str>
+    print_list_request: bool
+    print_spool_request: Option<str>
+    sign_open: bool
+    sign_loading: bool
+    sign_rows: Vec<SignatureRow>
+    sign_error: Option<str>
+    sign_request: bool
     clipboard_request: Option<str>
     mark_color: Option<MarkColor>
     path: str
@@ -288,6 +309,19 @@ pub fn Screen.new(
         palette_field: ui.TextField {},
         palette_selected: 0u64,
         settings_open: false,
+        print_open: false,
+        print_loading: false,
+        print_spooling: false,
+        print_printers: Vec.new<str>(),
+        print_selected: 0u64,
+        print_error: .None,
+        print_list_request: false,
+        print_spool_request: .None,
+        sign_open: false,
+        sign_loading: false,
+        sign_rows: Vec.new<SignatureRow>(),
+        sign_error: .None,
+        sign_request: false,
         clipboard_request: .None,
         mark_color: .None,
         path: "",
@@ -588,6 +622,14 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetTheme { light } => s.set_theme_choice(light),
         .OpenSettings => s.open_settings(mut cmds),
         .SettingsClose => s.close_settings(),
+        .Print => s.open_print(mut cmds),
+        .Sign => s.open_signatures(mut cmds),
+        .PrintSelect { index } => s.select_print(index),
+        .PrintSubmit => s.request_print(),
+        .PrintClose => s.close_print(),
+        .PrintRefresh => s.refresh_print(),
+        .SignClose => s.close_signatures(),
+        .SignRefresh => s.refresh_signatures(),
         _ => ()
     }
 }
@@ -727,7 +769,7 @@ pub fn Screen.request_copy_paragraph(mut s: Screen) {
 
 /// Selects the whole extracted text of the current page.
 pub fn Screen.select_all(mut s: Screen) {
-    if s.pages == 0u64 || s.find_open || s.open_dialog || s.note_open || s.palette_open { return }
+    if s.pages == 0u64 || s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open { return }
     if !s.ensure_select_chars() { return }
     let n = s.select_chars.len()
     if n == 0u64 { return }
@@ -738,7 +780,7 @@ pub fn Screen.select_all(mut s: Screen) {
 
 /// Creates a session mark from the current selection and clears it.
 pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
-    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open { return }
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
@@ -758,7 +800,7 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
 
 /// Opens the note editor anchored to the current selection (`N`).
 pub fn Screen.start_note(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.pages == 0u64 { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pages == 0u64 { return }
     let .Some(sel) = s.selection else {
         s.note_status("Selecione um trecho para criar uma nota.")
         return
@@ -939,7 +981,7 @@ pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
 }
 
 pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.palette_open || s.open_dialog || s.note_open || s.settings_open || s.pending_open is .Some(_) { return }
+    if s.palette_open || s.open_dialog || s.note_open || s.settings_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.palette_open = true
     s.palette_field.set("")
     s.palette_selected = 0u64
@@ -1017,6 +1059,8 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
         PaletteAction.SaveCopy => s.request_save_copy(),
         PaletteAction.CopyMarks => s.request_copy_marks(),
         PaletteAction.ExportMarks => s.request_export_marks(),
+        PaletteAction.Print => s.open_print(mut cmds),
+        PaletteAction.VerifySignatures => s.open_signatures(mut cmds),
         PaletteAction.ToggleTheme => s.toggle_theme(),
         PaletteAction.PrevPage => s.go_page(step_page(s.page, -1i64, s.page_count())),
         PaletteAction.NextPage => s.go_page(step_page(s.page, 1i64, s.page_count())),
@@ -1153,7 +1197,7 @@ pub fn Screen.remove_mark(mut s: Screen, index: u64) {
 }
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.pages == 0u64 || s.settings_open { return }
+    if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open { return }
     s.find_open = true
     s.find_field.select_all()
     s.invalidate_render()
@@ -1234,13 +1278,26 @@ pub fn Screen.adopt_document(
     s.error = .None
     if s.open_dialog { s.close_picker() }
     s.pending_open = .None
+    s.print_open = false
+    s.print_loading = false
+    s.print_spooling = false
+    s.print_printers = Vec.new<str>()
+    s.print_selected = 0u64
+    s.print_error = .None
+    s.print_list_request = false
+    s.print_spool_request = .None
+    s.sign_open = false
+    s.sign_loading = false
+    s.sign_rows = Vec.new<SignatureRow>()
+    s.sign_error = .None
+    s.sign_request = false
     s.dirty = true
 }
 
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let confirm_open = s.pending_open is .Some(_)
-    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open || s.settings_open
+    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
@@ -1265,6 +1322,8 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
         if s.note_open { note_modal(mut v, s) }
         if s.palette_open { palette_modal(mut v, s) }
         if s.settings_open { settings_modal(mut v, s) }
+        if s.print_open { print_modal(mut v, s) }
+        if s.sign_open { sign_modal(mut v, s) }
     }
 }
 
@@ -1281,6 +1340,8 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 102u32 }, ctrl, Msg.Find)
     v.key(ui.KeyIn.Char { ch: 115u32 }, cmd, Msg.SaveCopy)
     v.key(ui.KeyIn.Char { ch: 115u32 }, ctrl, Msg.SaveCopy)
+    v.key(ui.KeyIn.Char { ch: 112u32 }, cmd, Msg.Print)
+    v.key(ui.KeyIn.Char { ch: 112u32 }, ctrl, Msg.Print)
     v.key(ui.KeyIn.Char { ch: 45u32 }, cmd, Msg.ZoomOut)
     v.key(ui.KeyIn.Char { ch: 43u32 }, cmd, Msg.ZoomIn)
     v.key(ui.KeyIn.Char { ch: 61u32 }, cmd, Msg.ZoomIn)
@@ -1619,10 +1680,10 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         icon_button(mut v, t, "save", s.icons.save_copy, "Salvar cópia com marcações", s.marks.len() > 0u64, false, BUTTON_BOX, ICON_BOX, Msg.SaveCopy)
         let marked = s.is_bookmarked()
         icon_button(mut v, t, "bookmark", s.icons.bookmark, if marked { "Remover marcador (B)" } else { "Marcar página (B)" }, has_doc, marked, BUTTON_BOX, ICON_BOX, Msg.ToggleBookmark)
-        icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.Print)
+        icon_button(mut v, t, "print", s.icons.print, "Imprimir (Cmd/Ctrl+P)", has_doc, s.print_open, BUTTON_BOX, ICON_BOX, Msg.Print)
         let pages_icon = if s.pages_open { s.icons.pages_active } else { s.icons.pages }
         icon_button(mut v, t, "pages", pages_icon, "Mostrar ou ocultar páginas", has_doc, s.pages_open, BUTTON_BOX, ICON_BOX, Msg.TogglePages)
-        icon_button(mut v, t, "sign", s.icons.sign, "Assinar (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.Sign)
+        icon_button(mut v, t, "sign", s.icons.sign, "Ver assinaturas digitais", has_doc, s.sign_open, BUTTON_BOX, ICON_BOX, Msg.Sign)
     }
 }
 
@@ -2545,6 +2606,7 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                     settings_shortcut_row(mut v, t, "shortcut_history", "Desfazer · refazer marcação", "Z · Shift+Z")
                     settings_shortcut_row(mut v, t, "shortcut_marks", "Destacar · sublinhar · riscar · nota", "H · U · S · N")
                     settings_shortcut_row(mut v, t, "shortcut_page", "Girar página · marcar página", "R · B")
+                    settings_shortcut_row(mut v, t, "shortcut_print", "Imprimir documento", "Cmd/Ctrl+P")
                     settings_shortcut_row(mut v, t, "shortcut_palette", "Paleta de comandos", "Cmd/Ctrl+K")
                 }
                 v.row("settings_footer", ui.Box {

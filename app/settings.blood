@@ -2,7 +2,7 @@ namespace tsuro
 
 /// Settings panel state transitions. The modal itself is painted in app.blood.
 pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.pending_open is .Some(_) { return }
+    if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.settings_open = true
     s.dirty = true
     cmds.focus(ui.Id.none())

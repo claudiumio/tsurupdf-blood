@@ -1,0 +1,122 @@
+namespace tsuro
+
+// Digital signature verification panel state and pure row formatting.
+// PDF extraction lives in sumi; CMS verification lives behind tsuro.native's
+// OpenSSL bridge, called from main.blood.
+
+@derive(Copy, Eq)
+pub enum SigVerdict {
+    Valid
+    Invalid
+    Unsupported
+    Unavailable
+}
+
+pub struct SignatureRow {
+    pub signer: str
+    pub verdict: SigVerdict
+    pub range_label: str
+    pub description: str
+    pub detail: str
+}
+
+/// Common Name from the OpenSSL oneline subject (`/C=.../CN=Name/...`).
+pub fn signer_display_name(subject: str) -> str {
+    for part in subject.split("/") {
+        if part.starts_with("CN=") {
+            let name = part[3..].trim()
+            if !name.is_empty() { return name.clone() }
+        }
+    }
+    let trimmed = subject.trim()
+    if trimmed.is_empty() { "Titular não informado".clone() } else { trimmed.clone() }
+}
+
+pub fn signature_range_label(sig: sumi.PdfSignature) -> str {
+    "Cobertura: ${sig.b0}–${sig.b0 + sig.b1} e ${sig.b2}–${sig.b2 + sig.b3} bytes"
+}
+
+pub fn signature_verdict_description(verdict: SigVerdict) -> str {
+    match verdict {
+        SigVerdict.Valid => "Assinatura íntegra. A cadeia do certificado não foi verificada.",
+        SigVerdict.Invalid => "Assinatura inválida ou documento alterado após a assinatura.",
+        SigVerdict.Unsupported => "Formato de assinatura não reconhecido ou não suportado.",
+        SigVerdict.Unavailable => "Não foi possível verificar: backend criptográfico indisponível.",
+    }.clone()
+}
+
+pub fn signature_verdict_label(verdict: SigVerdict) -> str {
+    match verdict {
+        SigVerdict.Valid => "ÍNTEGRA",
+        SigVerdict.Invalid => "INVÁLIDA",
+        SigVerdict.Unsupported => "NÃO SUPORTADA",
+        SigVerdict.Unavailable => "INDISPONÍVEL",
+    }.clone()
+}
+
+pub fn signature_row(
+    sig: sumi.PdfSignature,
+    verdict: SigVerdict,
+    subject: str,
+    detail: str,
+) -> SignatureRow {
+    let trimmed = detail.trim()
+    SignatureRow {
+        signer: signer_display_name(subject),
+        verdict,
+        range_label: signature_range_label(sig),
+        description: signature_verdict_description(verdict),
+        detail: if trimmed.is_empty() { "".clone() } else { trimmed.clone() },
+    }
+}
+
+pub fn Screen.open_signatures(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.pages == 0u64 || s.sign_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.pending_open is .Some(_) { return }
+    s.sign_open = true
+    s.sign_loading = true
+    s.sign_rows = Vec.new<SignatureRow>()
+    s.sign_error = .None
+    s.sign_request = true
+    s.dirty = true
+    cmds.focus(ui.Id.none())
+}
+
+pub fn Screen.close_signatures(mut s: Screen) {
+    if !s.sign_open { return }
+    s.sign_open = false
+    s.sign_loading = false
+    s.sign_error = .None
+    s.sign_request = false
+    s.dirty = true
+}
+
+pub fn Screen.refresh_signatures(mut s: Screen) {
+    if !s.sign_open || s.sign_loading { return }
+    s.sign_loading = true
+    s.sign_rows = Vec.new<SignatureRow>()
+    s.sign_error = .None
+    s.sign_request = true
+    s.dirty = true
+}
+
+pub fn Screen.take_sign_request(mut s: Screen) -> bool {
+    let requested = s.sign_request
+    s.sign_request = false
+    requested
+}
+
+pub fn Screen.finish_signatures(mut s: Screen, move rows: Vec<SignatureRow>) {
+    if !s.sign_open { return }
+    s.sign_rows = rows
+    s.sign_loading = false
+    s.sign_error = .None
+    s.dirty = true
+}
+
+pub fn Screen.fail_signatures(mut s: Screen, message: str) {
+    if !s.sign_open { return }
+    s.sign_rows = Vec.new<SignatureRow>()
+    s.sign_loading = false
+    s.sign_error = .Some(message.clone())
+    s.dirty = true
+}

@@ -1,0 +1,424 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "tsuro_native.h"
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void put_text(unsigned char *out, size_t cap, const char *text) {
+    if (!out || cap == 0) return;
+    size_t n = strlen(text);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, text, n);
+    out[n] = 0;
+}
+
+static size_t append_bytes(unsigned char *out, size_t cap, size_t used,
+                           const char *text, size_t len) {
+    if (!out || cap == 0) return 0;
+    if (used >= cap - 1) {
+        out[cap - 1] = 0;
+        return cap - 1;
+    }
+    size_t room = cap - 1 - used;
+    if (len > room) len = room;
+    memcpy(out + used, text, len);
+    used += len;
+    out[used] = 0;
+    return used;
+}
+
+static size_t append_clean(unsigned char *out, size_t cap, size_t used,
+                           const char *text) {
+    if (!out || cap == 0) return 0;
+    for (size_t i = 0; text[i]; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 0x20 || c == 0x7f) c = ' ';
+        if (used + 1 >= cap) {
+            out[cap - 1] = 0;
+            return cap - 1;
+        }
+        out[used++] = c;
+    }
+    out[used] = 0;
+    return used;
+}
+
+/* --- CUPS, loaded dynamically so no CUPS headers are required at build time. --- */
+
+typedef struct CupsDest {
+    char *name;
+    char *instance;
+    int is_default;
+    int num_options;
+    void *options;
+} CupsDest;
+
+typedef int (*CupsGetDestsFn)(CupsDest **dests);
+typedef void (*CupsFreeDestsFn)(int num_dests, CupsDest *dests);
+typedef const char *(*CupsLastErrorStringFn)(void);
+typedef int (*CupsPrintFileFn)(const char *printer, const char *filename,
+                               const char *title, int num_options,
+                               void *options);
+
+typedef struct {
+    CupsGetDestsFn get_dests;
+    CupsFreeDestsFn free_dests;
+    CupsLastErrorStringFn last_error_string;
+    CupsPrintFileFn print_file;
+} CupsApi;
+
+static CupsApi cups;
+static int cups_state = 0;
+
+static int load_cups(void) {
+    if (cups_state != 0) return cups_state;
+    cups_state = -1;
+    const char *names[] = {
+        "libcups.so.2",
+        "/usr/lib/x86_64-linux-gnu/libcups.so.2",
+        "/usr/lib64/libcups.so.2",
+        "/usr/lib/libcups.so.2",
+        "libcups.2.dylib",
+        "/usr/lib/libcups.2.dylib",
+        "libcups.dylib",
+        NULL,
+    };
+    void *h = NULL;
+    for (int i = 0; names[i]; i++) {
+        h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        if (h) break;
+    }
+    if (!h) return cups_state;
+
+    cups.get_dests = (CupsGetDestsFn)dlsym(h, "cupsGetDests");
+    cups.free_dests = (CupsFreeDestsFn)dlsym(h, "cupsFreeDests");
+    cups.last_error_string = (CupsLastErrorStringFn)dlsym(h, "cupsLastErrorString");
+    cups.print_file = (CupsPrintFileFn)dlsym(h, "cupsPrintFile");
+    if (!cups.get_dests || !cups.free_dests || !cups.print_file) {
+        dlclose(h);
+        memset(&cups, 0, sizeof(cups));
+        return cups_state;
+    }
+    cups_state = 1;
+    return cups_state;
+}
+
+int tsuro_native_printers(unsigned char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return -1;
+    out[0] = 0;
+    if (load_cups() != 1) {
+        put_text(out, out_cap, "CUPS indisponivel neste sistema");
+        return -1;
+    }
+    CupsDest *dests = NULL;
+    int n = cups.get_dests(&dests);
+    if (n < 0) n = 0;
+    size_t used = 0;
+    for (int i = 0; i < n; i++) {
+        if (!dests[i].name || !dests[i].name[0]) continue;
+        if (dests[i].is_default) {
+            used = append_bytes(out, out_cap, used, "1\t", 2);
+        } else {
+            used = append_bytes(out, out_cap, used, "0\t", 2);
+        }
+        used = append_clean(out, out_cap, used, dests[i].name);
+        used = append_bytes(out, out_cap, used, "\n", 1);
+    }
+    if (dests) cups.free_dests(n, dests);
+    if (used < out_cap) out[used] = 0;
+    return used > (size_t)INT_MAX ? INT_MAX : (int)used;
+}
+
+int tsuro_native_spool(const unsigned char *printer, size_t printer_len,
+                       const unsigned char *pdf, size_t pdf_len,
+                       const unsigned char *title, size_t title_len,
+                       unsigned char *out, size_t out_cap) {
+    if (out && out_cap > 0) out[0] = 0;
+    if (!out || out_cap == 0 || !printer || printer_len == 0 ||
+        !pdf || pdf_len == 0) {
+        put_text(out, out_cap, "Trabalho de impressao invalido");
+        return -1;
+    }
+    if (load_cups() != 1) {
+        put_text(out, out_cap, "CUPS indisponivel neste sistema");
+        return -1;
+    }
+
+    char *printer_s = (char *)malloc(printer_len + 1);
+    if (!printer_s) {
+        put_text(out, out_cap, "Sem memoria para imprimir");
+        return -1;
+    }
+    memcpy(printer_s, printer, printer_len);
+    printer_s[printer_len] = 0;
+
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0] || strlen(tmp) > 900) tmp = "/tmp";
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/tsuro-print-XXXXXX", tmp);
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        int e = errno;
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Nao foi possivel criar arquivo temporario: %s", strerror(e));
+        put_text(out, out_cap, msg);
+        free(printer_s);
+        return -1;
+    }
+
+    size_t off = 0;
+    int write_failed = 0;
+    while (off < pdf_len) {
+        ssize_t w = write(fd, pdf + off, pdf_len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            write_failed = errno;
+            break;
+        }
+        if (w == 0) {
+            write_failed = EIO;
+            break;
+        }
+        off += (size_t)w;
+    }
+    close(fd);
+    if (write_failed) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Falha ao gravar arquivo temporario: %s", strerror(write_failed));
+        put_text(out, out_cap, msg);
+        unlink(path);
+        free(printer_s);
+        return -1;
+    }
+
+    size_t title_cap = title_len + 1;
+    if (title_cap < 9) title_cap = 9;
+    char *title_s = (char *)malloc(title_cap);
+    if (!title_s) {
+        put_text(out, out_cap, "Sem memoria para imprimir");
+        unlink(path);
+        free(printer_s);
+        return -1;
+    }
+    if (title && title_len > 0) memcpy(title_s, title, title_len);
+    title_s[title_len] = 0;
+    if (title_s[0] == 0) memcpy(title_s, "TsuruPDF", 9);
+
+    int job = cups.print_file(printer_s, path, title_s, 0, NULL);
+    unlink(path);
+    free(title_s);
+    free(printer_s);
+    if (job <= 0) {
+        const char *err = cups.last_error_string ? cups.last_error_string() : NULL;
+        if (err && err[0]) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "CUPS: %s", err);
+            put_text(out, out_cap, msg);
+        } else {
+            put_text(out, out_cap, "Nao foi possivel enviar o trabalho a impressora");
+        }
+        return -1;
+    }
+    return job;
+}
+
+/* --- OpenSSL libcrypto, loaded dynamically for detached CMS/PKCS#7 verification. --- */
+
+typedef void *(*D2iPkcs7Fn)(void **px, const unsigned char **in, long len);
+typedef void (*Pkcs7FreeFn)(void *p7);
+typedef int (*Pkcs7VerifyFn)(void *p7, void *certs, void *store, void *indata,
+                             void *out, int flags);
+typedef void *(*Pkcs7Get0SignersFn)(void *p7, void *certs, int flags);
+typedef int (*SkNumFn)(const void *st);
+typedef void *(*SkValueFn)(const void *st, int i);
+typedef void (*SkFreeFn)(void *st);
+typedef void *(*X509GetSubjectNameFn)(const void *x509);
+typedef char *(*X509NameOnelineFn)(const void *name, char *buf, int size);
+typedef void *(*BioNewMemBufFn)(const void *buf, int len);
+typedef void *(*BioNewFn)(void *method);
+typedef void *(*BioSMemFn)(void);
+typedef void (*BioFreeFn)(void *bio);
+typedef unsigned long (*ErrGetErrorFn)(void);
+typedef void (*ErrErrorStringNFn)(unsigned long e, char *buf, size_t len);
+
+typedef struct {
+    D2iPkcs7Fn d2i_pkcs7;
+    Pkcs7FreeFn pkcs7_free;
+    Pkcs7VerifyFn pkcs7_verify;
+    Pkcs7Get0SignersFn pkcs7_get0_signers;
+    SkNumFn sk_num;
+    SkValueFn sk_value;
+    SkFreeFn sk_free;
+    X509GetSubjectNameFn x509_get_subject_name;
+    X509NameOnelineFn x509_name_oneline;
+    BioNewMemBufFn bio_new_mem_buf;
+    BioNewFn bio_new;
+    BioSMemFn bio_s_mem;
+    BioFreeFn bio_free;
+    ErrGetErrorFn err_get_error;
+    ErrErrorStringNFn err_error_string_n;
+} CryptoApi;
+
+static CryptoApi crypto;
+static int crypto_state = 0;
+
+static void *sym_any(void *h, const char *a, const char *b) {
+    void *p = dlsym(h, a);
+    if (!p && b) p = dlsym(h, b);
+    return p;
+}
+
+static int load_crypto(void) {
+    if (crypto_state != 0) return crypto_state;
+    crypto_state = -1;
+    const char *names[] = {
+        "libcrypto.so.3",
+        "libcrypto.so.1.1",
+        "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+        "/usr/lib64/libcrypto.so.3",
+        "/usr/lib/libcrypto.so.3",
+        "libcrypto.so",
+        "/usr/lib/libcrypto.3.dylib",
+        "libcrypto.3.dylib",
+        "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
+        "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+        "/opt/homebrew/lib/libcrypto.3.dylib",
+        "/usr/local/lib/libcrypto.3.dylib",
+        "/usr/lib/libcrypto.dylib",
+        "libcrypto.dylib",
+        "/opt/homebrew/opt/openssl/lib/libcrypto.dylib",
+        "/usr/local/opt/openssl/lib/libcrypto.dylib",
+        NULL,
+    };
+    void *h = NULL;
+    for (int i = 0; names[i]; i++) {
+        h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        if (h) break;
+    }
+    if (!h) return crypto_state;
+
+    crypto.d2i_pkcs7 = (D2iPkcs7Fn)sym_any(h, "d2i_PKCS7", NULL);
+    crypto.pkcs7_free = (Pkcs7FreeFn)sym_any(h, "PKCS7_free", NULL);
+    crypto.pkcs7_verify = (Pkcs7VerifyFn)sym_any(h, "PKCS7_verify", NULL);
+    crypto.pkcs7_get0_signers = (Pkcs7Get0SignersFn)sym_any(h, "PKCS7_get0_signers", NULL);
+    crypto.sk_num = (SkNumFn)sym_any(h, "OPENSSL_sk_num", "sk_num");
+    crypto.sk_value = (SkValueFn)sym_any(h, "OPENSSL_sk_value", "sk_value");
+    crypto.sk_free = (SkFreeFn)sym_any(h, "OPENSSL_sk_free", "sk_free");
+    crypto.x509_get_subject_name = (X509GetSubjectNameFn)sym_any(h, "X509_get_subject_name", NULL);
+    crypto.x509_name_oneline = (X509NameOnelineFn)sym_any(h, "X509_NAME_oneline", NULL);
+    crypto.bio_new_mem_buf = (BioNewMemBufFn)sym_any(h, "BIO_new_mem_buf", NULL);
+    crypto.bio_new = (BioNewFn)sym_any(h, "BIO_new", NULL);
+    crypto.bio_s_mem = (BioSMemFn)sym_any(h, "BIO_s_mem", NULL);
+    crypto.bio_free = (BioFreeFn)sym_any(h, "BIO_free", NULL);
+    crypto.err_get_error = (ErrGetErrorFn)sym_any(h, "ERR_get_error", NULL);
+    crypto.err_error_string_n = (ErrErrorStringNFn)sym_any(h, "ERR_error_string_n", NULL);
+
+    if (!crypto.d2i_pkcs7 || !crypto.pkcs7_free || !crypto.pkcs7_verify ||
+        !crypto.bio_new_mem_buf || !crypto.bio_free || !crypto.x509_get_subject_name ||
+        !crypto.x509_name_oneline) {
+        dlclose(h);
+        memset(&crypto, 0, sizeof(crypto));
+        return crypto_state;
+    }
+    crypto_state = 1;
+    return crypto_state;
+}
+
+static void crypto_error_detail(char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = 0;
+    if (!crypto.err_get_error || !crypto.err_error_string_n) return;
+    unsigned long e = crypto.err_get_error();
+    if (e) crypto.err_error_string_n(e, buf, cap);
+}
+
+int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
+                            const unsigned char *content, size_t content_len,
+                            unsigned char *out, size_t out_cap) {
+    if (out && out_cap > 0) out[0] = 0;
+    if (!out || out_cap == 0) return -1;
+    if (!der || der_len == 0) {
+        put_text(out, out_cap, "Assinatura sem conteudo CMS");
+        return 2;
+    }
+    if (content_len > (size_t)INT_MAX || der_len > (size_t)LONG_MAX) {
+        put_text(out, out_cap, "Documento grande demais para verificacao");
+        return 2;
+    }
+    if (!content || content_len == 0) {
+        put_text(out, out_cap, "Conteudo assinado ausente");
+        return 2;
+    }
+    if (load_crypto() != 1) {
+        put_text(out, out_cap, "OpenSSL indisponivel neste sistema");
+        return -1;
+    }
+
+    const unsigned char *p = der;
+    void *p7 = crypto.d2i_pkcs7(NULL, &p, (long)der_len);
+    if (!p7) {
+        char detail[200];
+        crypto_error_detail(detail, sizeof(detail));
+        char msg[256];
+        snprintf(msg, sizeof(msg), "CMS invalido ou nao suportado%s%s",
+                 detail[0] ? ": " : "", detail);
+        put_text(out, out_cap, msg);
+        return 2;
+    }
+
+    char subject[512];
+    subject[0] = 0;
+    if (crypto.pkcs7_get0_signers && crypto.sk_num && crypto.sk_value && crypto.sk_free) {
+        void *signers = crypto.pkcs7_get0_signers(p7, NULL, 0);
+        if (signers) {
+            int n = crypto.sk_num(signers);
+            if (n > 0) {
+                void *cert = crypto.sk_value(signers, 0);
+                if (cert) {
+                    void *name = crypto.x509_get_subject_name(cert);
+                    if (name) crypto.x509_name_oneline(name, subject, (int)sizeof(subject));
+                }
+            }
+            crypto.sk_free(signers);
+        }
+    }
+
+    void *bio = crypto.bio_new_mem_buf(content, (int)content_len);
+    if (!bio) {
+        crypto.pkcs7_free(p7);
+        put_text(out, out_cap, "Falha ao preparar conteudo assinado");
+        return 1;
+    }
+
+    size_t used = 0;
+    if (subject[0]) {
+        used = append_bytes(out, out_cap, used, "subject=", 8);
+        used = append_clean(out, out_cap, used, subject);
+        used = append_bytes(out, out_cap, used, "\n", 1);
+    }
+
+    int ok = crypto.pkcs7_verify(p7, NULL, NULL, bio, NULL, 0x20 | 0x80);
+    crypto.bio_free(bio);
+    crypto.pkcs7_free(p7);
+
+    if (ok == 1) {
+        return 0;
+    }
+
+    char detail[200];
+    crypto_error_detail(detail, sizeof(detail));
+    if (detail[0]) {
+        used = append_bytes(out, out_cap, used, "detail=", 7);
+        used = append_clean(out, out_cap, used, detail);
+        used = append_bytes(out, out_cap, used, "\n", 1);
+    }
+    return 1;
+}

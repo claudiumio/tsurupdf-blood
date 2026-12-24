@@ -1,0 +1,100 @@
+namespace tsuro
+
+fn pr_names() -> Vec<str> {
+    let names = Vec.new<str>()
+    names.push("Impressora A".clone())
+    names.push("Impressora B".clone())
+    names
+}
+
+test "print modal lists, selects, submits and closes on done" {
+    let s = sel_screen()
+    s.filename = "doc.pdf".clone()
+    let w = sel_scene(s)
+    let print_id = ui.key("window").child("content").child("command").child("print")
+    app_click(mut w, mut s, print_id)
+    assert s.print_open && s.print_loading && s.print_list_request
+    assert s.print_error is .None
+    sel_step(mut w, s)
+
+    let panel = ui.key("window")
+        .child("print_overlay")
+        .child("print_center")
+        .child("print_panel")
+    assert w.rect_of(panel) is .Some(_)
+
+    // An empty CUPS listing leaves the modal open; Enter reports an inline error and does not spool.
+    assert s.take_print_list_request()
+    s.finish_print_list(Vec.new<str>(), 0u64)
+    w.invalidate()
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert s.print_spool_request is .None && s.print_error is .Some(_)
+
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("print_footer")) is .Some(_)
+    assert w.rect_of(panel.child("print_footer").child("print_refresh")) is .Some(_)
+    app_click(mut w, mut s, panel.child("print_footer").child("print_refresh"))
+    assert s.print_loading && s.print_list_request
+    assert s.take_print_list_request()
+
+    s.finish_print_list(move pr_names(), 1u64)
+    assert !s.print_loading && s.print_selected == 1u64 && s.print_error is .None
+    w.invalidate()
+    sel_step(mut w, s)
+    app_click(mut w, mut s, panel.child("print_list").index(0u64))
+    assert s.print_selected == 0u64
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert s.print_spooling && s.print_spool_request is .Some("Impressora A")
+    match s.take_print_spool_request() {
+        .Some(name) => assert name == "Impressora A",
+        .None => assert false,
+    }
+    s.fail_print("CUPS indisponível")
+    assert s.print_open && !s.print_spooling && s.print_error is .Some(_)
+
+    w.invalidate()
+    sel_step(mut w, s)
+    app_click(mut w, mut s, panel.child("print_footer").child("print_submit"))
+    assert s.print_spooling
+    assert s.take_print_spool_request() is .Some("Impressora A")
+    s.finish_print(42u64)
+    assert !s.print_open && !s.print_spooling
+    match s.status_note {
+        .Some(note) => assert note.contains("42"),
+        .None => assert false,
+    }
+}
+
+test "cmd-p opens print and escape closes it clearing the pending request" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 112u32 }, mods: ui.Mods { cmd: true } })
+    assert s.print_open && s.print_list_request
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.print_open && !s.print_list_request
+}
+
+test "print modal is a no-op without a document and cancel closes it" {
+    let s = bare_screen()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 112u32 }, mods: ui.Mods { cmd: true } })
+    assert !s.print_open
+
+    let d = sel_screen()
+    let w2 = sel_scene(d)
+    w2.input(mut d, ui.Input.Key { key: ui.KeyIn.Char { ch: 112u32 }, mods: ui.Mods { cmd: true } })
+    assert d.print_open
+    sel_step(mut w2, d)
+    let cancel = ui.key("window")
+        .child("print_overlay")
+        .child("print_center")
+        .child("print_panel")
+        .child("print_footer")
+        .child("print_cancel")
+    app_click(mut w2, mut d, cancel)
+    assert !d.print_open
+}

@@ -1,0 +1,232 @@
+namespace tsuro
+
+fn modal_close_button(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box {
+        style: v.style(ui.Style {
+            hover_bg: .Some(t.hover),
+            pressed_bg: .Some(t.line),
+            radius: 6.0,
+        }),
+        w: .Fixed(24.0), h: .Fixed(24.0),
+        align: .Center, justify: .Center,
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, label)
+        v.text("modal_close_label", "×", v.style(ui.Style {
+            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+            color: .Some(t.muted),
+        }))
+    }
+}
+
+fn bind_print_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.PrintClose)
+    v.key(ui.KeyIn.Enter, plain, Msg.PrintSubmit)
+}
+
+fn print_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let can_print = !s.print_loading && !s.print_spooling && s.print_printers.len() > 0u64
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("print_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("print_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.PrintClose)
+        v.decorative()
+        v.col("print_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(18.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("print_panel", ui.Box {
+                style: panel,
+                w: .Fixed(PRINT_W),
+                h: .Hug,
+                gap: 10.0,
+            }) { mut v =>
+                bind_print_keys(mut v)
+                v.describe_dialog()
+                v.row("print_header", ui.Box {
+                    w: .Fill, h: .Hug, align: .Center,
+                }) { mut v =>
+                    v.text("print_title", "Imprimir", v.style(ui.Style {
+                        font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                        color: .Some(t.ink),
+                    }))
+                    v.spacer("print_header_push", .Fill, .Fixed(1.0))
+                    modal_close_button(mut v, t, "print_close", "Fechar impressão (Esc)", Msg.PrintClose)
+                }
+                let notes = if s.marks.len() == 0u64 {
+                    "O PDF será enviado sem marcações adicionais.".clone()
+                } else if s.marks.len() == 1u64 {
+                    "O PDF será enviado com 1 marcação desta sessão.".clone()
+                } else {
+                    "O PDF será enviado com ${s.marks.len()} marcações desta sessão.".clone()
+                }
+                v.text("print_subtitle", notes, v.style(ui.Style {
+                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                    color: .Some(t.muted),
+                }))
+                if s.print_loading {
+                    v.col("print_loading_box", ui.Box {
+                        w: .Fill, h: .Fixed(72.0), align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.text("print_loading", "Buscando impressoras…", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                } else if s.print_printers.is_empty() {
+                    v.col("print_empty", ui.Box {
+                        w: .Fill, h: .Fixed(72.0), align: .Center, justify: .Center, gap: 4.0,
+                    }) { mut v =>
+                        if s.print_error is .Some(message) {
+                            v.text("print_error", message, v.style(ui.Style {
+                                font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                color: .Some(t.danger_ink),
+                            }))
+                        } else {
+                            v.text("print_empty_label", "Nenhuma impressora encontrada neste sistema.", v.style(ui.Style {
+                                font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                                color: .Some(t.muted),
+                            }))
+                        }
+                    }
+                } else {
+                    let list_h = if s.print_printers.len() > 4u64 {
+                        176.0
+                    } else {
+                        s.print_printers.len().to_f32() * 38.0
+                    }
+                    v.scroll("print_list", ui.Box {
+                        w: .Fill, h: .Fixed(list_h), gap: 3.0,
+                    }) { mut v =>
+                        for i in 0..s.print_printers.len() {
+                            let name = s.print_printers[i].clone()
+                            let selected = i == s.print_selected
+                            let row_style = v.style(ui.Style {
+                                bg: .Some(if selected { t.accent_bg } else { t.fill_1 }),
+                                border_w: 1.0,
+                                border: .Some(if selected { t.accent } else { t.line }),
+                                hover_bg: .Some(t.hover),
+                                pressed_bg: .Some(t.line),
+                                radius: 7.0,
+                            })
+                            v.row_ix(i, ui.Box {
+                                style: row_style,
+                                w: .Fill,
+                                h: .Fixed(34.0),
+                                pad: ui.Insets.xy(10.0, 0.0),
+                                gap: 8.0,
+                                align: .Center,
+                            }) { mut v =>
+                                v.on_click(Msg.PrintSelect { index: i })
+                                v.describe(if selected { ui.SELECTED } else { 0u8 }, name)
+                                v.rect("print_radio", ui.Box {
+                                    style: v.style(ui.Style {
+                                        bg: .Some(if selected { t.accent } else { t.pop }),
+                                        border_w: 2.0,
+                                        border: .Some(if selected { t.accent } else { t.line }),
+                                        radius: 7.0,
+                                    }),
+                                    w: .Fixed(14.0), h: .Fixed(14.0),
+                                })
+                                v.text("print_name", name, v.style(ui.Style {
+                                    font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+                                    color: .Some(t.ink),
+                                }))
+                            }
+                        }
+                    }
+                    if s.print_error is .Some(message) {
+                        v.text("print_error", message, v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.danger_ink),
+                        }))
+                    }
+                }
+                v.row("print_footer", ui.Box {
+                    w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                }) { mut v =>
+                    let hint = if s.print_spooling { "Enviando para a impressora…" } else { "Enter imprimir · Esc fechar" }
+                    v.text("print_hint", hint, v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.faint),
+                    }))
+                    v.spacer("print_footer_push", .Fill, .Fixed(1.0))
+                    v.row("print_refresh", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.fill_3),
+                            hover_bg: .Some(t.hover),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                            opacity: if s.print_loading || s.print_spooling { 0.35 } else { 1.0 },
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(12.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        if !s.print_loading && !s.print_spooling { v.on_click(Msg.PrintRefresh) }
+                        v.describe(if s.print_loading || s.print_spooling { ui.DISABLED } else { 0u8 }, "Atualizar lista de impressoras")
+                        v.text("print_refresh_label", "Atualizar", v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                    }
+                    v.row("print_cancel", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.fill_3),
+                            hover_bg: .Some(t.hover),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                            opacity: if s.print_spooling { 0.35 } else { 1.0 },
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        if !s.print_spooling { v.on_click(Msg.PrintClose) }
+                        v.describe(if s.print_spooling { ui.DISABLED } else { 0u8 }, "Cancelar")
+                        v.text("print_cancel_label", "Cancelar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                    }
+                    v.row("print_submit", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(if can_print { t.accent } else { t.fill_3 }),
+                            hover_bg: if can_print { .Some(t.accent_bg) } else { .None },
+                            pressed_bg: if can_print { .Some(t.line) } else { .None },
+                            radius: 6.0,
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        if can_print { v.on_click(Msg.PrintSubmit) }
+                        let action_label = if s.print_spooling { "Enviando…" } else { "Imprimir" }
+                        v.describe(if can_print { 0u8 } else { ui.DISABLED }, action_label)
+                        v.text("print_submit_label", action_label, v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                            color: .Some(if can_print { t.accent_contrast } else { t.muted }),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}

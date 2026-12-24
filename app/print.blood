@@ -1,0 +1,101 @@
+namespace tsuro
+
+// Print dialog state. The modal is painted in app.blood; main.blood performs
+// the native CUPS listing and spooling through tsuro.native.
+
+pub fn Screen.open_print(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.pages == 0u64 || s.print_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.sign_open || s.pending_open is .Some(_) { return }
+    s.print_open = true
+    s.print_loading = true
+    s.print_spooling = false
+    s.print_printers = Vec.new<str>()
+    s.print_selected = 0u64
+    s.print_error = .None
+    s.print_list_request = true
+    s.print_spool_request = .None
+    s.dirty = true
+    cmds.focus(ui.Id.none())
+}
+
+pub fn Screen.close_print(mut s: Screen) {
+    if !s.print_open || s.print_spooling { return }
+    s.print_open = false
+    s.print_loading = false
+    s.print_error = .None
+    s.print_list_request = false
+    s.print_spool_request = .None
+    s.dirty = true
+}
+
+pub fn Screen.refresh_print(mut s: Screen) {
+    if !s.print_open || s.print_loading || s.print_spooling { return }
+    s.print_loading = true
+    s.print_error = .None
+    s.print_list_request = true
+    s.dirty = true
+}
+
+pub fn Screen.take_print_list_request(mut s: Screen) -> bool {
+    let requested = s.print_list_request
+    s.print_list_request = false
+    requested
+}
+
+pub fn Screen.take_print_spool_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.print_spool_request, .None)
+}
+
+pub fn Screen.finish_print_list(mut s: Screen, move names: Vec<str>, default_index: u64) {
+    if !s.print_open { return }
+    s.print_printers = names
+    let count = s.print_printers.len()
+    s.print_selected = if default_index < count { default_index } else { 0u64 }
+    s.print_loading = false
+    s.print_error = .None
+    s.dirty = true
+}
+
+pub fn Screen.fail_print_list(mut s: Screen, message: str) {
+    if !s.print_open { return }
+    s.print_loading = false
+    s.print_error = .Some(message.clone())
+    s.dirty = true
+}
+
+pub fn Screen.select_print(mut s: Screen, index: u64) {
+    if !s.print_open || s.print_loading || s.print_spooling || index >= s.print_printers.len() { return }
+    if s.print_selected != index {
+        s.print_selected = index
+        s.print_error = .None
+        s.dirty = true
+    }
+}
+
+pub fn Screen.request_print(mut s: Screen) {
+    if !s.print_open || s.print_loading || s.print_spooling { return }
+    if s.print_printers.is_empty() {
+        s.print_error = .Some("Nenhuma impressora disponível para imprimir.".clone())
+        s.dirty = true
+        return
+    }
+    let index = if s.print_selected < s.print_printers.len() { s.print_selected } else { 0u64 }
+    s.print_spool_request = .Some(s.print_printers[index].clone())
+    s.print_spooling = true
+    s.print_error = .None
+    s.dirty = true
+}
+
+pub fn Screen.finish_print(mut s: Screen, job: u64) {
+    s.print_spooling = false
+    s.print_loading = false
+    s.print_open = false
+    s.print_error = .None
+    s.note_status("Enviado para impressão (trabalho ${job}).")
+}
+
+pub fn Screen.fail_print(mut s: Screen, message: str) {
+    if !s.print_open { return }
+    s.print_spooling = false
+    s.print_error = .Some(message.clone())
+    s.dirty = true
+}

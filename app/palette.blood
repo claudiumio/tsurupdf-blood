@@ -21,6 +21,8 @@ pub enum PaletteAction {
     SaveCopy
     CopyMarks
     ExportMarks
+    Print
+    VerifySignatures
     ToggleTheme
     PrevPage
     NextPage
@@ -156,6 +158,8 @@ pub fn build_palette(
         push_palette(mut out, folded, "Desfazer marcação", "Z", PaletteAction.UndoMark)
         push_palette(mut out, folded, "Refazer marcação", "Shift+Z", PaletteAction.RedoMark)
         push_palette(mut out, folded, "Salvar cópia com marcações", "Cmd/Ctrl+S", PaletteAction.SaveCopy)
+        push_palette(mut out, folded, "Imprimir", "Cmd/Ctrl+P", PaletteAction.Print)
+        push_palette(mut out, folded, "Verificar assinaturas digitais", "Assinaturas", PaletteAction.VerifySignatures)
         push_palette(mut out, folded, "Copiar marcações em Markdown", "M", PaletteAction.CopyMarks)
         push_palette(mut out, folded, "Exportar marcações em Markdown", "Cmd/Ctrl+E", PaletteAction.ExportMarks)
     }

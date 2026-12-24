@@ -15,6 +15,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 
 - `lib.blood` — package entry; `page_count(data: [u8]) -> u64 fails { pdf.Error }` parses the document and counts the collected pages.
 - `outline.blood` — `/Outlines` parsing: `OutlineItem { title, page, depth }` and `outline(data, page_count)`, resolving `/Dest`, `/GoTo` actions and named destinations (`/Dests`, `/Names` name trees).
+- `sign.blood` — detached signature extraction: `PdfSignature { b0, b1, b2, b3, der }`, `extract_signatures(data)` scanning `/ByteRange` arrays and matching hex `/Contents` CMS blobs (with PDF whitespace/padding handling), and `signed_content(data, sig)` rebuilding the covered byte ranges. Cryptographic verification is outside `sumi`.
 - `save.blood` — incremental-update writer: `SaveKind`, `SaveMark { page, kind, color, contents, rects }` (rects in display space) and `save_marks(data, marks)` append annotation objects plus rewritten page dicts and a new xref section, converting display rects back to user space through the inverse page matrix; `contents` goes out as a UTF-16BE `/Contents` text string and value serialization keeps original object numbers.
 - `pdftext.blood` — `pdf_span_text`: PDF text strings as PDFDocEncoding, UTF-16BE with BOM or UTF-8, shared by annotations and the outline.
 - `page_labels.blood` — `/PageLabels` number tree: style, prefix and start number per physical page.
@@ -30,7 +31,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `text.blood`, `font.blood` — TrueType parsing, encodings/ToUnicode and shared font helpers.
 - `extract.blood` — page text extraction (`extract_text`, `TextChar`), search counts (`find_text`) and highlight rectangles (`match_rects`, `find_matches`).
 - `annot.blood`, `annot_draw.blood` — page annotation parsing and drawing.
-- `*_tests.blood` — one test file per module, same namespace.
+- `*_tests.blood` — one test file per module, same namespace (including `sign_tests.blood`).
 
 ## Commands
 

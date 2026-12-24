@@ -5,14 +5,14 @@ const EV_CAP: u64 = 32u64
 const POLL_MS: u64 = 16u64
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } { run() }
+    provide { std.sys.Host, ui.WindowHost, tsuro.native.Native } { run() }
 }
 
 fn empty_event() -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 }
 
-fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Native } {
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -44,6 +44,8 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         }
         service_open_requests(mut screen)
         service_save(mut screen)
+        service_print(mut screen)
+        service_sign(mut screen)
         service_export(mut screen)
         service_recents(mut screen)
         service_positions(mut screen)
@@ -315,6 +317,64 @@ fn service_save(mut s: Screen) needs { std.sys.Fs } {
         return
     } }
     s.finish_save(target)
+}
+
+fn spool_pdf(printer: str, pdf: [u8], title: str) -> tsuro.native.SpoolReply needs { tsuro.native.Native } {
+    tsuro.native.spool(printer, pdf, title)
+}
+
+/// Lists CUPS destinations and spools the current PDF (with session marks) on request.
+fn service_print(mut s: Screen) needs { tsuro.native.Native } {
+    if s.take_print_list_request() {
+        match tsuro.native.list_printers() {
+            .Printers { listing } => s.finish_print_list(move listing.names, listing.default_index),
+            .Failed { message } => s.fail_print_list(message),
+        }
+    }
+    let .Some(printer) = s.take_print_spool_request() else { return }
+    let title = if s.filename.is_empty() { WINDOW_TITLE.clone() } else { s.filename.clone() }
+    if s.marks.is_empty() {
+        let result = spool_pdf(printer, s.data.view_of(), title)
+        match result {
+            .Job { id } => s.finish_print(id),
+            .Failed { message } => s.fail_print(message),
+        }
+        return
+    }
+    let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
+        s.fail_print("Não foi possível preparar o arquivo com marcações.")
+        return
+    } }
+    let result = spool_pdf(printer, saved.view_of(), title)
+    match result {
+        .Job { id } => s.finish_print(id),
+        .Failed { message } => s.fail_print(message),
+    }
+}
+
+fn verify_signatures(data: [u8]) -> Vec<SignatureRow> needs { tsuro.native.Native } {
+    let rows = Vec.new<SignatureRow>()
+    let sigs = sumi.extract_signatures(data)
+    for i in 0..sigs.len() {
+        let sig = sigs[i]
+        let content = sumi.signed_content(data, sig)
+        let res = tsuro.native.verify_cms(sig.der.view_of(), content.view_of())
+        let verdict = match res.status {
+            tsuro.native.VerifyStatus.Valid => SigVerdict.Valid,
+            tsuro.native.VerifyStatus.Invalid => SigVerdict.Invalid,
+            tsuro.native.VerifyStatus.Unsupported => SigVerdict.Unsupported,
+            tsuro.native.VerifyStatus.Unavailable => SigVerdict.Unavailable,
+        }
+        rows.push(signature_row(sig, verdict, res.subject, res.detail))
+    }
+    rows
+}
+
+/// Verifies every detached signature in the open document on request.
+fn service_sign(mut s: Screen) needs { tsuro.native.Native } {
+    if !s.take_sign_request() { return }
+    let rows = verify_signatures(s.data.view_of())
+    s.finish_signatures(move rows)
 }
 
 /// Renders one missing page thumbnail per loop while the sidebar is open.

@@ -6,12 +6,18 @@ namespace probe
 //   probe <input.pdf> --find <query>
 //   probe <input.pdf> --outline
 //   probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>
+//   probe <input.pdf> --printers
+//   probe <input.pdf> --verify
+//   probe <input.pdf> --spool <printer>
 pub enum ProbeCommand {
     Render { output: str, page: u64, zoom: f32, fonts: bool },
     Text { page: u64 },
     Find { query: str },
     Outline,
     Save { output: str, page: u64, rect: sumi.Rect },
+    Printers,
+    Verify,
+    Spool { printer: str },
 }
 
 pub struct ProbeArgs {
@@ -29,7 +35,7 @@ fn arg_error_text(err: ArgError) -> str {
     }
 }
 
-const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>"
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h> | probe <input.pdf> --printers | probe <input.pdf> --verify | probe <input.pdf> --spool <printer>"
 
 pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() == 0u64 { fail .Msg { text: USAGE } }
@@ -46,6 +52,18 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() >= 2u64 && args[1] == "--outline" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --outline" } }
         return ProbeArgs { input, command: .Outline }
+    }
+    if args.len() >= 2u64 && args[1] == "--printers" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --printers" } }
+        return ProbeArgs { input, command: .Printers }
+    }
+    if args.len() >= 2u64 && args[1] == "--verify" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --verify" } }
+        return ProbeArgs { input, command: .Verify }
+    }
+    if args.len() >= 2u64 && args[1] == "--spool" {
+        if args.len() != 3u64 { fail .Msg { text: "usage: probe <input.pdf> --spool <printer>" } }
+        return ProbeArgs { input, command: .Spool { printer: args[2].clone() } }
     }
     if args.len() >= 2u64 && args[1] == "--save" {
         if args.len() != 8u64 { fail .Msg { text: "usage: probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>" } }
@@ -87,7 +105,7 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { run() }
+    provide { std.sys.Host, tsuro.native.Native } { run() }
 }
 
 fn say(msg: str) needs { std.sys.Stdio } {
@@ -99,7 +117,7 @@ fn bad(msg: str) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
-fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, tsuro.native.Native } {
     let args = std.os.args()
     let parsed = try { parse_args(args.view_of())? } catch { err => return bad(arg_error_text(err)) }
     let input = parsed.input
@@ -159,6 +177,50 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
             }
             say("pages=${count} items=${items.len()}\n")
             0u8
+        },
+        .Printers => {
+            match tsuro.native.list_printers() {
+                .Failed { message } => {
+                    say("printers=error message=${message}\n")
+                    1u8
+                },
+                .Printers { listing } => {
+                    say("printers=${listing.names.len()} default=${listing.default_index}\n")
+                    for name in listing.names {
+                        say("printer=${name}\n")
+                    }
+                    0u8
+                },
+            }
+        },
+        .Verify => {
+            let sigs = sumi.extract_signatures(data.view_of())
+            say("pages=${count} signatures=${sigs.len()}\n")
+            for i in 0..sigs.len() {
+                let sig = sigs[i]
+                let content = sumi.signed_content(data.view_of(), sig)
+                let res = tsuro.native.verify_cms(sig.der.view_of(), content.view_of())
+                let status = match res.status {
+                    .Valid => "valid"
+                    .Invalid => "invalid"
+                    .Unsupported => "unsupported"
+                    .Unavailable => "unavailable"
+                }
+                say("sig=${i} status=${status} range=${sig.b0},${sig.b1},${sig.b2},${sig.b3} subject=${res.subject} detail=${res.detail}\n")
+            }
+            0u8
+        },
+        .Spool { printer } => {
+            match tsuro.native.spool(printer, data.view_of(), "probe") {
+                .Job { id } => {
+                    say("scheduled job=${id} printer=${printer}\n")
+                    0u8
+                },
+                .Failed { message } => {
+                    say("spool=failed message=${message}\n")
+                    1u8
+                },
+            }
         },
         .Render { output, page, zoom, fonts } => {
             if page >= count {

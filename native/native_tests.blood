@@ -1,0 +1,17 @@
+namespace tsuro.native
+
+test "parse_printers splits default flag and keeps order" {
+    let listing = parse_printers("0\tOffice\n1\tPDF \n0\tVelha\n")
+    assert listing.names.len() == 3u64
+    assert listing.names[0u64] == "Office" && listing.names[1u64] == "PDF " && listing.names[2u64] == "Velha"
+    assert listing.default_index == 1u64
+}
+
+test "parse_printers handles empty, malformed and missing default lines" {
+    assert parse_printers("").names.is_empty()
+    let listing = parse_printers("lixo\n0\tA\n0\tB\n1\tC\n")
+    assert listing.names.len() == 3u64
+    assert listing.names[0u64] == "A" && listing.names[1u64] == "B" && listing.names[2u64] == "C"
+    assert listing.default_index == 2u64
+    assert parse_printers("0\tÚnica").default_index == 0u64
+}

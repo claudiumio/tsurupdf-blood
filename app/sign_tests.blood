@@ -1,0 +1,97 @@
+namespace tsuro
+
+fn sg_sample_sig() -> sumi.PdfSignature {
+    sumi.PdfSignature {
+        b0: 0u64,
+        b1: 100u64,
+        b2: 120u64,
+        b3: 20u64,
+        der: Vec.new<u8>(),
+    }
+}
+
+test "signature row formats signer, coverage and verdicts" {
+    let sig = sg_sample_sig()
+    let row = signature_row(sig, SigVerdict.Valid, "/C=BR/CN=Maria Silva/emailAddress=maria@example.test", "")
+    assert row.signer == "Maria Silva"
+    assert row.range_label == "Cobertura: 0–100 e 120–140 bytes"
+    assert row.description.contains("íntegra")
+    assert row.detail.is_empty()
+
+    let bad = signature_row(sig, SigVerdict.Invalid, "", "digest failure")
+    assert bad.signer == "Titular não informado"
+    assert bad.description.contains("alterado")
+    assert bad.detail == "digest failure"
+
+    assert signature_verdict_label(SigVerdict.Valid) == "ÍNTEGRA"
+    assert signature_verdict_label(SigVerdict.Invalid) == "INVÁLIDA"
+    assert signature_verdict_label(SigVerdict.Unsupported) == "NÃO SUPORTADA"
+    assert signature_verdict_label(SigVerdict.Unavailable) == "INDISPONÍVEL"
+    assert signer_display_name("/O=ACME/OU=Docs") == "/O=ACME/OU=Docs"
+    assert signer_display_name("") == "Titular não informado"
+}
+
+test "sign button opens verification modal, rows render and refresh clears it" {
+    let s = sel_screen()
+    s.filename = "contrato.pdf".clone()
+    let w = sel_scene(s)
+    let sign_id = ui.key("window").child("content").child("command").child("sign")
+    app_click(mut w, mut s, sign_id)
+    assert s.sign_open && s.sign_loading && s.sign_request
+    sel_step(mut w, s)
+    assert s.take_sign_request()
+
+    let panel = ui.key("window")
+        .child("sign_overlay")
+        .child("sign_center")
+        .child("sign_panel")
+    assert w.rect_of(panel) is .Some(_)
+
+    let rows = Vec.new<SignatureRow>()
+    rows.push(signature_row(sg_sample_sig(), SigVerdict.Invalid, "/CN=Maria Silva".clone(), "digest failure".clone()))
+    s.finish_signatures(move rows)
+    assert !s.sign_loading && s.sign_rows.len() == 1u64
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("sign_list")) is .Some(_)
+    assert w.rect_of(panel.child("sign_list").index(0u64)) is .Some(_)
+
+    app_click(mut w, mut s, panel.child("sign_footer").child("sign_refresh"))
+    assert s.sign_loading && s.sign_request && s.sign_rows.is_empty()
+    assert s.take_sign_request()
+    sel_step(mut w, s)
+    s.finish_signatures(Vec.new<SignatureRow>())
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("sign_empty")) is .Some(_)
+
+    app_click(mut w, mut s, panel.child("sign_footer").child("sign_done"))
+    assert !s.sign_open
+}
+
+test "palette action opens signature verification and escape closes it" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    s.palette_field.set("assinatura")
+    sel_step(mut w, s)
+    let rows = ui.key("window")
+        .child("palette_overlay")
+        .child("palette_center")
+        .child("palette_panel")
+        .child("palette_list")
+    app_click(mut w, mut s, rows.index(0u64))
+    assert !s.palette_open && s.sign_open && s.sign_request
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.sign_open
+}
+
+test "sign modal is a no-op without a document" {
+    let s = bare_screen()
+    let w = sel_scene(s)
+    let sign_id = ui.key("window").child("content").child("command").child("sign")
+    app_click(mut w, mut s, sign_id)
+    assert !s.sign_open
+}

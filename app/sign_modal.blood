@@ -1,0 +1,226 @@
+namespace tsuro
+
+fn bind_sign_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.SignClose)
+}
+
+fn sign_badge_color(t: Tokens, verdict: SigVerdict) -> ui.Color {
+    match verdict {
+        SigVerdict.Valid => t.accent,
+        SigVerdict.Invalid => t.danger_ink,
+        SigVerdict.Unsupported => t.muted,
+        SigVerdict.Unavailable => t.muted,
+    }
+}
+
+fn sign_badge_bg(t: Tokens, verdict: SigVerdict) -> ui.Color {
+    match verdict {
+        SigVerdict.Valid => t.accent_bg,
+        SigVerdict.Invalid => t.danger.with_alpha(0.16),
+        SigVerdict.Unsupported => t.fill_3,
+        SigVerdict.Unavailable => t.fill_3,
+    }
+}
+
+fn sign_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("sign_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("sign_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.SignClose)
+        v.decorative()
+        v.col("sign_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(18.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("sign_panel", ui.Box {
+                style: panel,
+                w: .Fixed(SIGN_W),
+                h: .Hug,
+                gap: 10.0,
+            }) { mut v =>
+                bind_sign_keys(mut v)
+                v.describe_dialog()
+                v.row("sign_header", ui.Box {
+                    w: .Fill, h: .Hug, align: .Center,
+                }) { mut v =>
+                    v.text("sign_title", "Assinaturas digitais", v.style(ui.Style {
+                        font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                        color: .Some(t.ink),
+                    }))
+                    v.spacer("sign_header_push", .Fill, .Fixed(1.0))
+                    modal_close_button(mut v, t, "sign_close", "Fechar assinaturas (Esc)", Msg.SignClose)
+                }
+                v.text("sign_subtitle", "Verificação local do CMS anexado ao PDF; a cadeia do certificado não é validada.", v.style(ui.Style {
+                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                    color: .Some(t.muted),
+                }))
+                if s.sign_loading {
+                    v.col("sign_loading_box", ui.Box {
+                        w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.text("sign_loading", "Verificando assinaturas…", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                } else if s.sign_error is .Some(message) {
+                    v.col("sign_error_box", ui.Box {
+                        w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.text("sign_error", message, v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.danger_ink),
+                        }))
+                    }
+                } else if s.sign_rows.is_empty() {
+                    v.col("sign_empty", ui.Box {
+                        w: .Fill, h: .Fixed(84.0), align: .Center, justify: .Center, gap: 4.0,
+                    }) { mut v =>
+                        v.text("sign_empty_title", "Nenhuma assinatura digital neste PDF.", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                        v.text("sign_empty_hint", "O arquivo não contém campos /ByteRange e /Contents assinados.", v.style(ui.Style {
+                            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                } else {
+                    let list_h = if s.sign_rows.len() > 3u64 {
+                        300.0
+                    } else {
+                        s.sign_rows.len().to_f32() * 104.0
+                    }
+                    v.scroll("sign_list", ui.Box {
+                        w: .Fill, h: .Fixed(list_h), gap: 6.0,
+                    }) { mut v =>
+                        for i in 0..s.sign_rows.len() {
+                            let row = s.sign_rows[i].clone()
+                            v.col_ix(i, ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.fill_1),
+                                    border_w: 1.0,
+                                    border: .Some(t.line),
+                                    radius: 8.0,
+                                    pad: ui.Insets.all(10.0),
+                                }),
+                                w: .Fill,
+                                h: .Hug,
+                                gap: 4.0,
+                            }) { mut v =>
+                                v.describe(0u8, "Assinatura de ${row.signer}")
+                                v.row("sign_row_head_${i}", ui.Box {
+                                    w: .Fill, h: .Hug, align: .Center, gap: 8.0,
+                                }) { mut v =>
+                                    v.rect("sign_dot", ui.Box {
+                                        style: v.style(ui.Style {
+                                            bg: .Some(sign_badge_color(t, row.verdict)),
+                                            radius: 4.0,
+                                        }),
+                                        w: .Fixed(8.0), h: .Fixed(8.0),
+                                    })
+                                    v.text("sign_signer", row.signer, v.style(ui.Style {
+                                        font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                                        color: .Some(t.ink),
+                                    }))
+                                    v.spacer("sign_row_push", .Fill, .Fixed(1.0))
+                                    v.row("sign_badge", ui.Box {
+                                        style: v.style(ui.Style {
+                                            bg: .Some(sign_badge_bg(t, row.verdict)),
+                                            radius: 5.0,
+                                        }),
+                                        w: .Hug, h: .Fixed(20.0),
+                                        pad: ui.Insets.xy(7.0, 0.0),
+                                        align: .Center, justify: .Center,
+                                    }) { mut v =>
+                                        v.text("sign_badge_label", signature_verdict_label(row.verdict), v.style(ui.Style {
+                                            font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                                            color: .Some(sign_badge_color(t, row.verdict)),
+                                        }))
+                                    }
+                                }
+                                v.text("sign_description", row.description, v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                                v.text("sign_range", row.range_label, v.style(ui.Style {
+                                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                                    color: .Some(t.faint),
+                                }))
+                                if !row.detail.is_empty() {
+                                    v.text("sign_detail", "Detalhe técnico: ${row.detail}", v.style(ui.Style {
+                                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                                        color: .Some(t.faint),
+                                    }))
+                                }
+                            }
+                        }
+                    }
+                }
+                v.row("sign_footer", ui.Box {
+                    w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                }) { mut v =>
+                    v.text("sign_hint", "OpenSSL local · sem consulta de revogação", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.faint),
+                    }))
+                    v.spacer("sign_footer_push", .Fill, .Fixed(1.0))
+                    v.row("sign_refresh", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.fill_3),
+                            hover_bg: .Some(t.hover),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                            opacity: if s.sign_loading { 0.35 } else { 1.0 },
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(12.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        if !s.sign_loading { v.on_click(Msg.SignRefresh) }
+                        v.describe(if s.sign_loading { ui.DISABLED } else { 0u8 }, "Verificar novamente")
+                        v.text("sign_refresh_label", "Reverificar", v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                    }
+                    v.row("sign_done", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.accent),
+                            hover_bg: .Some(t.accent_bg),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.SignClose)
+                        v.describe(0u8, "Fechar assinaturas")
+                        v.text("sign_done_label", "Fechar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                            color: .Some(t.accent_contrast),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,15 @@
+#ifndef TSURO_NATIVE_H
+#define TSURO_NATIVE_H
+
+#include <stddef.h>
+
+int tsuro_native_printers(unsigned char *out, size_t out_cap);
+int tsuro_native_spool(const unsigned char *printer, size_t printer_len,
+                       const unsigned char *pdf, size_t pdf_len,
+                       const unsigned char *title, size_t title_len,
+                       unsigned char *out, size_t out_cap);
+int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
+                            const unsigned char *content, size_t content_len,
+                            unsigned char *out, size_t out_cap);
+
+#endif

@@ -30,6 +30,29 @@ test "parse args keeps render defaults and flags backward compatible" {
     assert ok_d
 }
 
+test "parse args reads printers and verify modes" {
+    let p = parse_args(["in.pdf", "--printers"])?
+    let ok_p = match p.command {
+        .Printers => true,
+        _ => false,
+    }
+    assert ok_p && p.input == "in.pdf"
+
+    let v = parse_args(["in.pdf", "--verify"])?
+    let ok_v = match v.command {
+        .Verify => true,
+        _ => false,
+    }
+    assert ok_v
+
+    let sp = parse_args(["in.pdf", "--spool", "Office"])?
+    let ok_sp = match sp.command {
+        .Spool { printer } => printer == "Office",
+        _ => false,
+    }
+    assert ok_sp
+}
+
 test "parse args reads text and find modes" {
     let a = parse_args(["in.pdf", "--text", "4"])?
     let ok_a = match a.command {

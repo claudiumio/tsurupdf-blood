@@ -1,0 +1,141 @@
+namespace tsuro.native
+
+// Native bridge for printing (CUPS via dlopen) and CMS signature verification
+// (OpenSSL libcrypto via dlopen). All platform pointers stay in native/src;
+// Blood sees only byte slices and plain values.
+
+pub extern service Native {
+    fn printers(mut out: [u8]) -> i32 = "tsuro_native_printers"
+    fn spool(printer: [u8], pdf: [u8], title: [u8], mut out: [u8]) -> i32 = "tsuro_native_spool"
+    fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
+}
+
+const OUT_CAP: u64 = 65536u64
+
+pub struct PrinterListing {
+    pub names: Vec<str>
+    pub default_index: u64
+}
+
+pub enum PrinterListReply {
+    Printers { listing: PrinterListing }
+    Failed { message: str }
+}
+
+pub enum SpoolReply {
+    Job { id: u64 }
+    Failed { message: str }
+}
+
+pub enum VerifyStatus {
+    Valid
+    Invalid
+    Unsupported
+    Unavailable
+}
+
+pub struct VerifyResult {
+    pub status: VerifyStatus
+    pub subject: str
+    pub detail: str
+}
+
+fn output_text(out: [u8], n: i32) -> str {
+    if n <= 0i32 { return "".clone() }
+    let len = n.to_u64()
+    let clamped = if len > out.len() { out.len() } else { len }
+    std.text.from_utf8_lossy(out[0u64..clamped])
+}
+
+fn field_of(raw: str, key: str) -> Option<str> {
+    let prefix = "${key}="
+    let plen = prefix.len()
+    for line in raw.lines() {
+        if line.starts_with(prefix) {
+            return .Some(line[plen..].clone())
+        }
+    }
+    .None
+}
+
+/// Parses `default\tprinter-name\n` lines from the native CUPS enumeration.
+pub fn parse_printers(raw: str) -> PrinterListing {
+    let names: Vec<str> = []
+    let default_index: u64 = 0u64
+    let saw_default = false
+    for line in raw.lines() {
+        let fields = line.split("\t")
+        if fields.len() < 2u64 { continue }
+        let name = fields[1u64].clone()
+        if name.is_empty() { continue }
+        if fields[0u64] == "1" && !saw_default {
+            default_index = names.len()
+            saw_default = true
+        }
+        names.push(name)
+    }
+    PrinterListing { names, default_index }
+}
+
+pub fn list_printers() -> PrinterListReply needs { Native } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
+        let n = Native.printers(mut out)
+        let raw = output_text(out, n)
+        if n < 0i32 {
+            let msg = if raw.is_empty() { "Impressao nativa indisponivel neste sistema".clone() } else { raw.trim().clone() }
+            return .Failed { message: msg }
+        }
+        .Printers { listing: parse_printers(raw) }
+    }
+}
+
+pub fn spool(printer: str, pdf: [u8], title: str) -> SpoolReply needs { Native } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
+        let printer_bytes = std.bytes.of_str(printer)
+        let title_bytes = std.bytes.of_str(title)
+        let job = Native.spool(printer_bytes.view_of(), pdf, title_bytes.view_of(), mut out)
+        if job > 0i32 {
+            return .Job { id: job.to_u64() }
+        }
+        let raw = output_text(out, buffer_len(out))
+        let msg = if raw.is_empty() { "Nao foi possivel enviar o trabalho a impressora".clone() } else { raw.trim().clone() }
+        .Failed { message: msg }
+    }
+}
+
+pub fn verify_cms(der: [u8], content: [u8]) -> VerifyResult needs { Native } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
+        let code = Native.verify_cms(der, content, mut out)
+        let full = output_text(out, buffer_len(out))
+        let subject = match field_of(full, "subject") {
+            .Some(s) => s
+            .None => "".clone()
+        }
+        let detail = match field_of(full, "detail") {
+            .Some(d) => d
+            .None => if subject.is_empty() { full.trim().clone() } else { "".clone() }
+        }
+        let status = if code == 0i32 {
+            VerifyStatus.Valid
+        } else if code == 1i32 {
+            VerifyStatus.Invalid
+        } else if code == 2i32 {
+            VerifyStatus.Unsupported
+        } else {
+            VerifyStatus.Unavailable
+        }
+        VerifyResult { status, subject, detail }
+    }
+}
+
+fn buffer_len(out: [u8]) -> i32 {
+    let n = loop (i: u64 = 0u64) {
+        if i >= out.len() { break i }
+        if out[i] == 0u8 { break i }
+        continue(i + 1u64)
+    }
+    n.to_i32()
+}

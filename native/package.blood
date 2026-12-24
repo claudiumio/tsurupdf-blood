@@ -1,0 +1,21 @@
+Package {
+    name: "tsuro.native"
+    version: "0.1.0"
+    deps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["tsuro_native_*"]
+        linux: Link {
+            c_sources: ["src/unix.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+            libs: ["dl"]
+        }
+        macos: Link {
+            c_sources: ["src/unix.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-D_DARWIN_C_SOURCE"]
+        }
+        windows: Link {
+            c_sources: ["src/windows.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+        }
+    } }
+}

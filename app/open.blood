@@ -99,7 +99,7 @@ pub fn move_open_selection(current: u64, total: u64, delta: i64) -> u64 {
 
 /// Opens the modal picker and asks the main loop to list the working directory.
 pub fn Screen.open_picker(mut s: Screen) {
-    if s.open_dialog { return }
+    if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.open_dialog = true
     s.open_dir = ""
     s.open_entries = Vec.new<OpenEntry>()
