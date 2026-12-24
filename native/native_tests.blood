@@ -45,3 +45,14 @@ test "parse verify result reads subject and clock detail" {
     assert parse_error.subject == ""
     assert parse_error.detail == "CMS invalido"
 }
+
+
+test "default reader reply maps native platform codes" {
+    assert default_reader_from_code(0i32) is DefaultReaderReply.Registered
+    assert default_reader_from_code(1i32) is DefaultReaderReply.NeedsDesktopEntry
+    assert default_reader_from_code(2i32) is DefaultReaderReply.LaunchFailed
+    assert default_reader_from_code(3i32) is DefaultReaderReply.ManualMac
+    assert default_reader_from_code(4i32) is DefaultReaderReply.SettingsOpened
+    assert default_reader_from_code(-1i32) is DefaultReaderReply.Unavailable
+    assert default_reader_from_code(9i32) is DefaultReaderReply.Unavailable
+}

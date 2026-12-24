@@ -503,3 +503,15 @@ test "palette annotation hit guards stale indexes and page shifts" {
     s.reveal_palette_mark(9u64, 0u32)
     assert s.page.index() == 0u32
 }
+
+
+test "palette offers set default reader in Portuguese and English" {
+    let pt = build_palette("leitor padrão", 0u64, PageLabels.empty(), Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>(), Lang.Pt)
+    assert pt.len() == 1u64
+    assert pt[0u64].action is PaletteAction.SetDefaultReader
+    assert pt[0u64].detail == "Sistema"
+    let en = build_palette("default reader", 0u64, PageLabels.empty(), Vec.new<sumi.OutlineItem>(), Vec.new<BookmarkEntry>(), Lang.En)
+    assert en.len() == 1u64
+    assert en[0u64].action is PaletteAction.SetDefaultReader
+    assert en[0u64].detail == "System"
+}

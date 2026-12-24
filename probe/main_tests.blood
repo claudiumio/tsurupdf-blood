@@ -89,3 +89,13 @@ fn vec_of(items: [str]) -> Vec<str> {
     for item in items { out.push(item.clone()) }
     out
 }
+
+
+test "parse args reads default reader mode" {
+    let d = parse_args(["in.pdf", "--default-reader"])?
+    let ok = match d.command {
+        .DefaultReader => true,
+        _ => false,
+    }
+    assert ok
+}

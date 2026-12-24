@@ -187,3 +187,59 @@ test "settings theme choice matches preference resolution and is a no-op when un
     assert s.take_theme_request() is .Some(true)
     assert s.take_prefs_request() is .Some("theme=system\nlang=pt\n")
 }
+
+
+test "settings default reader row requests registration and shows result" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+    let panel = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+    let button = panel
+        .child("settings_body")
+        .child("settings_reading")
+        .child("settings_reader_row")
+        .child("settings_default_reader")
+    app_click(mut w, mut s, button)
+    assert s.default_reader_request
+    assert s.take_default_reader_request()
+    assert !s.take_default_reader_request()
+
+    s.finish_default_reader(tsuro.native.DefaultReaderReply.Registered)
+    assert s.settings_reader_reply is .Some(tsuro.native.DefaultReaderReply.Registered)
+    assert s.status_note is .Some("Leitor padrão definido para PDFs.")
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("settings_body").child("settings_reading").child("settings_reader_note")) is .Some(_)
+
+    s.set_lang_choice(Lang.En)
+    assert s.status_note is .Some("Default PDF reader set.")
+    assert s.settings_reader_reply is .Some(tsuro.native.DefaultReaderReply.Registered)
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("settings_body").child("settings_reading").child("settings_reader_note")) is .Some(_)
+
+    s.set_lang_choice(Lang.Pt)
+    s.note_status("Outra mensagem.")
+    s.set_lang_choice(Lang.En)
+    assert s.status_note is .Some("Outra mensagem.")
+}
+
+test "default reader messages localize each platform outcome" {
+    assert default_reader_message(tsuro.native.DefaultReaderReply.Registered, Lang.Pt).contains("definido")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.Registered, Lang.En) == "Default PDF reader set."
+    assert default_reader_message(tsuro.native.DefaultReaderReply.NeedsDesktopEntry, Lang.Pt).contains("tsurupdf.desktop")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.NeedsDesktopEntry, Lang.En).contains("xdg-mime")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.LaunchFailed, Lang.Pt).contains("xdg-mime")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.LaunchFailed, Lang.En).contains("xdg-mime")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.ManualMac, Lang.Pt).contains("Finder")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.ManualMac, Lang.En).contains("Change All")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.SettingsOpened, Lang.Pt).contains("Windows")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.SettingsOpened, Lang.En).contains("default apps")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.Unavailable, Lang.Pt).contains("Não foi possível")
+    assert default_reader_message(tsuro.native.DefaultReaderReply.Unavailable, Lang.En).contains("Could not")
+}

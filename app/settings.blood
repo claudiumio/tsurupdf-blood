@@ -6,6 +6,8 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.settings_open = true
     s.settings_forget_ask = false
     s.settings_note = .None
+    s.settings_reader_reply = .None
+    s.default_reader_request = false
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -15,6 +17,8 @@ pub fn Screen.close_settings(mut s: Screen) {
     s.settings_open = false
     s.settings_forget_ask = false
     s.settings_note = .None
+    s.settings_reader_reply = .None
+    s.default_reader_request = false
     s.dirty = true
 }
 
@@ -40,10 +44,17 @@ pub fn Screen.set_theme_choice(mut s: Screen, light: bool) {
 }
 
 pub fn Screen.set_lang_choice(mut s: Screen, lang: Lang) {
-    if s.lang != lang {
+    let previous = s.lang
+    if previous != lang {
         s.lang = lang
         s.tokens = s.tokens.with_lang(lang)
         s.persist_prefs()
+        if s.settings_reader_reply is .Some(reply) {
+            let previous_note = default_reader_message(reply, previous)
+            let next_note = default_reader_message(reply, lang)
+            let was_status = s.status_note is .Some(note) && note == previous_note
+            if was_status { s.note_status(next_note) }
+        }
     }
     s.dirty = true
 }
@@ -79,4 +90,52 @@ pub fn mark_color_selected(active: Option<MarkColor>, choice: Option<MarkColor>)
             .None => false,
         },
     }
+}
+
+
+pub fn default_reader_message(reply: tsuro.native.DefaultReaderReply, lang: Lang) -> str {
+    match reply {
+        tsuro.native.DefaultReaderReply.Registered => lang.pick(
+            "Leitor padrão definido para PDFs.",
+            "Default PDF reader set.",
+        ),
+        tsuro.native.DefaultReaderReply.NeedsDesktopEntry => lang.pick(
+            "Instale tsurupdf.desktop e rode xdg-mime default tsurupdf.desktop application/pdf.",
+            "Install tsurupdf.desktop and run xdg-mime default tsurupdf.desktop application/pdf.",
+        ),
+        tsuro.native.DefaultReaderReply.LaunchFailed => lang.pick(
+            "Não foi possível chamar xdg-mime; rode xdg-mime default tsurupdf.desktop application/pdf.",
+            "Could not launch xdg-mime; run xdg-mime default tsurupdf.desktop application/pdf.",
+        ),
+        tsuro.native.DefaultReaderReply.ManualMac => lang.pick(
+            "No macOS, use Finder › Obter Informações › Abrir com › TsuruPDF › Alterar tudo.",
+            "On macOS, use Finder › Get Info › Open With › TsuruPDF › Change All.",
+        ),
+        tsuro.native.DefaultReaderReply.SettingsOpened => lang.pick(
+            "Configurações de aplicativos padrão do Windows abertas.",
+            "Windows default apps settings opened.",
+        ),
+        tsuro.native.DefaultReaderReply.Unavailable => lang.pick(
+            "Não foi possível definir o leitor padrão neste sistema.",
+            "Could not set the default reader on this system.",
+        ),
+    }
+}
+
+pub fn Screen.request_default_reader(mut s: Screen) {
+    s.default_reader_request = true
+    s.settings_reader_reply = .None
+    s.dirty = true
+}
+
+pub fn Screen.take_default_reader_request(mut s: Screen) -> bool {
+    let requested = s.default_reader_request
+    s.default_reader_request = false
+    requested
+}
+
+pub fn Screen.finish_default_reader(mut s: Screen, reply: tsuro.native.DefaultReaderReply) {
+    s.settings_reader_reply = .Some(reply)
+    s.note_status(default_reader_message(reply, s.lang))
+    s.dirty = true
 }

@@ -264,3 +264,23 @@ test "cmd s asks for a marked copy and a load rewrites the window title" {
     }
     assert fresh.take_title_request() is .None
 }
+
+
+test "startup path skips launcher flags and decodes file URLs" {
+    let empty = Vec.new<str>()
+    assert startup_path(empty.view_of()) == DEFAULT_DOC
+    let flagged = Vec.new<str>()
+    flagged.push("-psn_0_12345".clone())
+    flagged.push("samples/guia-folio.pdf".clone())
+    assert startup_path(flagged.view_of()) == "samples/guia-folio.pdf"
+    let explicit = Vec.new<str>()
+    explicit.push("--".clone())
+    explicit.push("/tmp/My File.pdf".clone())
+    assert startup_path(explicit.view_of()) == "/tmp/My File.pdf"
+    let url = Vec.new<str>()
+    url.push("file:///tmp/My%20File.pdf".clone())
+    assert startup_path(url.view_of()) == "/tmp/My File.pdf"
+    let local = Vec.new<str>()
+    local.push("file://localhost/tmp/a%23b.pdf".clone())
+    assert startup_path(local.view_of()) == "/tmp/a#b.pdf"
+}
