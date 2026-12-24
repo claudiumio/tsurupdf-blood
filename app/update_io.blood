@@ -8,6 +8,15 @@ const ASSET_CAP: u64 = 536870912u64
 const LAUNCHER: str = "tsuro-app"
 const BINARY: str = "tsuro-app.bin"
 
+/// Version carried by the bundle's `VERSION` file; `APP_VERSION` when absent or invalid.
+pub fn installed_version(install: str) -> str needs { std.sys.Fs } {
+    if install.is_empty() { return APP_VERSION.clone() }
+    let text = try { std.sys.Fs.read_text("${install}/VERSION")? } catch { _ => return APP_VERSION.clone() }
+    let version = text.trim()
+    if parse_release_version(version) is .Some(_) { return version }
+    APP_VERSION.clone()
+}
+
 /// Directory of an extracted Linux tarball, given the running binary's path.
 pub fn install_dir_of(exe: str) -> Option<str> {
     if !exe.ends_with("/${BINARY}") { return .None }
@@ -247,6 +256,8 @@ pub fn swap_install(stage: str, install: str) -> bool needs { std.sys.Fs } {
     }
     if !has_launcher { return false }
     names.push(LAUNCHER.clone())
+    let stale_version = !path_exists("${fresh}/VERSION") && path_exists("${install}/VERSION")
+    if stale_version && !rename_quiet("${install}/VERSION", "${old}/VERSION") { return false }
     let done = loop (i: u64 = 0u64) {
         if i >= names.len() { break i }
         if !swap_entry(fresh, old, install, names[i]) { break i }
@@ -258,6 +269,7 @@ pub fn swap_install(stage: str, install: str) -> bool needs { std.sys.Fs } {
         let _ = rename_quiet("${install}/${name}", "${fresh}/${name}")
         let _ = rename_quiet("${old}/${name}", "${install}/${name}")
     }
+    if stale_version { let _ = rename_quiet("${old}/VERSION", "${install}/VERSION") }
     false
 }
 

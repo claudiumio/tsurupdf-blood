@@ -131,6 +131,20 @@ test "return to stable checks stable and installs what it finds" {
     }
 }
 
+test "the bundle VERSION file overrides the compiled fallback" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-version")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        assert installed_version(root) == APP_VERSION
+        std.sys.write_text("${root}/VERSION", "0.1.1-nightly.20261224.7\n")?
+        assert installed_version(root) == "0.1.1-nightly.20261224.7"
+        assert is_nightly_version(installed_version(root))
+        std.sys.write_text("${root}/VERSION", "not a version")?
+        assert installed_version(root) == APP_VERSION
+    }
+}
+
 test "only an extracted tarball has an install directory" {
     assert install_dir_of("/home/a/TsuruPDF-blood-0.1.0/tsuro-app.bin") == .Some("/home/a/TsuruPDF-blood-0.1.0".clone())
     assert install_dir_of("/usr/bin/tsuro-app") is .None
@@ -270,6 +284,23 @@ test "a download that does not match SHA256SUMS changes nothing" {
             assert read_or_empty("${root}/app/tsuro-app.bin") == "old"
             assert !std.sys.Fs.exists(stage_dir("${root}/app"))?
         }
+    }
+}
+
+test "swapping in a bundle without VERSION drops the stale version file" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/app/.update/new")?
+        for name in ["tsuro-app", "tsuro-app.bin"] {
+            std.sys.write_text("${root}/app/${name}", "old")?
+            std.sys.write_text("${root}/app/.update/new/${name}", "new")?
+        }
+        std.sys.write_text("${root}/app/VERSION", "0.1.1-nightly.20261224.1\n")?
+        assert swap_install("${root}/app/.update", "${root}/app")
+        assert read_or_empty("${root}/app/tsuro-app.bin") == "new"
+        assert !std.sys.Fs.exists("${root}/app/VERSION")?
     }
 }
 

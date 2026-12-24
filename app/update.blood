@@ -3,8 +3,8 @@ namespace tsuro
 // Update model: channels, release versions, asset names, checksums and the
 // Settings state machine. Processes and files live in update_io.blood.
 
-/// A test keeps this equal to `version` in `app/package.blood`; release tags are `vX.Y.Z`
-/// or `vX.Y.Z-nightly.<yyyymmdd>.<run>`.
+/// Fallback when the bundle has no `VERSION` file; a test keeps this equal to `version`
+/// in `app/package.blood`. Release tags are `vX.Y.Z` or `vX.Y.Z-nightly.<yyyymmdd>.<run>`.
 pub const APP_VERSION: str = "0.1.0"
 pub const RELEASES_PAGE: str = "github.com/claudiumio/tsurupdf-blood/releases"
 pub const LATEST_URL: str = "https://github.com/claudiumio/tsurupdf-blood/releases/latest"

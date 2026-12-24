@@ -30,7 +30,7 @@ Clean-room rewrite covering reading, selection/search, marks and notes, saved co
 | `native/` | Blood package `tsuro.native`: FFI bindings and C shims (`src/unix.c`, `src/windows.c`), dynamic CUPS printing, OpenSSL CMS verification, system theme probe and default-reader registration; the update flow runs from `app/` with `curl` and `tar`, using the bridge only for SHA-256. |
 | `probe/` | Headless CLI for rendering (`probe <pdf> <png> [page] [zoom] [--fonts]`), text (`--text <page>`), find (`--find <query>`), outline (`--outline`), saving a highlighted copy (`--save`), and native checks (`--printers`, `--verify`, `--spool <printer>`, `--default-reader`). |
 | `scripts/install-linux-desktop.sh` | POC Linux user desktop entry installer (`~/.local/share/applications/tsurupdf.desktop`) with repo-root `Path`, escaped `Exec` and a foreign-entry overwrite guard (`--force` replaces). `scripts/test-install-linux-desktop.sh` covers the installer paths. |
-| `scripts/bundle-linux.sh` | Builds `tsuro.main` with `blood build app` and packs `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz` (`tsuro-app` launcher, `tsuro-app.bin`, `libwgpu_native.so`, `assets/`, `samples/`). `scripts/test-bundle-linux.sh [path-to-tsuro-app]` checks the tarball and launches the extracted app on X11. |
+| `scripts/bundle-linux.sh` | Builds `tsuro.main` with `blood build app` and packs `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz` (`tsuro-app` launcher, `tsuro-app.bin`, `VERSION`, `libwgpu_native.so`, `assets/`, `samples/`). `scripts/test-bundle-linux.sh [path-to-tsuro-app]` checks the tarball and launches the extracted app on X11. |
 | `assets/fonts/` | Inter Regular, Medium, SemiBold and Bold, with `OFL.txt`. |
 | `assets/icons/ori/` | Ori icon set (`*.svg`) and `catalog.tsv`. |
 | `assets/brand/` | TsuruPDF · Blood logos and `README.md`. |
@@ -63,7 +63,7 @@ blood build app -o tsuro-app      # build app entry tsuro.main -> ./tsuro-app
 
 `blood build tsuro.main -o tsuro-app` is equivalent to `blood build app -o tsuro-app`.
 
-The Linux tarball extracts to `TsuruPDF-blood-{version}/` with `tsuro-app`, `tsuro-app.bin`, `libwgpu_native.so`, `assets/` and `samples/`. Run it from the extracted directory so assets and sample PDFs resolve from the working directory; the `tsuro-app` launcher puts its own directory first on `LD_LIBRARY_PATH` for the bundled `libwgpu_native.so`.
+The Linux tarball extracts to `TsuruPDF-blood-{version}/` with `tsuro-app`, `tsuro-app.bin`, `VERSION`, `libwgpu_native.so`, `assets/` and `samples/`. Run it from the extracted directory so assets and sample PDFs resolve from the working directory; the `tsuro-app` launcher puts its own directory first on `LD_LIBRARY_PATH` for the bundled `libwgpu_native.so`.
 
 ```sh
 tar -xJf dist/TsuruPDF-blood-0.1.0-x86_64-unknown-linux-gnu.tar.xz
@@ -81,7 +81,7 @@ Settings → Updates has a Stable/Nightly selector, saved in the prefs file as `
 
 1. downloads `SHA256SUMS` and the tarball with `curl` into `.update-<pid>/` inside the install directory;
 2. checks the SHA-256 with the system `libcrypto` and unpacks with `tar` (needs `xz`);
-3. renames the new `tsuro-app.bin`, `tsuro-app`, `libwgpu_native.so` and `assets/` over the old ones, restoring them if a rename fails;
+3. renames the new `tsuro-app.bin`, `tsuro-app`, `libwgpu_native.so`, `assets/` and `VERSION` over the old ones (dropping a stale `VERSION` if the new bundle has none), restoring them if a rename fails;
 4. starts the new launcher on the open document.
 
 An existing `samples/` folder and files the bundle does not ship are left alone. Files you added inside `assets/` are removed with the old `assets/`.
@@ -101,7 +101,7 @@ Release contract:
 | Stable | `vX.Y.Z` | `TsuruPDF-blood-X.Y.Z-x86_64-unknown-linux-gnu.tar.xz`, `SHA256SUMS` |
 | Nightly (prerelease) | `vX.Y.(Z+1)-nightly.<yyyymmdd>.<run>` | `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-x86_64-unknown-linux-gnu.tar.xz`, `SHA256SUMS` |
 
-Set the version in both `app/package.blood` and `APP_VERSION` (`app/update.blood`) before bundling; a test fails when they differ.
+`scripts/bundle-linux.sh` writes `VERSION` from `app/package.blood` and the installed app reports that version; `APP_VERSION` (`app/update.blood`) is the fallback when `VERSION` is missing, and a test keeps it equal to `app/package.blood`.
 
 ## Documentation
 

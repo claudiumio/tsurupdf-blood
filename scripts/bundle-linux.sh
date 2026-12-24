@@ -36,6 +36,7 @@ trap 'rm -rf "$tmp"' EXIT
 rm -rf "$stage"
 mkdir -p "$stage"
 cp "$tmp/tsuro-app" "$stage/tsuro-app.bin"
+printf '%s\n' "$version" > "$stage/VERSION"
 cp "$wgpu" "$stage/libwgpu_native.so"
 cp -R "$root/assets" "$stage/assets"
 cp -R "$root/samples" "$stage/samples"
