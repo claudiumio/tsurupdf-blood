@@ -10,6 +10,8 @@ pub extern service Native {
     fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
     fn prefers_dark() -> i32 = "tsuro_native_prefers_dark"
     fn set_default_reader() -> i32 = "tsuro_native_set_default_reader"
+    fn release_start() -> i32 = "tsuro_native_release_start"
+    fn release_poll(mut out: [u8]) -> i32 = "tsuro_native_release_poll"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -46,6 +48,13 @@ pub enum DefaultReaderReply {
     ManualMac
     SettingsOpened
     Unavailable
+}
+
+pub enum ReleaseReply {
+    Running
+    Published { tag: str }
+    NonePublished
+    Failed
 }
 
 pub struct VerifyResult {
@@ -191,4 +200,28 @@ pub fn default_reader_from_code(code: i32) -> DefaultReaderReply {
 /// Registers TsuruPDF as the default PDF reader via the OS-appropriate path.
 pub fn set_default_reader() -> DefaultReaderReply needs { Native } {
     default_reader_from_code(Native.set_default_reader())
+}
+
+/// Reads where GitHub's `/releases/latest` redirected: a tag page, or the bare
+/// list when the repository has no release yet.
+pub fn parse_release(code: i32, url: str) -> ReleaseReply {
+    if code == -2i32 { return .Running }
+    if code < 0i32 { return .Failed }
+    let parts = url.split("/releases/tag/")
+    if parts.len() == 2u64 && !parts[1u64].is_empty() { return .Published { tag: parts[1u64].clone() } }
+    if url.ends_with("/releases") { return .NonePublished }
+    .Failed
+}
+
+/// Starts the lookup in the background; false when it could not be launched.
+pub fn start_release_check() -> bool needs { Native } {
+    Native.release_start() == 0i32
+}
+
+pub fn poll_release_check() -> ReleaseReply needs { Native } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
+        let code = Native.release_poll(mut out)
+        parse_release(code, output_text(out, code))
+    }
 }

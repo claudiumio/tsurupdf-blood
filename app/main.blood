@@ -57,6 +57,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_recovery(mut screen)
         service_theme(mut sh, mut screen)
         service_default_reader(mut screen)
+        service_update_check(mut screen)
         service_title(mut sh, mut screen)
         service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -248,6 +249,15 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
     if !s.take_default_reader_request() { return }
     let reply = tsuro.native.set_default_reader()
     s.finish_default_reader(reply)
+}
+
+/// Launches the release lookup, then collects it on a later pass.
+fn service_update_check(mut s: Screen) needs { tsuro.native.Native } {
+    if s.take_update_request() {
+        if !tsuro.native.start_release_check() { s.finish_update_check(tsuro.native.ReleaseReply.Failed) }
+    } else if s.update_status is .Some(.Checking) {
+        s.finish_update_check(tsuro.native.poll_release_check())
+    }
 }
 
 /// Mirrors the open document in the native window title.
