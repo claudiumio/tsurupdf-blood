@@ -36,6 +36,7 @@ const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
+const SETTINGS_W: f32 = 448.0
 const HISTORY_CAP: u64 = 64
 const MARK_HISTORY_CAP: u64 = 64
 
@@ -92,6 +93,9 @@ pub enum Msg {
     ToggleBookmark
     DeleteBookmark { page: u64 }
     ToggleTheme
+    SetTheme { light: bool }
+    OpenSettings
+    SettingsClose
     Print
     Sign
     More
@@ -196,6 +200,7 @@ pub struct Screen {
     palette_open: bool
     palette_field: ui.TextField
     palette_selected: u64
+    settings_open: bool
     clipboard_request: Option<str>
     mark_color: Option<MarkColor>
     path: str
@@ -282,6 +287,7 @@ pub fn Screen.new(
         palette_open: false,
         palette_field: ui.TextField {},
         palette_selected: 0u64,
+        settings_open: false,
         clipboard_request: .None,
         mark_color: .None,
         path: "",
@@ -579,6 +585,9 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToggleBookmark => s.toggle_bookmark(),
         .DeleteBookmark { page } => s.delete_bookmark(page),
         .ToggleTheme => s.toggle_theme(),
+        .SetTheme { light } => s.set_theme_choice(light),
+        .OpenSettings => s.open_settings(mut cmds),
+        .SettingsClose => s.close_settings(),
         _ => ()
     }
 }
@@ -729,7 +738,7 @@ pub fn Screen.select_all(mut s: Screen) {
 
 /// Creates a session mark from the current selection and clears it.
 pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
-    if s.find_open || s.open_dialog || s.note_open { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open { return }
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
@@ -749,7 +758,7 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
 
 /// Opens the note editor anchored to the current selection (`N`).
 pub fn Screen.start_note(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.find_open || s.open_dialog || s.note_open || s.pages == 0u64 { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.pages == 0u64 { return }
     let .Some(sel) = s.selection else {
         s.note_status("Selecione um trecho para criar uma nota.")
         return
@@ -930,7 +939,7 @@ pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
 }
 
 pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.palette_open || s.open_dialog || s.note_open || s.pending_open is .Some(_) { return }
+    if s.palette_open || s.open_dialog || s.note_open || s.settings_open || s.pending_open is .Some(_) { return }
     s.palette_open = true
     s.palette_field.set("")
     s.palette_selected = 0u64
@@ -1028,10 +1037,7 @@ pub fn Screen.apply_theme(mut s: Screen, light: bool) {
 }
 
 pub fn Screen.toggle_theme(mut s: Screen) {
-    let light = !s.light
-    s.apply_theme(light)
-    s.theme_request = .Some(light)
-    s.prefs_request = .Some(prefs_text_with(theme_pref(light), s.mark_color))
+    s.set_theme_choice(!s.light)
 }
 
 pub fn Screen.take_theme_request(mut s: Screen) -> Option<bool> {
@@ -1147,7 +1153,7 @@ pub fn Screen.remove_mark(mut s: Screen, index: u64) {
 }
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.pages == 0u64 { return }
+    if s.pages == 0u64 || s.settings_open { return }
     s.find_open = true
     s.find_field.select_all()
     s.invalidate_render()
@@ -1234,7 +1240,7 @@ pub fn Screen.adopt_document(
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let confirm_open = s.pending_open is .Some(_)
-    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open
+    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open || s.settings_open
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
@@ -1258,6 +1264,7 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
         if confirm_open { confirm_modal(mut v, s) }
         if s.note_open { note_modal(mut v, s) }
         if s.palette_open { palette_modal(mut v, s) }
+        if s.settings_open { settings_modal(mut v, s) }
     }
 }
 
@@ -1312,6 +1319,9 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 122u32 }, ctrl_shift, Msg.RedoMark)
     v.key(ui.KeyIn.Char { ch: 107u32 }, cmd, Msg.OpenPalette)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ctrl, Msg.OpenPalette)
+    v.key(ui.KeyIn.Char { ch: 44u32 }, plain, Msg.OpenSettings)
+    v.key(ui.KeyIn.Char { ch: 44u32 }, cmd, Msg.OpenSettings)
+    v.key(ui.KeyIn.Char { ch: 44u32 }, ctrl, Msg.OpenSettings)
     v.key(ui.KeyIn.Char { ch: 116u32 }, cmd, Msg.NewTab)
     v.key(ui.KeyIn.Char { ch: 116u32 }, ctrl, Msg.NewTab)
     v.key(ui.KeyIn.Char { ch: 119u32 }, cmd, Msg.CloseTab)
@@ -1386,7 +1396,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
             divider(mut v, t, "sep_search")
         }
         icon_button(mut v, t, "theme", s.icons.theme, if s.light { "Tema escuro" } else { "Tema claro" }, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
-        icon_button(mut v, t, "more", s.icons.more, "Mais opções (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.More)
+        icon_button(mut v, t, "more", s.icons.more, "Configurações (,)", true, s.settings_open, BUTTON_BOX, ICON_BOX, Msg.OpenSettings)
     }
 }
 
@@ -2316,6 +2326,249 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                         v.on_click(Msg.NoteSave)
                         v.describe(0u8, "Salvar nota")
                         v.text("note_save_label", "Salvar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                            color: .Some(t.accent_contrast),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bind_settings_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(ui.KeyIn.Escape, plain, Msg.SettingsClose)
+    v.key(ui.KeyIn.Char { ch: 44u32 }, plain, Msg.SettingsClose)
+}
+
+fn settings_theme_button(
+    mut v: ui.View<Msg>,
+    t: Tokens,
+    key: str,
+    label: str,
+    light: bool,
+    selected: bool,
+) {
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
+        border_w: 1.0,
+        border: .Some(if selected { t.accent } else { t.line }),
+        hover_bg: .Some(t.hover),
+        pressed_bg: .Some(t.line),
+        radius: 7.0,
+    })
+    v.row(key, ui.Box {
+        style: style,
+        w: .Fixed(198.0),
+        h: .Fixed(30.0),
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        v.on_click(Msg.SetTheme { light })
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
+        v.text("theme_choice_label", label, v.style(ui.Style {
+            font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            color: .Some(if selected { t.accent } else { t.ink }),
+        }))
+    }
+}
+
+fn settings_swatch(mut v: ui.View<Msg>, t: Tokens, index: u64, color: Option<MarkColor>, selected: bool) {
+    let dot = match color {
+        .Some(c) => mark_ui_color(mark_swatch_color(mark_color_index(c))),
+        .None => t.fill_3,
+    }
+    let description = match color {
+        .Some(c) => "Cor ${mark_color_label(c)}",
+        .None => "Cor automática (padrão por tipo)",
+    }
+    let style = v.style(ui.Style {
+        bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
+        border_w: if selected { 2.0 } else { 1.0 },
+        border: .Some(if selected { t.accent } else { t.line }),
+        hover_bg: .Some(t.hover),
+        pressed_bg: .Some(t.line),
+        radius: 8.0,
+    })
+    v.row_ix(index, ui.Box {
+        style: style,
+        w: .Fixed(30.0),
+        h: .Fixed(30.0),
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        v.on_click(Msg.MarkColor { color })
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, description)
+        if color is .None {
+            v.text("swatch_auto_label", "A", v.style(ui.Style {
+                font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
+                color: .Some(t.muted),
+            }))
+        } else {
+            v.rect("swatch_dot", ui.Box {
+                style: v.style(ui.Style { bg: .Some(dot), radius: 7.0 }),
+                w: .Fixed(14.0), h: .Fixed(14.0),
+            })
+        }
+    }
+}
+
+fn settings_shortcut_row(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, keys: str) {
+    v.row(key, ui.Box {
+        w: .Fill,
+        h: .Fixed(21.0),
+        align: .Center,
+        gap: 8.0,
+    }) { mut v =>
+        v.text("shortcut_label", label, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+            color: .Some(t.ink),
+        }))
+        v.spacer("shortcut_push", .Fill, .Fixed(1.0))
+        v.text("shortcut_keys", keys, v.style(ui.Style {
+            font: ui.Font.sized(STATUS_PT, FACE_MEDIUM),
+            color: .Some(t.muted),
+        }))
+    }
+}
+
+fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("settings_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("settings_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.SettingsClose)
+        v.decorative()
+        v.col("settings_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(18.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("settings_panel", ui.Box {
+                style: panel,
+                w: .Fixed(SETTINGS_W),
+                h: .Hug,
+                gap: 12.0,
+            }) { mut v =>
+                bind_settings_keys(mut v)
+                v.describe_dialog()
+                v.row("settings_header", ui.Box {
+                    w: .Fill, h: .Hug, align: .Center,
+                }) { mut v =>
+                    v.text("settings_title", "Configurações", v.style(ui.Style {
+                        font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                        color: .Some(t.ink),
+                    }))
+                    v.spacer("settings_push", .Fill, .Fixed(1.0))
+                    v.row("settings_close", ui.Box {
+                        style: v.style(ui.Style {
+                            hover_bg: .Some(t.hover),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                        }),
+                        w: .Fixed(24.0), h: .Fixed(24.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.SettingsClose)
+                        v.describe(0u8, "Fechar configurações (Esc)")
+                        v.text("settings_close_label", "×", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                }
+                v.col("settings_appearance", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
+                }) { mut v =>
+                    v.text("settings_appearance_label", "APARÊNCIA", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    v.row("settings_theme_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                    }) { mut v =>
+                        settings_theme_button(mut v, t, "theme_dark", "Escuro", false, !s.light)
+                        settings_theme_button(mut v, t, "theme_light", "Claro", true, s.light)
+                    }
+                }
+                v.col("settings_marks", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
+                }) { mut v =>
+                    v.text("settings_marks_label", "MARCAÇÕES", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    v.row("settings_swatches", ui.Box {
+                        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                    }) { mut v =>
+                        settings_swatch(mut v, t, 0u64, Option.None, mark_color_selected(s.mark_color, Option.None))
+                        for i in 0..mark_swatch_count() {
+                            let c = Option.Some(mark_color_at(i))
+                            settings_swatch(mut v, t, i + 1u64, c, mark_color_selected(s.mark_color, c))
+                        }
+                    }
+                    let color_text = match s.mark_color {
+                        .Some(c) => "Cor padrão: ${mark_color_label(c)}",
+                        .None => "Cor padrão: automática por tipo",
+                    }
+                    v.text("settings_color_value", color_text, v.style(ui.Style {
+                        font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                        color: .Some(t.muted),
+                    }))
+                }
+                v.col("settings_shortcuts", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                }) { mut v =>
+                    v.text("settings_shortcuts_label", "ATALHOS", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    settings_shortcut_row(mut v, t, "shortcut_open", "Abrir PDF", "Cmd/Ctrl+O")
+                    settings_shortcut_row(mut v, t, "shortcut_find", "Buscar no documento", "Cmd/Ctrl+F")
+                    settings_shortcut_row(mut v, t, "shortcut_tabs", "Nova aba · fechar aba · trocar", "Cmd/Ctrl+T/W · Ctrl+Tab")
+                    settings_shortcut_row(mut v, t, "shortcut_save", "Salvar cópia · exportar Markdown", "Cmd/Ctrl+S/E")
+                    settings_shortcut_row(mut v, t, "shortcut_history", "Desfazer · refazer marcação", "Z · Shift+Z")
+                    settings_shortcut_row(mut v, t, "shortcut_marks", "Destacar · sublinhar · riscar · nota", "H · U · S · N")
+                    settings_shortcut_row(mut v, t, "shortcut_page", "Girar página · marcar página", "R · B")
+                    settings_shortcut_row(mut v, t, "shortcut_palette", "Paleta de comandos", "Cmd/Ctrl+K")
+                }
+                v.row("settings_footer", ui.Box {
+                    w: .Fill, h: .Hug, align: .Center,
+                }) { mut v =>
+                    v.text("settings_hint", "Alterações salvas automaticamente", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.faint),
+                    }))
+                    v.spacer("settings_push", .Fill, .Fixed(1.0))
+                    v.row("settings_done", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.accent),
+                            hover_bg: .Some(t.accent_bg),
+                            pressed_bg: .Some(t.line),
+                            radius: 6.0,
+                        }),
+                        w: .Hug, h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center, justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.SettingsClose)
+                        v.describe(0u8, "Fechar configurações")
+                        v.text("settings_done_label", "Fechar", v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.accent_contrast),
                         }))

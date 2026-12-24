@@ -1,0 +1,34 @@
+namespace tsuro
+
+/// Settings panel state transitions. The modal itself is painted in app.blood.
+pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.pending_open is .Some(_) { return }
+    s.settings_open = true
+    s.dirty = true
+    cmds.focus(ui.Id.none())
+}
+
+pub fn Screen.close_settings(mut s: Screen) {
+    if !s.settings_open { return }
+    s.settings_open = false
+    s.dirty = true
+}
+
+pub fn Screen.set_theme_choice(mut s: Screen, light: bool) {
+    if s.light != light {
+        s.apply_theme(light)
+        s.theme_request = .Some(light)
+        s.prefs_request = .Some(prefs_text_with(theme_pref(light), s.mark_color))
+    }
+    s.dirty = true
+}
+
+pub fn mark_color_selected(active: Option<MarkColor>, choice: Option<MarkColor>) -> bool {
+    match active {
+        .None => choice is .None,
+        .Some(current) => match choice {
+            .Some(choice_color) => current == choice_color,
+            .None => false,
+        },
+    }
+}

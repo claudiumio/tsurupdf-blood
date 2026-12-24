@@ -1,0 +1,80 @@
+namespace tsuro
+
+test "comma opens settings and its controls change theme and mark color" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 44u32 }, mods: ui.Mods {} })
+    assert s.settings_open
+    sel_step(mut w, s)
+
+    let panel = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+    assert w.rect_of(panel) is .Some(_)
+
+    let appearance = panel.child("settings_appearance").child("settings_theme_row")
+    app_click(mut w, mut s, appearance.child("theme_light"))
+    assert s.light
+    match s.theme_request {
+        .Some(light) => assert light,
+        .None => assert false,
+    }
+    match s.prefs_request {
+        .Some(text) => assert text.contains("theme=light"),
+        .None => assert false,
+    }
+
+    sel_step(mut w, s)
+    let swatches = panel.child("settings_marks").child("settings_swatches")
+    app_click(mut w, mut s, swatches.index(2u64))
+    assert s.mark_color is .Some(MarkColor.Blue)
+    match s.prefs_request {
+        .Some(text) => assert text.contains("annot_color=blue"),
+        .None => assert false,
+    }
+
+    sel_step(mut w, s)
+    app_click(mut w, mut s, swatches.index(0u64))
+    assert s.mark_color is .None
+    match s.prefs_request {
+        .Some(text) => assert parse_color_pref(text) is .None && !text.contains("annot_color"),
+        .None => assert false,
+    }
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.settings_open
+}
+
+test "topbar settings button opens the panel and the close button closes it" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    app_click(mut w, mut s, ui.key("window").child("content").child("topbar").child("more"))
+    assert s.settings_open
+    sel_step(mut w, s)
+    let done = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+        .child("settings_footer")
+        .child("settings_done")
+    app_click(mut w, mut s, done)
+    assert !s.settings_open
+}
+
+test "settings theme choice matches toggle theme and is a no-op when unchanged" {
+    let s = sel_screen()
+    s.set_theme_choice(false)
+    assert !s.light && s.theme_request is .None && s.prefs_request is .None
+    s.set_theme_choice(true)
+    assert s.light
+    match s.theme_request {
+        .Some(light) => assert light,
+        .None => assert false,
+    }
+    s.theme_request = .None
+    s.prefs_request = .None
+    s.set_theme_choice(true)
+    assert s.theme_request is .None && s.prefs_request is .None
+}
