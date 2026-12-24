@@ -1,0 +1,291 @@
+namespace tsuro
+
+test "release versions order stable above the nightlies of its core" {
+    let newer: [(str, str)] = [
+        ("0.1.1", "0.1.0"),
+        ("0.1.1-nightly.20261224.1", "0.1.0"),
+        ("0.1.1", "0.1.1-nightly.20261224.9"),
+        ("0.1.1-nightly.20261225.1", "0.1.1-nightly.20261224.9"),
+        ("0.1.1-nightly.20261224.10", "0.1.1-nightly.20261224.9"),
+    ]
+    for (a, b) in newer {
+        let .Some(high) = parse_release_version(a) else {
+            assert false
+            return
+        }
+        let .Some(low) = parse_release_version(b) else {
+            assert false
+            return
+        }
+        assert newer_release(high, low)
+        assert !newer_release(low, high)
+    }
+    let invalid: [str] = ["", "v1.2", "1.2.3-rc1", "1.2.3-nightly.2026.1", "1.2.3-nightly.20261224", "1.2.3-nightly.20261224.x"]
+    for bad in invalid {
+        assert parse_release_version(bad) is .None
+    }
+}
+
+test "channel follows the build until prefs names one" {
+    assert parse_channel_pref("theme=dark\nchannel=nightly\n") == .Some(Channel.Nightly)
+    assert parse_channel_pref("channel=stable\n") == .Some(Channel.Stable)
+    assert parse_channel_pref("theme=dark\nchannel=beta\n") is .None
+    assert channel_of_version("0.1.1-nightly.20261224.7") == Channel.Nightly
+    assert channel_of_version("0.1.0") == Channel.Stable
+
+    let s = bare_screen()
+    assert s.channel() == Channel.Stable
+    s.persist_prefs()
+    let before = s.prefs_request ?? "".clone()
+    assert !before.contains("channel=")
+
+    s.set_channel(Channel.Nightly)
+    let after = s.prefs_request ?? "".clone()
+    assert after.ends_with("channel=nightly\n")
+    assert s.take_update_request()
+}
+
+test "asset name and SHA256SUMS lookup follow the release contract" {
+    let name = asset_name("0.2.0")
+    assert name == "TsuruPDF-blood-0.2.0-x86_64-unknown-linux-gnu.tar.xz"
+    let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let upper = std.text.ascii_upper_str(hex)
+    assert expected_sha256("0000  other.tar.xz\n${hex}  ${name}\n", name) == .Some(hex.clone())
+    assert expected_sha256("${upper} *${name}\r\n", name) == .Some(hex.clone())
+    assert expected_sha256("${hex}  ${name}.sig\n", name) is .None
+    assert expected_sha256("abc123  ${name}\n", name) is .None
+    assert expected_sha256("", name) is .None
+}
+
+test "nightly list picks the highest published nightly" {
+    let body = "[{\"tag_name\":\"v9.0.0\",\"draft\":false},{\"tag_name\":\"v0.1.1-nightly.20261224.9\",\"draft\":false},{\"tag_name\":\"v0.1.1-nightly.20261224.10\",\"draft\":false},{\"tag_name\":\"v0.1.1-nightly.20261230.1\",\"draft\":true}]"
+    match nightly_reply(body) {
+        .Published { tag } => assert tag == "v0.1.1-nightly.20261224.10",
+        _ => assert false,
+    }
+    assert nightly_reply("[{\"tag_name\":\"v0.1.0\"}]") is tsuro.native.ReleaseReply.NonePublished
+    assert nightly_reply("{\"message\":\"rate limited\"}") is tsuro.native.ReleaseReply.Failed
+    assert nightly_reply("<html>") is tsuro.native.ReleaseReply.Failed
+}
+
+test "leaving a nightly is offered and counts as a step back" {
+    let nightly = "0.1.1-nightly.20261224.3"
+    let back = update_status(tsuro.native.ReleaseReply.Published { tag: "v0.1.0" }, nightly)
+    match back {
+        .Available { version } => assert version == "0.1.0" && is_step_back(nightly, version),
+        _ => assert false,
+    }
+    assert update_status(tsuro.native.ReleaseReply.Published { tag: "v0.1.1-nightly.20261224.2" }, nightly) is .UpToDate
+    assert !is_step_back(nightly, "0.1.1")
+}
+
+test "update states are localized" {
+    let v = "0.2.0"
+    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.Pt) == "Baixando a versão 0.2.0…"
+    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.En) == "Downloading version 0.2.0…"
+    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.Pt) == "Verificando o download da versão 0.2.0…"
+    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.En) == "Verifying the download of version 0.2.0…"
+    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.Pt) == "Versão 0.2.0 baixada; será aplicada ao fechar o TsuruPDF."
+    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.En) == "Version 0.2.0 downloaded; it is applied when you close TsuruPDF."
+    let failed = UpdateStatus.InstallFailed { version: v.clone(), error: UpdateError.Checksum }
+    assert update_message(failed, Lang.En).contains("SHA256SUMS")
+}
+
+test "a busy update keeps its channel and waits for unsaved marks in other tabs" {
+    let s = bare_screen()
+    s.install_dir = "/opt/tsuru"
+    s.request_install()
+    assert s.update_status is .None
+
+    s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+    s.request_install()
+    assert s.update_status is .Some(.Downloading { .. })
+    s.set_channel(Channel.Nightly)
+    s.request_update_check()
+    assert s.channel() == Channel.Stable && s.update_status is .Some(.Downloading { .. })
+
+    s.finish_staging("0.2.0")
+    assert s.update_restart_due()
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 })
+    if make_mark(0u32, MarkKind.Highlight, 0u64, "quote", move rects) is .Some(mark) { s.marks.push(mark) }
+    s.finish_staging("0.2.0")
+    assert s.update_restart_due()
+    s.add_tab()
+    s.finish_staging("0.2.0")
+    assert !s.update_restart_due()
+}
+
+test "return to stable checks stable and installs what it finds" {
+    let s = bare_screen()
+    s.app_version = "0.1.1-nightly.20261224.3"
+    s.install_dir = "/opt/tsuru"
+    assert s.channel() == Channel.Nightly
+    s.return_to_stable()
+    assert s.channel() == Channel.Stable
+    assert s.take_update_request()
+    s.finish_update_check(tsuro.native.ReleaseReply.Published { tag: "v0.1.0" })
+    match s.update_status {
+        .Some(.Downloading { version }) => assert version == "0.1.0",
+        _ => assert false,
+    }
+}
+
+test "only an extracted tarball has an install directory" {
+    assert install_dir_of("/home/a/TsuruPDF-blood-0.1.0/tsuro-app.bin") == .Some("/home/a/TsuruPDF-blood-0.1.0".clone())
+    assert install_dir_of("/usr/bin/tsuro-app") is .None
+    assert install_dir_of("/tsuro-app.bin") is .None
+}
+
+fn write_script(path: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text(path, body)?
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "+x")
+    std.sys.arg(mut chmod, path)
+    let _ = std.sys.Process.run(chmod)?
+}
+
+fn run_in(dir: str, script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.Process.run(cmd)?
+    assert out.status is std.sys.Exit.Code { code: 0u8 }
+}
+
+/// An installed 0.1.0 under `app/`, a published 9.9.9 under `server/` and a
+/// `curl` under `bin/` that serves it.
+fn fake_release(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("${root}/bin")?
+    std.sys.Fs.make_dir_all("${root}/server")?
+    std.sys.Fs.make_dir_all("${root}/app/assets")?
+    std.sys.Fs.make_dir_all("${root}/app/samples")?
+    std.sys.Fs.make_dir_all("${root}/build/TsuruPDF-blood-9.9.9/assets")?
+    std.sys.Fs.make_dir_all("${root}/build/TsuruPDF-blood-9.9.9/samples")?
+
+    std.sys.write_text("${root}/app/tsuro-app.bin", "old")?
+    std.sys.write_text("${root}/app/tsuro-app", "old launcher")?
+    std.sys.write_text("${root}/app/assets/old", "old")?
+    std.sys.write_text("${root}/app/samples/mine-marcado.pdf", "mine")?
+    std.sys.write_text("${root}/app/notes.txt", "mine")?
+
+    let bundle = "${root}/build/TsuruPDF-blood-9.9.9"
+    std.sys.write_text("${bundle}/tsuro-app.bin", "new")?
+    write_script("${bundle}/tsuro-app", "#!/bin/sh\nprintf '%s\\n' \"$@\" > '${root}/relaunched.tmp'\nmv '${root}/relaunched.tmp' '${root}/relaunched'\n")?
+    std.sys.write_text("${bundle}/assets/new", "new")?
+    std.sys.write_text("${bundle}/samples/shipped.pdf", "shipped")?
+    let asset = asset_name("9.9.9")
+    run_in("${root}/build", "tar -cJf '${root}/server/${asset}' TsuruPDF-blood-9.9.9")?
+    run_in("${root}/server", "sha256sum '${asset}' > SHA256SUMS")?
+
+    write_script("${root}/bin/curl", "#!/bin/sh\nfor arg in \"$@\"; do\n  [ \"$$arg\" = -I ] && { printf 'https://github.com/claudiumio/tsurupdf-blood/releases/tag/v9.9.9'; exit 0; }\ndone\nout=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=\"$2\"; shift ;;\n    https://*) cp '${root}/server/'\"$(basename \"$1\")\" \"$$out\" || exit 22 ;;\n  esac\n  shift\ndone\n")?
+}
+
+/// Runs the update service like the main loop until it rests at `Ready` or a failure.
+fn drive_update(mut s: Screen) needs { std.sys.Env, std.sys.Fs, std.sys.Process, tsuro.native.Native } {
+    loop (pass: u64 = 0u64, job: Option<std.sys.IoChild> = .None) {
+        let next = service_update(mut s, move job)
+        let resting = match s.update_status {
+            .Some(status) => status is .Ready { .. } | .InstallFailed { .. } | .Failed,
+            .None => true,
+        }
+        if resting || pass > 30000u64 {
+            abort_update(move next)
+            break
+        }
+        if s.update_status is .Some(.Available { .. }) { s.request_install() }
+        continue(pass + 1u64, move next)
+    }
+}
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+}
+
+fn with_fake_curl(root: str) -> std.sys.EnvPatch {
+    try { std.sys.EnvPatch.new().set("PATH", "${root}/bin:/usr/bin:/bin")? } catch { _ => std.sys.EnvPatch.new() }
+}
+
+test "a release served by a fake curl replaces the install and relaunches it" {
+    provide { std.sys.Host, tsuro.native.Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-update")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        fake_release(root)?
+        provide { std.sys.Env.Overlay(with_fake_curl(root)) } {
+            let s = bare_screen()
+            s.install_dir = "${root}/app"
+            s.path = "samples/mine-marcado.pdf"
+            s.request_update_check()
+            drive_update(mut s)
+            assert s.update_status is .Some(.Ready { .. })
+            assert read_or_empty("${root}/app/tsuro-app.bin") == "old"
+
+            assert apply_update(mut s, true)
+            assert read_or_empty("${root}/app/tsuro-app.bin") == "new"
+            assert read_or_empty("${root}/app/assets/new") == "new"
+            assert !std.sys.Fs.exists("${root}/app/assets/old")?
+            assert read_or_empty("${root}/app/samples/mine-marcado.pdf") == "mine"
+            assert read_or_empty("${root}/app/notes.txt") == "mine"
+            assert !std.sys.Fs.exists(stage_dir("${root}/app"))?
+
+            run_in(root, "for i in $(seq 100); do [ -f relaunched ] && exit 0; sleep 0.1; done; exit 1")?
+            assert read_or_empty("${root}/relaunched") == "--\nsamples/mine-marcado.pdf\n"
+        }
+    }
+}
+
+test "closing the window installs a staged update without reopening" {
+    provide { std.sys.Host, tsuro.native.Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-update")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        fake_release(root)?
+        provide { std.sys.Env.Overlay(with_fake_curl(root)) } {
+            let s = bare_screen()
+            s.install_dir = "${root}/app"
+            s.request_update_check()
+            drive_update(mut s)
+            close_update(mut s, .None)
+            assert read_or_empty("${root}/app/tsuro-app.bin") == "new"
+            run_in(root, "sleep 0.5; [ ! -f relaunched ]")?
+        }
+    }
+}
+
+test "a download that does not match SHA256SUMS changes nothing" {
+    provide { std.sys.Host, tsuro.native.Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-update")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        fake_release(root)?
+        std.sys.write_text("${root}/server/SHA256SUMS", "0000000000000000000000000000000000000000000000000000000000000000  ${asset_name("9.9.9")}\n")?
+        provide { std.sys.Env.Overlay(with_fake_curl(root)) } {
+            let s = bare_screen()
+            s.install_dir = "${root}/app"
+            s.request_update_check()
+            drive_update(mut s)
+            assert s.update_status is .Some(.InstallFailed { error: UpdateError.Checksum, .. })
+            assert read_or_empty("${root}/app/tsuro-app.bin") == "old"
+            assert !std.sys.Fs.exists(stage_dir("${root}/app"))?
+        }
+    }
+}
+
+test "a failed swap puts the replaced files back" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/app/.update/new")?
+        std.sys.Fs.make_dir_all("${root}/app/.update/old/tsuro-app/blocker")?
+        for name in ["tsuro-app", "tsuro-app.bin"] {
+            std.sys.write_text("${root}/app/${name}", "old")?
+            std.sys.write_text("${root}/app/.update/new/${name}", "new")?
+        }
+        assert !swap_install("${root}/app/.update", "${root}/app")
+        assert read_or_empty("${root}/app/tsuro-app") == "old"
+        assert read_or_empty("${root}/app/tsuro-app.bin") == "old"
+    }
+}

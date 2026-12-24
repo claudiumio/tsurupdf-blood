@@ -1,0 +1,333 @@
+namespace tsuro
+
+// Update model: channels, release versions, asset names, checksums and the
+// Settings state machine. Processes and files live in update_io.blood.
+
+/// A test keeps this equal to `version` in `app/package.blood`; release tags are `vX.Y.Z`
+/// or `vX.Y.Z-nightly.<yyyymmdd>.<run>`.
+pub const APP_VERSION: str = "0.1.0"
+pub const RELEASES_PAGE: str = "github.com/claudiumio/tsurupdf-blood/releases"
+pub const LATEST_URL: str = "https://github.com/claudiumio/tsurupdf-blood/releases/latest"
+pub const RELEASES_API_URL: str = "https://api.github.com/repos/claudiumio/tsurupdf-blood/releases?per_page=100"
+pub const DOWNLOAD_URL: str = "https://github.com/claudiumio/tsurupdf-blood/releases/download"
+pub const SUMS_NAME: str = "SHA256SUMS"
+
+@derive(Copy, Eq)
+pub enum Channel {
+    Stable
+    Nightly
+}
+
+@derive(Copy)
+pub struct ReleaseVersion {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub nightly: bool
+    pub date: u64
+    pub run: u64
+}
+
+pub enum UpdateStatus {
+    Requested
+    Checking
+    UpToDate
+    Available { version: str }
+    NoRelease
+    Failed
+    Downloading { version: str }
+    Verifying { version: str }
+    Ready { version: str, restart: bool }
+    InstallFailed { version: str, error: UpdateError }
+}
+
+@derive(Copy, Eq)
+pub enum UpdateError {
+    Unsupported
+    Download
+    Checksum
+    Unpack
+    Install
+    Relaunch
+}
+
+/// `X.Y.Z`, with or without a leading `v`.
+pub fn parse_version(text: str) -> Option<(u64, u64, u64)> {
+    let trimmed = text.trim()
+    let digits = if trimmed.starts_with("v") { trimmed[1u64..trimmed.len()].clone() } else { trimmed.clone() }
+    let parts = digits.split(".")
+    if parts.len() != 3u64 { return .None }
+    let major = try { std.num.parse_u64(parts[0u64])? } catch { _ => return .None }
+    let minor = try { std.num.parse_u64(parts[1u64])? } catch { _ => return .None }
+    let patch = try { std.num.parse_u64(parts[2u64])? } catch { _ => return .None }
+    .Some((major, minor, patch))
+}
+
+/// Stable `X.Y.Z` or nightly `X.Y.Z-nightly.<yyyymmdd>.<run>`.
+pub fn parse_release_version(text: str) -> Option<ReleaseVersion> {
+    let parts = text.split("-nightly.")
+    if parts.is_empty() || parts.len() > 2u64 { return .None }
+    let .Some((major, minor, patch)) = parse_version(parts[0u64]) else { return .None }
+    if parts.len() == 1u64 {
+        return .Some(ReleaseVersion { major, minor, patch, nightly: false, date: 0u64, run: 0u64 })
+    }
+    let meta = parts[1u64].split(".")
+    if meta.len() != 2u64 || meta[0u64].len() != 8u64 { return .None }
+    let date = try { std.num.parse_u64(meta[0u64])? } catch { _ => return .None }
+    let run = try { std.num.parse_u64(meta[1u64])? } catch { _ => return .None }
+    .Some(ReleaseVersion { major, minor, patch, nightly: true, date, run })
+}
+
+/// Semver order: the core decides; on the same core the stable release is newer
+/// than any nightly, and nightlies compare by date and then run.
+pub fn newer_release(a: ReleaseVersion, b: ReleaseVersion) -> bool {
+    if a.major != b.major { return a.major > b.major }
+    if a.minor != b.minor { return a.minor > b.minor }
+    if a.patch != b.patch { return a.patch > b.patch }
+    if a.nightly != b.nightly { return b.nightly }
+    if a.date != b.date { return a.date > b.date }
+    a.run > b.run
+}
+
+pub fn is_nightly_version(text: str) -> bool {
+    match parse_release_version(text) {
+        .Some(v) => v.nightly,
+        .None => false,
+    }
+}
+
+/// True when installing `version` would go back from `current`.
+pub fn is_step_back(current: str, version: str) -> bool {
+    let .Some(here) = parse_release_version(current) else { return false }
+    let .Some(there) = parse_release_version(version) else { return false }
+    newer_release(here, there)
+}
+
+/// Channel a build follows when prefs has no `channel=`.
+pub fn channel_of_version(version: str) -> Channel {
+    if is_nightly_version(version) { Channel.Nightly } else { Channel.Stable }
+}
+
+pub fn parse_channel_pref(text: str) -> Option<Channel> {
+    for line in text.lines() {
+        let item = line.trim()
+        if item == "channel=stable" { return .Some(Channel.Stable) }
+        if item == "channel=nightly" { return .Some(Channel.Nightly) }
+    }
+    .None
+}
+
+pub fn channel_name(channel: Channel) -> str {
+    match channel {
+        Channel.Stable => "stable".clone(),
+        Channel.Nightly => "nightly".clone(),
+    }
+}
+
+pub fn asset_name(version: str) -> str {
+    "TsuruPDF-blood-${version}-x86_64-unknown-linux-gnu.tar.xz"
+}
+
+fn is_sha256_hex(text: str) -> bool {
+    if text.len() != 64u64 { return false }
+    let bytes = std.bytes.of_str(text)
+    for b in bytes.view_of() {
+        let digit = b >= 48u8 && b <= 57u8
+        let lower = b >= 97u8 && b <= 102u8
+        if !(digit || lower) { return false }
+    }
+    true
+}
+
+/// Sum of `name` in a `SHA256SUMS` file (`<hex>  <name>` or `<hex> *<name>`), lowercased.
+pub fn expected_sha256(sums: str, name: str) -> Option<str> {
+    let starred = "*${name}"
+    for line in sums.lines() {
+        let fields = line.trim().split(" ")
+        if fields.len() < 2u64 { continue }
+        let file = fields[fields.len() - 1u64].clone()
+        if file != name && file != starred { continue }
+        let hex = std.text.ascii_lower_str(fields[0u64])
+        if is_sha256_hex(hex) { return .Some(hex) }
+    }
+    .None
+}
+
+/// Highest published nightly in the GitHub releases list.
+pub fn nightly_reply(body: str) -> tsuro.native.ReleaseReply {
+    let list = try { std.json.Value.parse(body)? } catch { _ => return tsuro.native.ReleaseReply.Failed }
+    if !list.is_array() { return tsuro.native.ReleaseReply.Failed }
+    let best_tag = "".clone()
+    let best: Option<ReleaseVersion> = .None
+    for i in 0..list.len() {
+        let .Some(release) = list.at_view(i) else { continue }
+        if release.get_view("draft") is .Some(draft) {
+            if draft.as_bool() ?? false { continue }
+        }
+        let .Some(value) = release.get_view("tag_name") else { continue }
+        let .Some(tag) = value.as_str() else { continue }
+        let .Some(version) = parse_release_version(tag) else { continue }
+        if !version.nightly { continue }
+        let newer = match best {
+            .Some(current) => newer_release(version, current),
+            .None => true,
+        }
+        if newer {
+            best = .Some(version)
+            best_tag = tag
+        }
+    }
+    if best is .None { return tsuro.native.ReleaseReply.NonePublished }
+    tsuro.native.ReleaseReply.Published { tag: best_tag }
+}
+
+pub fn update_status(reply: tsuro.native.ReleaseReply, current: str) -> UpdateStatus {
+    match reply {
+        tsuro.native.ReleaseReply.Running => UpdateStatus.Checking,
+        tsuro.native.ReleaseReply.NonePublished => UpdateStatus.NoRelease,
+        tsuro.native.ReleaseReply.Failed => UpdateStatus.Failed,
+        tsuro.native.ReleaseReply.Published { tag } => {
+            let .Some(latest) = parse_release_version(tag) else { return UpdateStatus.Failed }
+            let .Some(here) = parse_release_version(current) else { return UpdateStatus.Failed }
+            let leaves_nightly = here.nightly && !latest.nightly
+            if leaves_nightly || newer_release(latest, here) {
+                let version = tag.trim()
+                let bare = if version.starts_with("v") { version[1u64..version.len()].clone() } else { version.clone() }
+                UpdateStatus.Available { version: bare }
+            } else {
+                UpdateStatus.UpToDate
+            }
+        },
+    }
+}
+
+pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
+    match error {
+        UpdateError.Unsupported => lang.pick(
+            "A atualização pelo app só funciona no Linux instalado pelo tarball. Baixe em github.com/claudiumio/tsurupdf-blood/releases",
+            "In-app updates only work on a Linux tarball install. Download from github.com/claudiumio/tsurupdf-blood/releases",
+        ),
+        UpdateError.Download => lang.pick("Não foi possível baixar a atualização.", "Could not download the update."),
+        UpdateError.Checksum => lang.pick(
+            "O download não confere com o SHA256SUMS; nada foi alterado.",
+            "The download does not match SHA256SUMS; nothing was changed.",
+        ),
+        UpdateError.Unpack => lang.pick("Não foi possível abrir o pacote da atualização.", "Could not open the update package."),
+        UpdateError.Install => lang.pick("Não foi possível instalar a atualização.", "Could not install the update."),
+        UpdateError.Relaunch => lang.pick(
+            "Atualização instalada. Feche e abra o TsuruPDF.",
+            "Update installed. Close and reopen TsuruPDF.",
+        ),
+    }
+}
+
+pub fn update_message(status: UpdateStatus, lang: Lang) -> str {
+    match status {
+        .Requested | .Checking => lang.pick("Verificando…", "Checking…"),
+        .UpToDate => lang.pick("O TsuruPDF está atualizado.", "TsuruPDF is up to date."),
+        .Available { version } => "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível em", "is available at")} ${RELEASES_PAGE}",
+        .NoRelease => lang.pick("Nenhuma versão publicada ainda.", "No release published yet."),
+        .Failed => lang.pick("Não foi possível verificar a atualização.", "Could not check for updates."),
+        .Downloading { version } => "${lang.pick("Baixando a versão", "Downloading version")} ${version}…",
+        .Verifying { version } => "${lang.pick("Verificando o download da versão", "Verifying the download of version")} ${version}…",
+        .Ready { version, .. } => "${lang.pick("Versão", "Version")} ${version} ${lang.pick("baixada; será aplicada ao fechar o TsuruPDF.", "downloaded; it is applied when you close TsuruPDF.")}",
+        .InstallFailed { error, .. } => update_error_message(error, lang),
+    }
+}
+
+/// A download or a staged update is under way; the channel cannot change now.
+pub fn Screen.update_busy(s: Screen) -> bool {
+    match s.update_status {
+        .Some(status) => status is .Downloading { .. } | .Verifying { .. } | .Ready { .. },
+        .None => false,
+    }
+}
+
+pub fn Screen.channel(s: Screen) -> Channel {
+    s.channel_pref ?? channel_of_version(s.app_version)
+}
+
+pub fn Screen.request_update_check(mut s: Screen) {
+    if s.update_busy() || s.update_status is .Some(.Checking) { return }
+    s.update_return = false
+    s.update_status = .Some(UpdateStatus.Requested)
+    s.dirty = true
+}
+
+pub fn Screen.take_update_request(mut s: Screen) -> bool {
+    if !(s.update_status is .Some(.Requested)) { return false }
+    s.update_status = .Some(UpdateStatus.Checking)
+    true
+}
+
+/// Saves the chosen channel and checks it, replacing any check still running.
+pub fn Screen.set_channel(mut s: Screen, channel: Channel) {
+    if s.update_busy() || s.channel() == channel { return }
+    s.channel_pref = .Some(channel)
+    s.persist_prefs()
+    s.update_return = false
+    s.update_status = .Some(UpdateStatus.Requested)
+    s.dirty = true
+}
+
+/// Leaves a nightly build: switches to stable and installs what it publishes.
+pub fn Screen.return_to_stable(mut s: Screen) {
+    if s.update_busy() { return }
+    s.channel_pref = .Some(Channel.Stable)
+    s.persist_prefs()
+    s.update_return = true
+    s.update_status = .Some(UpdateStatus.Requested)
+    s.dirty = true
+}
+
+pub fn Screen.request_install(mut s: Screen) {
+    let .Some(status) = s.update_status else { return }
+    let .Available { version } = status else { return }
+    s.update_status = .Some(UpdateStatus.Downloading { version: version.clone() })
+    s.dirty = true
+}
+
+pub fn Screen.finish_update_check(mut s: Screen, reply: tsuro.native.ReleaseReply) {
+    if reply is tsuro.native.ReleaseReply.Running { return }
+    s.update_status = .Some(update_status(reply, s.app_version))
+    let install = s.update_return && !s.install_dir.is_empty()
+    s.update_return = false
+    if install { s.request_install() }
+    s.dirty = true
+}
+
+pub fn Screen.fail_update(mut s: Screen, version: str, error: UpdateError) {
+    s.update_status = .Some(UpdateStatus.InstallFailed { version: version.clone(), error })
+    s.note_status(update_error_message(error, s.lang))
+    s.dirty = true
+}
+
+/// Unsaved marks in another tab: the recovery journal only brings back the
+/// reopened document, so restarting now would lose them.
+fn Screen.other_tabs_marked(s: Screen) -> bool {
+    for i in 0..s.tabs.len() {
+        if i != s.active_at && !s.tabs[i].marks.is_empty() { return true }
+    }
+    false
+}
+
+/// Decides once, when the download is ready, between restarting now and waiting
+/// for the window to close: a restart must not drop unsaved marks, a note being
+/// typed or a print job being set up.
+pub fn Screen.finish_staging(mut s: Screen, version: str) {
+    let restart = !s.note_open && !s.print_open && !s.other_tabs_marked()
+    let status = UpdateStatus.Ready { version: version.clone(), restart }
+    if !restart { s.note_status(update_message(UpdateStatus.Ready { version: version.clone(), restart }, s.lang)) }
+    s.update_status = .Some(status)
+    s.dirty = true
+}
+
+pub fn Screen.update_restart_due(s: Screen) -> bool {
+    match s.update_status {
+        .Some(status) => match status {
+            .Ready { restart, .. } => restart,
+            _ => false,
+        },
+        .None => false,
+    }
+}

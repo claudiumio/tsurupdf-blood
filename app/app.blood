@@ -105,6 +105,9 @@ pub enum Msg {
     SettingsClose
     SetDefaultReader
     CheckUpdate
+    SetChannel { channel: Channel }
+    InstallUpdate
+    ReturnToStable
     Print
     Sign
     PrintSelect { index: u64 }
@@ -296,6 +299,10 @@ pub struct Screen {
     settings_reader_reply: Option<tsuro.native.DefaultReaderReply>
     default_reader_request: bool
     update_status: Option<UpdateStatus>
+    channel_pref: Option<Channel>
+    app_version: str
+    install_dir: str
+    update_return: bool
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -425,6 +432,10 @@ pub fn Screen.new(
         settings_reader_reply: .None,
         default_reader_request: false,
         update_status: .None,
+        channel_pref: .None,
+        app_version: APP_VERSION.clone(),
+        install_dir: "",
+        update_return: false,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -807,6 +818,9 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SettingsClose => s.close_settings(),
         .SetDefaultReader => s.request_default_reader(),
         .CheckUpdate => s.request_update_check(),
+        .SetChannel { channel } => s.set_channel(channel),
+        .InstallUpdate => s.request_install(),
+        .ReturnToStable => s.return_to_stable(),
         .Print => s.open_print(mut cmds),
         .Sign => s.open_signatures(mut cmds),
         .PrintSelect { index } => s.select_print(index),
@@ -3147,10 +3161,16 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                         color: .Some(t.muted),
                     }))
+                    v.row("settings_channel_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                    }) { mut v =>
+                        settings_segment_button(mut v, t, "channel_stable", t.lang.pick("Estável", "Stable"), s.channel() == Channel.Stable, Msg.SetChannel { channel: Channel.Stable })
+                        settings_segment_button(mut v, t, "channel_nightly", "Nightly", s.channel() == Channel.Nightly, Msg.SetChannel { channel: Channel.Nightly })
+                    }
                     v.row("settings_update_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                     }) { mut v =>
-                        v.text("settings_version", "${t.lang.pick("Versão", "Version")} ${APP_VERSION}", v.style(ui.Style {
+                        v.text("settings_version", "${t.lang.pick("Versão", "Version")} ${s.app_version}", v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                             color: .Some(t.ink),
                         }))
@@ -3162,6 +3182,26 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
+                    }
+                    let offered = match s.update_status {
+                        .Some(status) => match status {
+                            .Available { version } => !s.install_dir.is_empty() && !is_step_back(s.app_version, version),
+                            _ => false,
+                        },
+                        .None => false,
+                    }
+                    let can_return = is_nightly_version(s.app_version) && !s.update_busy()
+                    if offered || can_return {
+                        v.row("settings_update_actions", ui.Box {
+                            w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                        }) { mut v =>
+                            if offered {
+                                settings_text_button(mut v, t, "settings_install_update", t.lang.pick("Atualizar e reiniciar", "Update and restart"), true, Msg.InstallUpdate)
+                            }
+                            if can_return {
+                                settings_text_button(mut v, t, "settings_return_stable", t.lang.pick("Voltar para a versão estável", "Return to the stable version"), false, Msg.ReturnToStable)
+                            }
+                        }
                     }
                 }
                 v.col("settings_shortcuts", ui.Box {

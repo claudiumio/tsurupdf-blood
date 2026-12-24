@@ -62,11 +62,9 @@ int tsuro_native_prefers_dark(void) {
 }
 
 
-int tsuro_native_release_start(void) {
-    return -1;
-}
-
-int tsuro_native_release_poll(unsigned char *out, size_t out_cap) {
+int tsuro_native_sha256(const unsigned char *data, size_t len, unsigned char *out, size_t out_cap) {
+    (void)data;
+    (void)len;
     put_text(out, out_cap, "");
     return -1;
 }

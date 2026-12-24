@@ -10,8 +10,7 @@ pub extern service Native {
     fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
     fn prefers_dark() -> i32 = "tsuro_native_prefers_dark"
     fn set_default_reader() -> i32 = "tsuro_native_set_default_reader"
-    fn release_start() -> i32 = "tsuro_native_release_start"
-    fn release_poll(mut out: [u8]) -> i32 = "tsuro_native_release_poll"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -213,15 +212,12 @@ pub fn parse_release(code: i32, url: str) -> ReleaseReply {
     .Failed
 }
 
-/// Starts the lookup in the background; false when it could not be launched.
-pub fn start_release_check() -> bool needs { Native } {
-    Native.release_start() == 0i32
-}
-
-pub fn poll_release_check() -> ReleaseReply needs { Native } {
+/// Lowercase hex SHA-256 through the system libcrypto; `.None` without it.
+pub fn sha256(data: [u8]) -> Option<str> needs { Native } {
     provide { std.mem.Arena } {
-        let out: [u8] = std.slice.new<u8>(OUT_CAP, 0)
-        let code = Native.release_poll(mut out)
-        parse_release(code, output_text(out, code))
+        let out: [u8] = std.slice.new<u8>(65u64, 0)
+        let n = Native.sha256(data, mut out)
+        if n != 64i32 { return .None }
+        .Some(output_text(out, n))
     }
 }

@@ -12,7 +12,7 @@ fn empty_event() -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 }
 
-fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Native } {
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, tsuro.native.Native } {
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -38,11 +38,13 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
     screen.theme_pref = pref
     screen.apply_theme(resolve_theme(pref, screen.os_dark))
     screen.mark_color = parse_color_pref(prefs_raw)
+    screen.channel_pref = parse_channel_pref(prefs_raw)
+    screen.install_dir = running_install_dir()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
-    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
+    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H, update_job: Option<std.sys.IoChild> = .None) {
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
@@ -57,7 +59,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_recovery(mut screen)
         service_theme(mut sh, mut screen)
         service_default_reader(mut screen)
-        service_update_check(mut screen)
+        let job = service_update(mut screen, move update_job)
+        if screen.update_restart_due() && apply_update(mut screen, true) {
+            abort_update(move job)
+            break 0u8
+        }
         service_title(mut sh, mut screen)
         service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -102,8 +108,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
             let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
             sh.poll_inputs(POLL_MS, mut evs, mut scene, mut screen, ui.OutlineText {})
         }
-        if !open || !sh.is_open() { break 0u8 }
-        continue(vp.w, vp.h)
+        if !open || !sh.is_open() {
+            close_update(mut screen, move job)
+            break 0u8
+        }
+        continue(vp.w, vp.h, move job)
     };
     0u8
 }
@@ -249,15 +258,6 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
     if !s.take_default_reader_request() { return }
     let reply = tsuro.native.set_default_reader()
     s.finish_default_reader(reply)
-}
-
-/// Launches the release lookup, then collects it on a later pass.
-fn service_update_check(mut s: Screen) needs { tsuro.native.Native } {
-    if s.take_update_request() {
-        if !tsuro.native.start_release_check() { s.finish_update_check(tsuro.native.ReleaseReply.Failed) }
-    } else if s.update_status is .Some(.Checking) {
-        s.finish_update_check(tsuro.native.poll_release_check())
-    }
 }
 
 /// Mirrors the open document in the native window title.
