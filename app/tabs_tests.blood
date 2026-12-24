@@ -1,0 +1,144 @@
+namespace tsuro
+
+fn tab_mark(page: u32, text: str) -> Mark {
+    Mark {
+        page,
+        kind: MarkKind.Highlight,
+        color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 160u8 },
+        text: text.clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    }
+}
+
+fn tab_click(mut w: ui.Scene<Msg>, mut s: Screen, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else {
+        assert false
+        return
+    }
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    w.input(mut s, ui.Input.Move { x, y })
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Up { x, y })
+}
+
+test "switching tabs preserves each document state" {
+    let s = sel_screen()
+    s.filename = "primeiro.pdf".clone()
+    s.path = "/docs/primeiro.pdf".clone()
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.5))
+    s.marks.push(tab_mark(0u32, "Um"))
+    s.add_tab()
+    assert s.tabs.len() == 2u64 && s.active_at == 1u64
+    assert s.pages == 0u64 && s.filename.is_empty() && s.marks.is_empty()
+    s.filename = "segundo.pdf".clone()
+    s.path = "/docs/segundo.pdf".clone()
+    s.pages = 2u64
+    s.page = PageNo.from_index(1)
+    s.marks.push(tab_mark(1u32, "Dois"))
+
+    s.activate_tab(0u64)
+    assert s.active_at == 0u64 && s.filename == "primeiro.pdf" && s.path == "/docs/primeiro.pdf"
+    assert s.pages == 1u64 && s.marks.len() == 1u64 && s.marks[0].text == "Um"
+    match s.zoom {
+        .Manual(f) => assert (f.get() - 1.5).abs() < 0.001,
+        _ => assert false,
+    }
+
+    s.activate_tab(1u64)
+    assert s.active_at == 1u64 && s.filename == "segundo.pdf" && s.path == "/docs/segundo.pdf"
+    assert s.pages == 2u64 && s.page.index() == 1u32 && s.marks.len() == 1u64 && s.marks[0].text == "Dois"
+}
+
+test "tab navigation wraps and closing activates a neighbor" {
+    let s = sel_screen()
+    s.filename = "A.pdf".clone()
+    s.add_tab()
+    s.filename = "B.pdf".clone()
+    s.add_tab()
+    s.filename = "C.pdf".clone()
+    assert s.tabs.len() == 3u64 && s.active_at == 2u64
+
+    s.next_tab()
+    assert s.active_at == 0u64 && s.filename == "A.pdf"
+    s.prev_tab()
+    assert s.active_at == 2u64 && s.filename == "C.pdf"
+    s.activate_tab(1u64)
+    assert s.filename == "B.pdf"
+
+    s.close_tab()
+    assert s.tabs.len() == 2u64 && s.active_at == 1u64 && s.filename == "C.pdf"
+    s.close_tab()
+    assert s.tabs.len() == 1u64 && s.active_at == 0u64 && s.filename == "A.pdf"
+    s.close_tab()
+    assert s.tabs.len() == 1u64 && s.active_at == 0u64 && s.pages == 0u64 && s.filename.is_empty()
+}
+
+test "ctrl-t adds a picker tab, ctrl-tab switches and cmd-w closes" {
+    let s = sel_screen()
+    s.filename = "guia.pdf".clone()
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 116u32 }, mods: ui.Mods { ctrl: true } })
+    assert s.tabs.len() == 2u64 && s.active_at == 1u64 && s.open_dialog && s.pages == 0u64
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.open_dialog
+    s.filename = "novo.pdf".clone()
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: ui.Mods { ctrl: true } })
+    assert s.active_at == 0u64
+    assert s.filename == "guia.pdf"
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: ui.Mods { ctrl: true, shift: true } })
+    assert s.filename == "novo.pdf" && s.active_at == 1u64
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 119u32 }, mods: ui.Mods { cmd: true } })
+    assert s.tabs.len() == 1u64 && s.filename == "guia.pdf" && s.active_at == 0u64
+}
+
+test "tab strip switches on click and its close button closes the active tab" {
+    let s = sel_screen()
+    s.filename = "A.pdf".clone()
+    s.add_tab()
+    s.filename = "B.pdf".clone()
+    let w = sel_scene(s)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    assert w.rect_of(strip.index(0u64)) is .Some(_)
+    assert w.rect_of(strip.index(1u64)) is .Some(_)
+
+    tab_click(mut w, mut s, strip.index(0u64))
+    assert s.active_at == 0u64 && s.filename == "A.pdf"
+    sel_step(mut w, s)
+    tab_click(mut w, mut s, strip.index(0u64).child("tab_close"))
+    assert s.tabs.len() == 1u64 && s.active_at == 0u64 && s.filename == "B.pdf"
+}
+
+test "recovery journal keeps marks from inactive tabs" {
+    let s = sel_screen()
+    s.path = "/docs/um.pdf".clone()
+    s.marks.push(tab_mark(0u32, "Um"))
+    s.remember_recovery()
+    s.add_tab()
+    s.path = "/docs/dois.pdf".clone()
+    assert s.recovery_request is .Some(_)
+    let journal = s.recovery_request ?? ""
+    assert journal.contains("Um") && journal.contains("/docs/um.pdf")
+    s.marks.push(tab_mark(0u32, "Dois"))
+    s.remember_recovery()
+    let both = s.recovery_request ?? ""
+    assert both.contains("Um") && both.contains("Dois")
+}
+
+test "saving a copy keeps inactive tab recovery entries" {
+    let s = sel_screen()
+    s.path = "/docs/um.pdf".clone()
+    s.marks.push(tab_mark(0u32, "Um"))
+    s.add_tab()
+    s.path = "/docs/dois.pdf".clone()
+    s.marks.push(tab_mark(0u32, "Dois"))
+    s.remember_recovery()
+    s.finish_save("/docs/dois-marcado.pdf")
+    let journal = s.recovery_request ?? ""
+    assert journal.contains("Um") && !journal.contains("Dois")
+}

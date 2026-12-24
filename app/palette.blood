@@ -13,6 +13,10 @@ pub enum PaletteAction {
     FitWidth
     Rotate
     TogglePages
+    NewTab
+    CloseTab
+    NextTab
+    PrevTab
     ToggleBookmark
     SaveCopy
     CopyMarks
@@ -24,6 +28,8 @@ pub enum PaletteAction {
     LastPage
     HistoryBack
     HistoryForward
+    UndoMark
+    RedoMark
     GoTo { page: u32 }
 }
 
@@ -128,7 +134,11 @@ pub fn build_palette(
         }
     }
     push_palette(mut out, folded, "Abrir PDF…", "Cmd/Ctrl+O", PaletteAction.Open)
+    push_palette(mut out, folded, "Nova aba", "Cmd/Ctrl+T", PaletteAction.NewTab)
     if has_doc {
+        push_palette(mut out, folded, "Fechar aba", "Cmd/Ctrl+W", PaletteAction.CloseTab)
+        push_palette(mut out, folded, "Próxima aba", "Ctrl+Tab", PaletteAction.NextTab)
+        push_palette(mut out, folded, "Aba anterior", "Ctrl+Shift+Tab", PaletteAction.PrevTab)
         push_palette(mut out, folded, "Buscar no documento", "Cmd/Ctrl+F", PaletteAction.Find)
         push_palette(mut out, folded, "Aumentar zoom", "+", PaletteAction.ZoomIn)
         push_palette(mut out, folded, "Diminuir zoom", "−", PaletteAction.ZoomOut)
@@ -143,6 +153,8 @@ pub fn build_palette(
         push_palette(mut out, folded, "Avançar no histórico", "Alt+→", PaletteAction.HistoryForward)
         push_palette(mut out, folded, "Mostrar ou ocultar páginas", "Painel", PaletteAction.TogglePages)
         push_palette(mut out, folded, "Marcar ou desmarcar página", "B", PaletteAction.ToggleBookmark)
+        push_palette(mut out, folded, "Desfazer marcação", "Z", PaletteAction.UndoMark)
+        push_palette(mut out, folded, "Refazer marcação", "Shift+Z", PaletteAction.RedoMark)
         push_palette(mut out, folded, "Salvar cópia com marcações", "Cmd/Ctrl+S", PaletteAction.SaveCopy)
         push_palette(mut out, folded, "Copiar marcações em Markdown", "M", PaletteAction.CopyMarks)
         push_palette(mut out, folded, "Exportar marcações em Markdown", "Cmd/Ctrl+E", PaletteAction.ExportMarks)

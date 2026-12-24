@@ -1,0 +1,320 @@
+namespace tsuro
+
+/// Per-document viewer state stored for each tab. The active tab mirrors these
+/// fields in `Screen`; inactive tabs keep their snapshot in `Screen.tabs`.
+pub struct Tab {
+    data: Vec<u8>
+    filename: str
+    error: Option<str>
+    pages: u64
+    labels: PageLabels
+    page: PageNo
+    zoom: Zoom
+    media: MediaBox
+    factor: f32
+    rotation: u32
+    image: ui.ImageId
+    image_w: f32
+    image_h: f32
+    image_base_w: f32
+    image_base_h: f32
+    rendered_page: Option<PageNo>
+    rendered_scale: Scale
+    find_open: bool
+    find_field: ui.TextField
+    find_hits: Vec<FindHit>
+    find_current: u64
+    selection: Option<Selection>
+    select_dragging: bool
+    select_chars: Vec<sumi.TextChar>
+    select_page: Option<PageNo>
+    marks: Vec<Mark>
+    note_open: bool
+    note_field: ui.TextField
+    note_quote: str
+    note_rects: Vec<sumi.Rect>
+    note_page: u32
+    note_color: sumi.Rgba
+    note_edit: Option<u64>
+    mark_undo: Vec<Vec<Mark>>
+    mark_redo: Vec<Vec<Mark>>
+    palette_open: bool
+    palette_field: ui.TextField
+    palette_selected: u64
+    path: str
+    save_request: Option<str>
+    export_request: Option<str>
+    status_note: Option<str>
+    thumbs: Vec<Thumb>
+    outline: Vec<sumi.OutlineItem>
+    history: Vec<NavSpot>
+    history_at: u64
+}
+
+fn empty_tab() -> Tab {
+    Tab {
+        data: Vec.new<u8>(),
+        filename: "",
+        error: .None,
+        pages: 0u64,
+        labels: PageLabels.empty(),
+        page: PageNo.first(),
+        zoom: Zoom.Page,
+        media: MediaBox { width: 612.0, height: 792.0 },
+        factor: 0.0,
+        rotation: 0u32,
+        image: ui.ImageId.none(),
+        image_w: 0.0,
+        image_h: 0.0,
+        image_base_w: 0.0,
+        image_base_h: 0.0,
+        rendered_page: .None,
+        rendered_scale: Scale.from_factor(1.0),
+        find_open: false,
+        find_field: ui.TextField {},
+        find_hits: Vec.new<FindHit>(),
+        find_current: 0u64,
+        selection: .None,
+        select_dragging: false,
+        select_chars: Vec.new<sumi.TextChar>(),
+        select_page: .None,
+        marks: Vec.new<Mark>(),
+        note_open: false,
+        note_field: ui.TextField {},
+        note_quote: "",
+        note_rects: Vec.new<sumi.Rect>(),
+        note_page: 0u32,
+        note_color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
+        note_edit: .None,
+        mark_undo: Vec.new<Vec<Mark>>(),
+        mark_redo: Vec.new<Vec<Mark>>(),
+        palette_open: false,
+        palette_field: ui.TextField {},
+        palette_selected: 0u64,
+        path: "",
+        save_request: .None,
+        export_request: .None,
+        status_note: .None,
+        thumbs: Vec.new<Thumb>(),
+        outline: Vec.new<sumi.OutlineItem>(),
+        history: Vec.new<NavSpot>(),
+        history_at: 0u64,
+    }
+}
+
+pub fn start_tabs() -> Vec<Tab> {
+    let list = Vec.new<Tab>()
+    list.push(empty_tab())
+    list
+}
+
+fn Screen.snapshot_tab(mut s: Screen) -> Tab {
+    let data = std.mem.replace(mut s.data, Vec.new<u8>())
+    let filename = std.mem.replace(mut s.filename, "")
+    let error = std.mem.replace(mut s.error, .None)
+    let labels = std.mem.replace(mut s.labels, PageLabels.empty())
+    let media = std.mem.replace(mut s.media, MediaBox { width: 612.0, height: 792.0 })
+    let image = std.mem.replace(mut s.image, ui.ImageId.none())
+    let rendered_page = std.mem.replace(mut s.rendered_page, .None)
+    let rendered_scale = std.mem.replace(mut s.rendered_scale, Scale.from_factor(1.0))
+    let find_field = std.mem.replace(mut s.find_field, ui.TextField {})
+    let find_hits = std.mem.replace(mut s.find_hits, Vec.new<FindHit>())
+    let selection = std.mem.replace(mut s.selection, .None)
+    let select_chars = std.mem.replace(mut s.select_chars, Vec.new<sumi.TextChar>())
+    let select_page = std.mem.replace(mut s.select_page, .None)
+    let marks = std.mem.replace(mut s.marks, Vec.new<Mark>())
+    let note_field = std.mem.replace(mut s.note_field, ui.TextField {})
+    let note_quote = std.mem.replace(mut s.note_quote, "")
+    let note_rects = std.mem.replace(mut s.note_rects, Vec.new<sumi.Rect>())
+    let note_edit = std.mem.replace(mut s.note_edit, .None)
+    let mark_undo = std.mem.replace(mut s.mark_undo, Vec.new<Vec<Mark>>())
+    let mark_redo = std.mem.replace(mut s.mark_redo, Vec.new<Vec<Mark>>())
+    let palette_field = std.mem.replace(mut s.palette_field, ui.TextField {})
+    let path = std.mem.replace(mut s.path, "")
+    let save_request = std.mem.replace(mut s.save_request, .None)
+    let export_request = std.mem.replace(mut s.export_request, .None)
+    let status_note = std.mem.replace(mut s.status_note, .None)
+    let thumbs = std.mem.replace(mut s.thumbs, Vec.new<Thumb>())
+    let outline = std.mem.replace(mut s.outline, Vec.new<sumi.OutlineItem>())
+    let history = std.mem.replace(mut s.history, Vec.new<NavSpot>())
+    let tab = Tab {
+        data, filename, error,
+        pages: s.pages,
+        labels,
+        page: s.page,
+        zoom: s.zoom,
+        media,
+        factor: s.factor,
+        rotation: s.rotation,
+        image,
+        image_w: s.image_w,
+        image_h: s.image_h,
+        image_base_w: s.image_base_w,
+        image_base_h: s.image_base_h,
+        rendered_page,
+        rendered_scale,
+        find_open: s.find_open,
+        find_field,
+        find_hits,
+        find_current: s.find_current,
+        selection,
+        select_dragging: s.select_dragging,
+        select_chars,
+        select_page,
+        marks,
+        note_open: s.note_open,
+        note_field,
+        note_quote,
+        note_rects,
+        note_page: s.note_page,
+        note_color: s.note_color,
+        note_edit,
+        mark_undo,
+        mark_redo,
+        palette_open: s.palette_open,
+        palette_field,
+        palette_selected: s.palette_selected,
+        path,
+        save_request,
+        export_request,
+        status_note,
+        thumbs,
+        outline,
+        history,
+        history_at: s.history_at,
+    }
+    s.pages = 0u64
+    s.page = PageNo.first()
+    s.zoom = Zoom.Page
+    s.factor = 0.0
+    s.rotation = 0u32
+    s.image_w = 0.0
+    s.image_h = 0.0
+    s.image_base_w = 0.0
+    s.image_base_h = 0.0
+    s.find_open = false
+    s.find_current = 0u64
+    s.select_dragging = false
+    s.note_open = false
+    s.note_page = 0u32
+    s.note_color = sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 }
+    s.palette_open = false
+    s.palette_selected = 0u64
+    s.history_at = 0u64
+    tab
+}
+
+fn Screen.load_tab(mut s: Screen, move t: Tab) {
+    s.data = t.data
+    s.filename = t.filename
+    s.error = t.error
+    s.pages = t.pages
+    s.labels = t.labels
+    s.page = t.page
+    s.zoom = t.zoom
+    s.media = t.media
+    s.factor = t.factor
+    s.rotation = t.rotation
+    s.image = t.image
+    s.image_w = t.image_w
+    s.image_h = t.image_h
+    s.image_base_w = t.image_base_w
+    s.image_base_h = t.image_base_h
+    s.rendered_page = t.rendered_page
+    s.rendered_scale = t.rendered_scale
+    s.find_open = t.find_open
+    s.find_field = t.find_field
+    s.find_hits = t.find_hits
+    s.find_current = t.find_current
+    s.selection = t.selection
+    s.select_dragging = t.select_dragging
+    s.select_chars = t.select_chars
+    s.select_page = t.select_page
+    s.marks = t.marks
+    s.note_open = t.note_open
+    s.note_field = t.note_field
+    s.note_quote = t.note_quote
+    s.note_rects = t.note_rects
+    s.note_page = t.note_page
+    s.note_color = t.note_color
+    s.note_edit = t.note_edit
+    s.mark_undo = t.mark_undo
+    s.mark_redo = t.mark_redo
+    s.palette_open = t.palette_open
+    s.palette_field = t.palette_field
+    s.palette_selected = t.palette_selected
+    s.path = t.path
+    s.save_request = t.save_request
+    s.export_request = t.export_request
+    s.status_note = t.status_note
+    s.thumbs = t.thumbs
+    s.outline = t.outline
+    s.history = t.history
+    s.history_at = t.history_at
+    s.title_request = .Some(if s.filename.is_empty() { WINDOW_TITLE.clone() } else { "${s.filename} — ${WINDOW_TITLE}" })
+    s.dirty = true
+}
+
+/// Switches to an existing tab position, saving the active document first.
+pub fn Screen.activate_tab(mut s: Screen, pos: u64) {
+    if pos >= s.tabs.len() || pos == s.active_at { return }
+    let old = s.snapshot_tab()
+    let _ = try { s.tabs.set(s.active_at, move old)? } catch { std.NotFound {} => return }
+    s.active_at = pos
+    let next = std.mem.replace(mut s.tabs[pos], empty_tab())
+    s.load_tab(move next)
+    s.remember_recovery()
+}
+
+/// Opens a fresh blank tab at the end of the strip and mirrors it as active.
+pub fn Screen.add_tab(mut s: Screen) {
+    let old = s.snapshot_tab()
+    let _ = try { s.tabs.set(s.active_at, move old)? } catch { std.NotFound {} => return }
+    s.tabs.push(empty_tab())
+    s.active_at = s.tabs.len() - 1u64
+    s.load_tab(empty_tab())
+    s.remember_recovery()
+}
+
+/// Runs Cmd/Ctrl+T: reuses a blank tab or adds one, then opens the picker.
+pub fn Screen.open_new_tab(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.open_dialog || s.note_open || s.palette_open || s.pending_open is .Some(_) { return }
+    if s.pages == 0u64 {
+        s.open_picker()
+        cmds.focus(ui.Id.none())
+        return
+    }
+    s.add_tab()
+    s.open_picker()
+    cmds.focus(ui.Id.none())
+}
+
+/// Runs Cmd/Ctrl+W: closes the active tab or clears the last remaining one.
+pub fn Screen.close_tab(mut s: Screen) {
+    if s.open_dialog || s.note_open || s.palette_open || s.pending_open is .Some(_) { return }
+    if s.tabs.len() <= 1u64 {
+        s.load_tab(empty_tab())
+        s.remember_recovery()
+        return
+    }
+    let at = s.active_at
+    let total = s.tabs.len()
+    let _ = try { s.tabs.remove(at)? } catch { std.NotFound {} => return }
+    let next_at = if at + 1u64 < total { at } else { at - 1u64 }
+    s.active_at = next_at
+    let next = std.mem.replace(mut s.tabs[next_at], empty_tab())
+    s.load_tab(move next)
+    s.remember_recovery()
+}
+
+pub fn Screen.next_tab(mut s: Screen) {
+    let total = s.tabs.len()
+    if total <= 1u64 { return }
+    s.activate_tab((s.active_at + 1u64) % total)
+}
+
+pub fn Screen.prev_tab(mut s: Screen) {
+    let total = s.tabs.len()
+    if total <= 1u64 { return }
+    s.activate_tab((s.active_at + total - 1u64) % total)
+}

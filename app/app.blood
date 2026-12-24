@@ -41,6 +41,11 @@ const MARK_HISTORY_CAP: u64 = 64
 
 pub enum Msg {
     Open
+    NewTab
+    CloseTab
+    NextTab
+    PrevTab
+    SelectTab { index: u64 }
     OpenChoose { index: u64 }
     OpenUp
     OpenDown
@@ -215,6 +220,8 @@ pub struct Screen {
     bookmarks_request: Option<str>
     history: Vec<NavSpot>
     history_at: u64
+    tabs: Vec<Tab>
+    active_at: u64
 }
 
 pub fn Screen.new(
@@ -299,6 +306,8 @@ pub fn Screen.new(
         bookmarks_request: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
+        tabs: start_tabs(),
+        active_at: 0u64,
     }
 }
 
@@ -504,6 +513,11 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.open_picker()
             cmds.focus(ui.Id.none())
         },
+        .NewTab => s.open_new_tab(mut cmds),
+        .CloseTab => s.close_tab(),
+        .NextTab => s.next_tab(),
+        .PrevTab => s.prev_tab(),
+        .SelectTab { index } => s.activate_tab(index),
         .OpenChoose { index } => s.choose_open_entry(index),
         .OpenUp => s.move_open(-1i64),
         .OpenDown => s.move_open(1i64),
@@ -879,20 +893,36 @@ pub fn Screen.take_recovery_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.recovery_request, .None)
 }
 
-/// Updates the recovery journal request from the current path and marks.
+fn Screen.recovery_journal(s: Screen, include_active: bool) -> str {
+    let parts = Vec.new<str>()
+    if include_active && !s.path.is_empty() && !s.marks.is_empty() {
+        parts.push(recovery_text(s.path, s.marks))
+    }
+    for i in 0..s.tabs.len() {
+        if i == s.active_at { continue }
+        if !s.tabs[i].path.is_empty() && !s.tabs[i].marks.is_empty() {
+            parts.push(recovery_text(s.tabs[i].path, s.tabs[i].marks))
+        }
+    }
+    std.text.join(parts, "\n")
+}
+
+/// Updates the recovery journal request from every tab's path and marks.
 pub fn Screen.remember_recovery(mut s: Screen) {
-    s.recovery_request = .Some(recovery_text(s.path, s.marks))
+    s.recovery_request = .Some(s.recovery_journal(true))
 }
 
 /// Restores the journaled marks for `path` once; empty/missing journal does nothing.
 pub fn Screen.restore_recovery(mut s: Screen, path: str) {
     let raw = std.mem.replace(mut s.recovery_raw, "")
-    if raw.is_empty() { return }
-    let restored = parse_recovery(raw, path)
-    if restored.is_empty() { return }
-    s.marks = restored
-    s.recovery_request = .Some(recovery_text(s.path, s.marks))
-    s.note_status("Marcações recuperadas.")
+    if !raw.is_empty() {
+        let restored = parse_recovery(raw, path)
+        if !restored.is_empty() {
+            s.marks = restored
+            s.note_status("Marcações recuperadas.")
+        }
+    }
+    s.remember_recovery()
 }
 
 pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
@@ -952,6 +982,10 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
             s.open_picker()
             cmds.focus(ui.Id.none())
         },
+        PaletteAction.NewTab => s.open_new_tab(mut cmds),
+        PaletteAction.CloseTab => s.close_tab(),
+        PaletteAction.NextTab => s.next_tab(),
+        PaletteAction.PrevTab => s.prev_tab(),
         PaletteAction.Find => s.open_find(mut cmds),
         PaletteAction.ZoomIn => {
             let current = if s.factor > 0.0 { s.factor } else { 1.0 }
@@ -1067,7 +1101,7 @@ pub fn Screen.take_save_request(mut s: Screen) -> Option<str> {
 }
 
 pub fn Screen.finish_save(mut s: Screen, target: str) {
-    s.recovery_request = .Some("".clone())
+    s.recovery_request = .Some(s.recovery_journal(false))
     s.note_status("Marcações salvas em ${target}")
 }
 
@@ -1181,7 +1215,7 @@ pub fn Screen.adopt_document(
     s.marks = Vec.new<Mark>()
     s.mark_undo = Vec.new<Vec<Mark>>()
     s.mark_redo = Vec.new<Vec<Mark>>()
-    s.recovery_request = .Some("".clone())
+    s.recovery_request = .Some(s.recovery_journal(false))
     s.path = ""
     s.save_request = .None
     s.export_request = .None
@@ -1278,6 +1312,18 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 122u32 }, ctrl_shift, Msg.RedoMark)
     v.key(ui.KeyIn.Char { ch: 107u32 }, cmd, Msg.OpenPalette)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ctrl, Msg.OpenPalette)
+    v.key(ui.KeyIn.Char { ch: 116u32 }, cmd, Msg.NewTab)
+    v.key(ui.KeyIn.Char { ch: 116u32 }, ctrl, Msg.NewTab)
+    v.key(ui.KeyIn.Char { ch: 119u32 }, cmd, Msg.CloseTab)
+    v.key(ui.KeyIn.Char { ch: 119u32 }, ctrl, Msg.CloseTab)
+    v.key(ui.KeyIn.Tab, ctrl, Msg.NextTab)
+    v.key(ui.KeyIn.Tab, ctrl_shift, Msg.PrevTab)
+    v.key(ui.KeyIn.PageDown, ctrl, Msg.NextTab)
+    v.key(ui.KeyIn.PageUp, ctrl, Msg.PrevTab)
+    v.key(ui.KeyIn.Char { ch: 93u32 }, cmd_shift, Msg.NextTab)
+    v.key(ui.KeyIn.Char { ch: 93u32 }, ctrl_shift, Msg.NextTab)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, cmd_shift, Msg.PrevTab)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ctrl_shift, Msg.PrevTab)
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
     v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
@@ -1333,7 +1379,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
     }) { mut v =>
         icon_button(mut v, t, "open", s.icons.open, "Abrir PDF (Cmd/Ctrl+O)", true, false, BUTTON_BOX, ICON_BOX, Msg.Open)
         divider(mut v, t, "sep_open")
-        doc_pill(mut v, t, s)
+        tab_strip(mut v, t, s)
         v.spacer("push", .Fill, .Fixed(1.0))
         if has_doc {
             search_pill(mut v, s)
@@ -1341,6 +1387,99 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
         }
         icon_button(mut v, t, "theme", s.icons.theme, if s.light { "Tema escuro" } else { "Tema claro" }, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
         icon_button(mut v, t, "more", s.icons.more, "Mais opções (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.More)
+    }
+}
+
+fn tab_title(name: str) -> str {
+    if name.is_empty() { return "Sem título".clone() }
+    let total = 0u64
+    for _ in name.chars() { total = total + 1u64 }
+    if total <= 16u64 { return name.clone() }
+    let out = ""
+    let i = 0u64
+    for c in name.chars() {
+        if i < 7u64 { std.text.push_char(mut out, std.text.Char(c)) }
+        i = i + 1u64
+    }
+    std.text.push_char(mut out, std.text.Char(0x2026u32))
+    let j = 0u64
+    for c in name.chars() {
+        if j >= total - 7u64 { std.text.push_char(mut out, std.text.Char(c)) }
+        j = j + 1u64
+    }
+    out
+}
+
+fn tab_strip(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
+    if s.tabs.len() <= 1u64 {
+        doc_pill(mut v, t, s)
+        return
+    }
+    v.row("tab_strip", ui.Box {
+        w: .Hug,
+        h: .Fixed(CONTROL_H),
+        gap: 4.0,
+        align: .Center,
+    }) { mut v =>
+        for i in 0..s.tabs.len() {
+            if i == s.active_at {
+                tab_chip(mut v, t, s.filename, i, true, s.marks.len() > 0u64)
+            } else {
+                tab_chip(mut v, t, s.tabs[i].filename, i, false, s.tabs[i].marks.len() > 0u64)
+            }
+        }
+    }
+}
+
+fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool) {
+    let title = tab_title(name)
+    let style = v.style(ui.Style {
+        bg: if active { .Some(t.fill_1) } else { .Some(t.chrome) },
+        border_w: 1.0,
+        border: .Some(if active { t.line } else { t.hairline }),
+        hover_bg: if active { .Some(t.fill_1) } else { .Some(t.hover) },
+        pressed_bg: .Some(t.line),
+        radius: 9.0,
+    })
+    v.row_ix(pos, ui.Box {
+        style: style,
+        w: .Fixed(if active { 136.0 } else { 112.0 }),
+        h: .Fixed(CONTROL_H),
+        pad: ui.Insets.xy(8.0, 0.0),
+        gap: 5.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.SelectTab { index: pos })
+        v.describe(if active { ui.SELECTED } else { 0u8 }, title)
+        if dirty {
+            v.rect("tab_dirty", ui.Box {
+                style: v.style(ui.Style { bg: .Some(t.accent), radius: 3.0 }),
+                w: .Fixed(6.0), h: .Fixed(6.0),
+            })
+        }
+        v.text("tab_name", title, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            color: .Some(if active { t.ink } else { t.muted }),
+        }))
+        if active {
+            v.spacer("tab_push", .Fill, .Fixed(1.0))
+            v.row("tab_close", ui.Box {
+                style: v.style(ui.Style {
+                    hover_bg: .Some(t.hover),
+                    pressed_bg: .Some(t.line),
+                    radius: 4.0,
+                }),
+                w: .Fixed(18.0), h: .Fixed(18.0),
+                align: .Center, justify: .Center,
+            }) { mut v =>
+                v.on_click(Msg.CloseTab)
+                v.describe(0u8, "Fechar aba (Cmd/Ctrl+W)")
+                v.text("tab_close_label", "×", v.style(ui.Style {
+                    font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
+                    color: .Some(t.muted),
+                }))
+            }
+        }
     }
 }
 
