@@ -4,3 +4,20 @@ pub fn page_count(data: [u8]) -> u64 fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     pdf.collect_pages(data, mut doc)?.len()
 }
+
+pub enum OpenError {
+    Encrypted,
+    Invalid { error: pdf.Error },
+}
+
+/// Page count for opening a document. A trailer with `/Encrypt` fails as
+/// `Encrypted`; there is no decryption.
+pub fn open_page_count(data: [u8]) -> u64 fails { OpenError } {
+    try { page_count(data)? } catch {
+        pdf.Error.Unsupported { what } => {
+            if what == "encrypted PDF" { fail .Encrypted }
+            fail .Invalid { error: .Unsupported { what } }
+        },
+        err => fail .Invalid { error: err },
+    }
+}

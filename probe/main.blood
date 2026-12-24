@@ -130,7 +130,10 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
 
     let t0 = std.time.Timer.start()
     let data = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
-    let count = try { sumi.page_count(data.view_of())? } catch { err => return bad("parse ${input}: ${err}") }
+    let count = try { sumi.open_page_count(data.view_of())? } catch {
+        sumi.OpenError.Encrypted => return bad("${input}: encrypted PDF (password or restrictions); decryption is not supported"),
+        sumi.OpenError.Invalid { error } => return bad("parse ${input}: ${error}"),
+    }
 
     match parsed.command {
         .Text { page } => {
