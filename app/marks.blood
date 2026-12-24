@@ -24,16 +24,75 @@ const MARK_STROKE_ALPHA: u8 = 230u8
 
 const MARK_SWATCHES: u64 = 5u64
 
+@derive(Copy, Eq)
+pub enum MarkColor {
+    Yellow,
+    Blue,
+    Green,
+    Red,
+    Orange,
+}
+
 pub fn mark_swatch_count() -> u64 { MARK_SWATCHES }
 
-/// Mark hues offered in the command row, in order: yellow, green, blue, pink, orange.
+pub fn mark_color_index(c: MarkColor) -> u64 {
+    match c {
+        MarkColor.Yellow => 0u64,
+        MarkColor.Blue => 1u64,
+        MarkColor.Green => 2u64,
+        MarkColor.Red => 3u64,
+        MarkColor.Orange => 4u64,
+    }
+}
+
+pub fn mark_color_at(index: u64) -> MarkColor {
+    match index % MARK_SWATCHES {
+        1u64 => MarkColor.Blue,
+        2u64 => MarkColor.Green,
+        3u64 => MarkColor.Red,
+        4u64 => MarkColor.Orange,
+        _ => MarkColor.Yellow,
+    }
+}
+
+pub fn mark_color_name(c: MarkColor) -> str {
+    match c {
+        MarkColor.Yellow => "yellow",
+        MarkColor.Blue => "blue",
+        MarkColor.Green => "green",
+        MarkColor.Red => "red",
+        MarkColor.Orange => "orange",
+    }
+}
+
+pub fn parse_mark_color(name: str) -> Option<MarkColor> {
+    match name {
+        "yellow" => .Some(MarkColor.Yellow),
+        "blue" => .Some(MarkColor.Blue),
+        "green" => .Some(MarkColor.Green),
+        "red" => .Some(MarkColor.Red),
+        "orange" => .Some(MarkColor.Orange),
+        _ => .None,
+    }
+}
+
+/// Named colours offered in the command row, in order: yellow, blue, green, red, orange.
 pub fn mark_swatch_color(index: u64) -> sumi.Rgba {
     match index % MARK_SWATCHES {
-        1u64 => sumi.Rgba { r: 126u8, g: 231u8, b: 135u8, a: 90u8 },
-        2u64 => sumi.Rgba { r: 127u8, g: 178u8, b: 255u8, a: 90u8 },
-        3u64 => sumi.Rgba { r: 255u8, g: 158u8, b: 205u8, a: 90u8 },
+        1u64 => sumi.Rgba { r: 127u8, g: 178u8, b: 255u8, a: 90u8 },
+        2u64 => sumi.Rgba { r: 126u8, g: 231u8, b: 135u8, a: 90u8 },
+        3u64 => sumi.Rgba { r: 255u8, g: 140u8, b: 140u8, a: 90u8 },
         4u64 => sumi.Rgba { r: 255u8, g: 176u8, b: 87u8, a: 90u8 },
         _ => sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+    }
+}
+
+/// Default named colour per mark kind: yellow highlight, blue underline, red strikeout.
+pub fn mark_color_default(kind: MarkKind) -> MarkColor {
+    match kind {
+        MarkKind.Underline => MarkColor.Blue,
+        MarkKind.StrikeOut => MarkColor.Red,
+        _ => MarkColor.Yellow,
     }
 }
 

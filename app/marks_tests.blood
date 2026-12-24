@@ -22,7 +22,7 @@ test "mark construction drops empty rects and uses the chosen swatch" {
             assert mark.page == 2u32
             assert mark.kind is MarkKind.StrikeOut
             assert mark.rects.len() == 1u64
-            assert mark.color == sumi.Rgba { r: 127u8, g: 178u8, b: 255u8, a: 230u8 }
+            assert mark.color == sumi.Rgba { r: 126u8, g: 231u8, b: 135u8, a: 230u8 }
         },
         .None => assert false,
     }
@@ -110,14 +110,14 @@ test "h u s create marks from selection and clear it, no selection is a no-op" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 117u32 }, mods: ui.Mods {} })
     assert s.marks.len() == 2u64
     assert s.marks[1u64].kind is MarkKind.Underline
-    assert s.marks[1u64].color == mark_ink(MarkKind.Underline, 0u64)
+    assert s.marks[1u64].color == mark_ink(MarkKind.Underline, 1u64)
     assert s.selection is .None
 
     sel_select_all(mut w, mut s)
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 115u32 }, mods: ui.Mods {} })
     assert s.marks.len() == 3u64
     assert s.marks[2u64].kind is MarkKind.StrikeOut
-    assert s.marks[2u64].color == mark_ink(MarkKind.StrikeOut, 0u64)
+    assert s.marks[2u64].color == mark_ink(MarkKind.StrikeOut, 3u64)
     assert s.selection is .None
 
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
@@ -188,18 +188,36 @@ test "remove mark drops one mark, keeps order and ignores bad indices" {
     assert s.marks.len() == 1u64 && s.marks[0u64].page == 2u32
 }
 
-test "mark swatch picks the ink of the next mark and ignores out-of-range" {
+test "named color picks the ink of the next mark, default restores per-kind and persists" {
     let s = sel_screen()
     let w = sel_scene(s)
     let text = sel_select_all(mut w, mut s)
     assert text is .Some(_)
-    s.set_mark_swatch(2u64)
-    assert s.mark_swatch == 2u64
-    s.set_mark_swatch(9u64)
-    assert s.mark_swatch == 2u64
+    s.set_mark_color(.Some(MarkColor.Green))
+    assert s.mark_color is .Some(MarkColor.Green)
+    match s.take_prefs_request() {
+        .Some(raw) => assert raw == "theme=dark\nannot_color=green\n",
+        .None => assert false,
+    }
     s.apply_mark(MarkKind.Highlight)
     assert s.marks.len() == 1u64
     assert s.marks[0u64].color == mark_ink(MarkKind.Highlight, 2u64)
+
+    s.set_mark_color(.None)
+    assert s.mark_color is .None
+    match s.take_prefs_request() {
+        .Some(raw) => assert raw == "theme=dark\n",
+        .None => assert false,
+    }
+    sel_select_all(mut w, mut s)
+    s.apply_mark(MarkKind.Underline)
+    assert s.marks.len() == 2u64
+    assert s.marks[1u64].color == mark_ink(MarkKind.Underline, 1u64)
+
+    sel_select_all(mut w, mut s)
+    s.apply_mark(MarkKind.StrikeOut)
+    assert s.marks.len() == 3u64
+    assert s.marks[2u64].color == mark_ink(MarkKind.StrikeOut, 3u64)
 }
 
 test "save marks map kind, page, colour and rects to the engine model" {
@@ -245,4 +263,26 @@ test "snippets collapse whitespace and cap long text" {
     assert long.ends_with("…")
     let exact = mark_snippet("abc", 3u64)
     assert exact == "abc"
+}
+
+test "digit keys choose named colors and zero restores defaults" {
+    let s = bare_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 52u32 }, mods: ui.Mods {} })
+    assert s.mark_color is .Some(MarkColor.Red)
+    match s.take_prefs_request() {
+        .Some(raw) => assert raw == "theme=dark\nannot_color=red\n",
+        .None => assert false,
+    }
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 53u32 }, mods: ui.Mods {} })
+    assert s.mark_color is .Some(MarkColor.Orange)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 48u32 }, mods: ui.Mods {} })
+    assert s.mark_color is .None
+    match s.take_prefs_request() {
+        .Some(raw) => assert raw == "theme=dark\n",
+        .None => assert false,
+    }
 }

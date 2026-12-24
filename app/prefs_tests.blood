@@ -30,3 +30,17 @@ test "toggling the theme swaps tokens, icons and requests persistence" {
     s.apply_theme(true)
     assert s.light && s.tokens.bg == Tokens.light().bg && s.dirty
 }
+
+test "annot colour pref parses names and roundtrips with the theme" {
+    assert parse_color_pref("") is .None
+    assert parse_color_pref("theme=dark\n") is .None
+    assert parse_color_pref("annot_color=purple\n") is .None
+    assert parse_color_pref("annot_color=yellow\n") is .Some(MarkColor.Yellow)
+    assert parse_color_pref("theme=light\nannot_color=blue\n") is .Some(MarkColor.Blue)
+    assert parse_color_pref("  annot_color=red  ") is .Some(MarkColor.Red)
+    assert prefs_text_with(ThemePref.Dark, .None) == "theme=dark\n"
+    assert prefs_text_with(ThemePref.Light, .Some(MarkColor.Orange)) == "theme=light\nannot_color=orange\n"
+    assert parse_color_pref(prefs_text_with(ThemePref.Dark, .Some(MarkColor.Green))) is .Some(MarkColor.Green)
+    assert mark_color_name(MarkColor.Yellow) == "yellow" && mark_color_index(MarkColor.Red) == 3u64
+    assert mark_color_at(1u64) is MarkColor.Blue && mark_color_at(9u64) is MarkColor.Orange
+}

@@ -24,6 +24,25 @@ pub fn prefs_text(pref: ThemePref) -> str {
     }
 }
 
+/// Reads `annot_color=<name>`; unset or unknown names mean per-kind defaults.
+pub fn parse_color_pref(text: str) -> Option<MarkColor> {
+    for line in text.lines() {
+        let item = line.trim()
+        if item.starts_with("annot_color=") {
+            return parse_mark_color(item[12u64..item.len()])
+        }
+    }
+    .None
+}
+
+pub fn prefs_text_with(pref: ThemePref, color: Option<MarkColor>) -> str {
+    let base = prefs_text(pref)
+    match color {
+        .Some(c) => "${base}annot_color=${mark_color_name(c)}\n",
+        .None => base,
+    }
+}
+
 pub fn theme_pref(light: bool) -> ThemePref {
     if light { ThemePref.Light } else { ThemePref.Dark }
 }

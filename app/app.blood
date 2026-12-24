@@ -59,7 +59,7 @@ pub enum Msg {
     SelectMove { x: f32, y: f32 }
     SelectUp
     SelectCancel
-    MarkColor { index: u64 }
+    MarkColor { color: Option<MarkColor> }
     DeleteMark { index: u64 }
     SaveCopy
     OpenRecent { index: u64 }
@@ -140,7 +140,7 @@ pub struct Screen {
     select_page: Option<PageNo>
     marks: Vec<Mark>
     clipboard_request: Option<str>
-    mark_swatch: u64
+    mark_color: Option<MarkColor>
     path: str
     save_request: Option<str>
     status_note: Option<str>
@@ -200,7 +200,7 @@ pub fn Screen.new(
         select_page: .None,
         marks: Vec.new<Mark>(),
         clipboard_request: .None,
-        mark_swatch: 0u64,
+        mark_color: .None,
         path: "",
         save_request: .None,
         status_note: .None,
@@ -314,7 +314,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
         .SelectCancel => s.cancel_selection(),
-        .MarkColor { index } => s.set_mark_swatch(index),
+        .MarkColor { color } => s.set_mark_color(color),
         .DeleteMark { index } => s.remove_mark(index),
         .SaveCopy => s.request_save_copy(),
         .OpenRecent { index } => s.open_recent(index),
@@ -446,7 +446,11 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
     let snippet = mark_snippet(s.selected_text(), MARK_TEXT_CAP)
-    let .Some(mark) = make_mark(sel.page, kind, s.mark_swatch, snippet, move rects) else { return }
+    let swatch = match s.mark_color {
+        .Some(c) => mark_color_index(c),
+        .None => mark_color_index(mark_color_default(kind)),
+    }
+    let .Some(mark) = make_mark(sel.page, kind, swatch, snippet, move rects) else { return }
     s.marks.push(move mark)
     s.selection = .None
     s.select_dragging = false
@@ -465,7 +469,7 @@ pub fn Screen.toggle_theme(mut s: Screen) {
     let light = !s.light
     s.apply_theme(light)
     s.theme_request = .Some(light)
-    s.prefs_request = .Some(prefs_text(theme_pref(light)))
+    s.prefs_request = .Some(prefs_text_with(theme_pref(light), s.mark_color))
 }
 
 pub fn Screen.take_theme_request(mut s: Screen) -> Option<bool> {
@@ -529,10 +533,11 @@ pub fn Screen.drop_recent(mut s: Screen, path: str) {
     s.recents_request = .Some(recents_text(s.recents))
 }
 
-/// Picks the ink used by the next mark; out-of-range swatches are ignored.
-pub fn Screen.set_mark_swatch(mut s: Screen, index: u64) {
-    if index >= mark_swatch_count() || index == s.mark_swatch { return }
-    s.mark_swatch = index
+/// Picks the ink used by the next mark (None restores per-kind defaults) and asks to persist it.
+pub fn Screen.set_mark_color(mut s: Screen, color: Option<MarkColor>) {
+    s.mark_color = color
+    let pref = if s.light { ThemePref.Light } else { ThemePref.Dark }
+    s.prefs_request = .Some(prefs_text_with(pref, color))
     s.dirty = true
 }
 
@@ -673,6 +678,8 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 49u32 }, cmd, Msg.FitWidth)
     v.key(ui.KeyIn.Char { ch: 48u32 }, ctrl, Msg.FitPage)
     v.key(ui.KeyIn.Char { ch: 49u32 }, ctrl, Msg.FitWidth)
+    v.key(ui.KeyIn.F { n: 3u8 }, plain, Msg.FindNext)
+    v.key(ui.KeyIn.F { n: 3u8 }, shift, Msg.FindPrev)
     if find_open {
         v.key(ui.KeyIn.Enter, plain, Msg.FindNext)
         v.key(ui.KeyIn.Enter, shift, Msg.FindPrev)
@@ -685,6 +692,12 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
     v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
+    v.key(ui.KeyIn.Char { ch: 49u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Yellow) })
+    v.key(ui.KeyIn.Char { ch: 50u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Blue) })
+    v.key(ui.KeyIn.Char { ch: 51u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Green) })
+    v.key(ui.KeyIn.Char { ch: 52u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Red) })
+    v.key(ui.KeyIn.Char { ch: 53u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Orange) })
+    v.key(ui.KeyIn.Char { ch: 48u32 }, plain, Msg.MarkColor { color: .None })
     v.key(ui.KeyIn.Left, plain, Msg.PrevPage)
     v.key(ui.KeyIn.PageUp, plain, Msg.PrevPage)
     v.key(ui.KeyIn.Right, plain, Msg.NextPage)
@@ -923,7 +936,11 @@ fn mark_tools(mut v: ui.View<Msg>, t: Tokens, icons: Icons, has_sel: bool) {
 fn mark_swatches(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
     v.row("mark_swatches", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
         for i in 0..mark_swatch_count() {
-            let selected = i == s.mark_swatch
+            let color = mark_color_at(i)
+            let selected = match s.mark_color {
+                .Some(c) => mark_color_index(c) == i,
+                .None => false,
+            }
             let dot = v.style(ui.Style {
                 bg: .Some(mark_ui_color(mark_swatch_color(i))),
                 border_w: if selected { 2.0 } else { 0.0 },
@@ -935,8 +952,8 @@ fn mark_swatches(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
                 w: .Fixed(20.0), h: .Fixed(20.0),
                 align: .Center, justify: .Center,
             }) { mut v =>
-                v.on_click(Msg.MarkColor { index: i })
-                v.describe(if selected { ui.SELECTED } else { 0u8 }, "Cor da marcação ${i + 1u64}")
+                v.on_click(Msg.MarkColor { color: .Some(color) })
+                v.describe(if selected { ui.SELECTED } else { 0u8 }, "Cor ${mark_color_label(color)} (${i + 1u64})")
                 v.rect("swatch", ui.Box { style: dot, w: .Fixed(12.0), h: .Fixed(12.0) })
             }
         }
@@ -1746,5 +1763,15 @@ fn mark_kind_label(kind: MarkKind) -> str {
         MarkKind.Highlight => "Destaque",
         MarkKind.Underline => "Sublinhado",
         MarkKind.StrikeOut => "Riscado",
+    }
+}
+
+fn mark_color_label(c: MarkColor) -> str {
+    match c {
+        MarkColor.Yellow => "amarela",
+        MarkColor.Blue => "azul",
+        MarkColor.Green => "verde",
+        MarkColor.Red => "vermelha",
+        MarkColor.Orange => "laranja",
     }
 }

@@ -28,7 +28,9 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
-    screen.apply_theme(parse_prefs(read_prefs()) is ThemePref.Light)
+    let prefs_raw = read_prefs()
+    screen.apply_theme(parse_prefs(prefs_raw) is ThemePref.Light)
+    screen.mark_color = parse_color_pref(prefs_raw)
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)

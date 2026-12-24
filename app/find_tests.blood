@@ -140,3 +140,19 @@ test "find opens with cmd-f, filters pages and walks hits with enter and escape"
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
     assert !s.find_open && s.find_hits.is_empty() && s.find_field.value == ""
 }
+
+test "f3 and shift-f3 step through find hits" {
+    let s = tf_screen()
+    s.find_open = true
+    s.find_field.set("alpha")
+    s.refresh_find()
+    assert s.find_hits.len() == 2u64 && s.find_current == 0u64
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, { st, mut v => Screen.paint(st, mut v) })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 3u8 }, mods: ui.Mods {} })
+    assert s.find_current == 1u64 && s.page.index() == 1u32
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 3u8 }, mods: ui.Mods { shift: true } })
+    assert s.find_current == 0u64 && s.page.index() == 0u32
+}

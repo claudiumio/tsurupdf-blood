@@ -170,7 +170,7 @@ test "swatch clicks pick the ink and the mark row delete drops a mark" {
     app_step(mut w, s)
     let swatches = ui.key("window").child("content").child("command").child("mark_swatches")
     app_click(mut w, mut s, swatches.index(3u64))
-    assert s.mark_swatch == 3u64
+    assert s.mark_color is .Some(MarkColor.Red)
 
     let rows = ui.key("window").child("content").child("body").child("sidebar").child("marks_list")
     app_click(mut w, mut s, rows.index(0u64).child("mark_delete"))
