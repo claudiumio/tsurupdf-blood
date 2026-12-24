@@ -1,0 +1,126 @@
+namespace tsuro
+
+// Recovery journal: serializes unsaved session marks for the active document
+// so a crash or exit can restore them on the next open. Pure formatting;
+// the journal file is written by main.blood.
+
+fn kind_token(kind: MarkKind) -> str {
+    match kind {
+        MarkKind.Highlight => "highlight",
+        MarkKind.Underline => "underline",
+        MarkKind.StrikeOut => "strikeout",
+        MarkKind.Note => "note",
+    }
+}
+
+fn parse_kind(raw: str) -> Option<MarkKind> {
+    match raw {
+        "highlight" => .Some(MarkKind.Highlight),
+        "underline" => .Some(MarkKind.Underline),
+        "strikeout" => .Some(MarkKind.StrikeOut),
+        "note" => .Some(MarkKind.Note),
+        _ => .None,
+    }
+}
+
+fn coord_token(v: f32) -> str {
+    let milli = (v * 1000.0).round().to_i64()
+    let neg = milli < 0i64
+    let a = if neg { -milli } else { milli }
+    let whole = a / 1000i64
+    let frac = a % 1000i64
+    let out = ""
+    if neg { out.push("-") }
+    std.text.push_i64(mut out, whole)
+    if frac > 0i64 {
+        out.push(".")
+        std.text.push_i64(mut out, frac / 100i64)
+        std.text.push_i64(mut out, (frac / 10i64) % 10i64)
+        std.text.push_i64(mut out, frac % 10i64)
+    }
+    out
+}
+
+fn parse_float(raw: str) -> Option<f32> {
+    let v = try { std.num.parse_f64(raw)? } catch { _ => return .None }
+    let f = v.to_f32()
+    if !std.f32.is_finite(f) { return .None }
+    .Some(f)
+}
+
+fn parse_byte(raw: str) -> Option<u8> {
+    let v = try { std.num.parse_u64(raw)? } catch { _ => return .None }
+    if v > 255u64 { return .None }
+    .Some(v.to_u8())
+}
+
+fn parse_rect(fields: Vec<str>, at: u64) -> Option<sumi.Rect> {
+    if at + 4u64 > fields.len() { return .None }
+    let x = parse_float(fields[at])?
+    let y = parse_float(fields[at + 1u64])?
+    let w = parse_float(fields[at + 2u64])?
+    let h = parse_float(fields[at + 3u64])?
+    .Some(sumi.Rect { x, y, w, h })
+}
+
+/// Serializes marks of `path`; empty path or no marks produce an empty journal.
+pub fn recovery_text(path: str, marks: Vec<Mark>) -> str {
+    if path.is_empty() || marks.is_empty() { return "" }
+    let lines = Vec.new<str>()
+    for i in 0..marks.len() {
+        let m = marks[i]
+        let note = match m.note {
+            .Some(body) => escape_field(body),
+            .None => "".clone(),
+        }
+        let line = "M\t${escape_field(path)}\t${m.page}\t${kind_token(m.kind)}\t${m.color.r.to_u64()}\t${m.color.g.to_u64()}\t${m.color.b.to_u64()}\t${m.color.a.to_u64()}\t${escape_field(m.text)}\t${note}"
+        for r in m.rects {
+            line.push("\t${coord_token(r.x)}\t${coord_token(r.y)}\t${coord_token(r.w)}\t${coord_token(r.h)}")
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Parses journal entries for `path`; malformed lines and other documents are ignored.
+pub fn parse_recovery(text: str, path: str) -> Vec<Mark> {
+    let out = Vec.new<Mark>()
+    if path.is_empty() || text.is_empty() { return out }
+    for line in text.lines() {
+        let fields = line.split("\t")
+        if fields.len() < 10u64 || fields[0u64] != "M" { continue }
+        if unescape_field(fields[1u64]) != path { continue }
+        let page_raw = try { std.num.parse_u64(fields[2u64])? } catch { _ => continue }
+        if page_raw > 0xFFFFFFFFu64 { continue }
+        let .Some(kind) = parse_kind(fields[3u64]) else { continue }
+        let .Some(red) = parse_byte(fields[4u64]) else { continue }
+        let .Some(green) = parse_byte(fields[5u64]) else { continue }
+        let .Some(blue) = parse_byte(fields[6u64]) else { continue }
+        let .Some(alpha) = parse_byte(fields[7u64]) else { continue }
+        let quote = unescape_field(fields[8u64])
+        let note_raw = unescape_field(fields[9u64])
+        let note: Option<str> = if note_raw.is_empty() { Option.None } else { Option.Some(note_raw) }
+        let rects = Vec.new<sumi.Rect>()
+        let count = (fields.len() - 10u64) / 4u64
+        let failed = false
+        for k in 0..count {
+            match parse_rect(fields, 10u64 + k * 4u64) {
+                .Some(r) => rects.push(r),
+                .None => {
+                    failed = true
+                    break
+                },
+            }
+        }
+        if failed { continue }
+        out.push(Mark {
+            page: page_raw.to_u32(),
+            kind,
+            color: sumi.Rgba { r: red, g: green, b: blue, a: alpha },
+            text: quote,
+            note,
+            rects,
+        })
+    }
+    out
+}

@@ -30,6 +30,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     screen.recents = parse_recents(read_recents())
     screen.positions = parse_positions(read_positions())
     screen.bookmarks = parse_bookmarks(read_bookmarks())
+    screen.recovery_raw = read_recovery()
     let prefs_raw = read_prefs()
     screen.apply_theme(parse_prefs(prefs_raw) is ThemePref.Light)
     screen.mark_color = parse_color_pref(prefs_raw)
@@ -47,6 +48,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         service_recents(mut screen)
         service_positions(mut screen)
         service_bookmarks(mut screen)
+        service_recovery(mut screen)
         service_theme(mut sh, mut screen)
         service_title(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -244,6 +246,30 @@ fn service_bookmarks(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
     let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
 }
 
+/// `$TSURO_RECOVERY`, else `~/.local/share/tsurupdf/recovery.txt`.
+fn recovery_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_RECOVERY")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "recovery.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/recovery.txt")
+}
+
+fn read_recovery() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = recovery_path()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+    text
+}
+
+/// Persists or clears the unsaved-marks recovery journal.
+fn service_recovery(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(text) = s.take_recovery_request() else { return }
+    let path = recovery_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+}
+
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
 fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
     let out = path.clone()
@@ -334,6 +360,7 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
     s.path = path.clone()
     s.restore_reading(path)
+    s.restore_recovery(path)
     s.note_recent(path)
     .None
 }

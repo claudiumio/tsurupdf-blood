@@ -1,0 +1,94 @@
+namespace tsuro
+
+test "recovery journal roundtrips marks and skips malformed lines" {
+    let marks = Vec.new<Mark>()
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 10.25, y: -2.5, w: 30.0, h: 12.5 })
+    rects.push(sumi.Rect { x: 4.0, y: 20.0, w: 8.0, h: 9.0 })
+    marks.push(Mark {
+        page: 1u32,
+        kind: MarkKind.Note,
+        color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
+        text: "trecho\tcom\\barra\nlinha".clone(),
+        note: .Some("nota com acento ç".clone()),
+        rects,
+    })
+    marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.StrikeOut,
+        color: sumi.Rgba { r: 255u8, g: 140u8, b: 140u8, a: 230u8 },
+        text: "".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    let raw = recovery_text("/docs/guia\t1.pdf", marks)
+    assert raw.starts_with("M\t/docs/guia\\t1.pdf\t1\tnote\t255\t214\t64\t230\t")
+    let parsed = parse_recovery(raw, "/docs/guia\t1.pdf")
+    assert parsed.len() == 2u64
+    assert parsed[0u64].page == 1u32 && parsed[0u64].kind == MarkKind.Note
+    assert parsed[0u64].text == "trecho\tcom\\barra\nlinha"
+    match parsed[0u64].note {
+        .Some(note) => assert note == "nota com acento ç",
+        .None => assert false,
+    }
+    assert parsed[0u64].rects.len() == 2u64
+    assert (parsed[0u64].rects[0u64].x - 10.25).abs() < 0.001
+    assert (parsed[0u64].rects[0u64].y + 2.5).abs() < 0.001
+    assert parsed[1u64].kind == MarkKind.StrikeOut && parsed[1u64].note is .None
+    assert parsed[1u64].rects.is_empty()
+    assert parse_recovery(raw, "/other.pdf").is_empty()
+
+    let dirty = "${raw}\nM\tbad\nM\t/docs/guia\\t1.pdf\t1\tnope\t1\t2\t3\t4\t\t\nM\t/docs/guia\\t1.pdf\t0\thighlight\t1\t2\t3\t4\tq\t\tnotfloat\t0\t0\t0"
+    assert parse_recovery(dirty, "/docs/guia\t1.pdf").len() == 2u64
+    assert recovery_text("/docs/x.pdf", Vec.new<Mark>()).is_empty()
+}
+
+test "restored marks update the journal and saving or deleting clears it" {
+    let path = "/docs/guia.pdf"
+    let list = Vec.new<Mark>()
+    list.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+        text: "Hello".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    let raw = recovery_text(path, clone_marks(list))
+    let s = bare_screen()
+    s.pages = 2u64
+    s.path = path.clone()
+    s.recovery_raw = raw
+    s.restore_recovery(path)
+    assert s.marks.len() == 1u64 && s.marks[0u64].kind == MarkKind.Highlight
+    match s.take_recovery_request() {
+        .Some(text) => assert !text.is_empty(),
+        .None => assert false,
+    }
+    s.restore_recovery(path)
+    assert s.marks.len() == 1u64
+    s.remove_mark(0u64)
+    match s.take_recovery_request() {
+        .Some(text) => assert text.is_empty(),
+        .None => assert false,
+    }
+
+    s.finish_save("/tmp/guia-marcado.pdf")
+    match s.take_recovery_request() {
+        .Some(text) => assert text.is_empty(),
+        .None => assert false,
+    }
+}
+
+test "creating a mark writes it to the recovery journal request" {
+    let s = sel_screen()
+    s.path = "/docs/guia.pdf".clone()
+    let w = sel_scene(s)
+    let _ = sel_select_all(mut w, mut s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
+    assert s.marks.len() == 1u64
+    match s.take_recovery_request() {
+        .Some(raw) => assert raw.starts_with("M\t/docs/guia.pdf\t0\thighlight\t"),
+        .None => assert false,
+    }
+}

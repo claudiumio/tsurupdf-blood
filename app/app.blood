@@ -37,6 +37,7 @@ const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const HISTORY_CAP: u64 = 64
+const MARK_HISTORY_CAP: u64 = 64
 
 pub enum Msg {
     Open
@@ -62,6 +63,8 @@ pub enum Msg {
     NoteSave
     NoteCancel
     EditNote { index: u64 }
+    UndoMark
+    RedoMark
     OpenPalette
     PaletteClose
     PaletteChanged { change: ui.FieldChange }
@@ -179,6 +182,10 @@ pub struct Screen {
     note_page: u32
     note_color: sumi.Rgba
     note_edit: Option<u64>
+    mark_undo: Vec<Vec<Mark>>
+    mark_redo: Vec<Vec<Mark>>
+    recovery_raw: str
+    recovery_request: Option<str>
     palette_open: bool
     palette_field: ui.TextField
     palette_selected: u64
@@ -259,6 +266,10 @@ pub fn Screen.new(
         note_page: 0u32,
         note_color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
         note_edit: .None,
+        mark_undo: Vec.new<Vec<Mark>>(),
+        mark_redo: Vec.new<Vec<Mark>>(),
+        recovery_raw: "",
+        recovery_request: .None,
         palette_open: false,
         palette_field: ui.TextField {},
         palette_selected: 0u64,
@@ -522,6 +533,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NoteSave => s.save_note(),
         .NoteCancel => s.cancel_note(),
         .EditNote { index } => s.edit_note(index, mut cmds),
+        .UndoMark => s.undo_mark(),
+        .RedoMark => s.redo_mark(),
         .OpenPalette => s.open_palette(mut cmds),
         .PaletteClose => s.close_palette(mut cmds),
         .PaletteChanged { change } => {
@@ -686,9 +699,11 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
         .None => mark_color_index(mark_color_default(kind)),
     }
     let .Some(mark) = make_mark(sel.page, kind, swatch, snippet, move rects) else { return }
+    s.record_mark_history()
     s.marks.push(move mark)
     s.selection = .None
     s.select_dragging = false
+    s.remember_recovery()
     s.invalidate_render()
 }
 
@@ -764,6 +779,7 @@ pub fn Screen.save_note(mut s: Screen) {
         .Some(index) => {
             if index < s.marks.len() && s.marks[index].kind == MarkKind.Note {
                 let old = s.marks[index]
+                s.record_mark_history()
                 s.marks[index] = Mark {
                     page: old.page,
                     kind: old.kind,
@@ -779,13 +795,78 @@ pub fn Screen.save_note(mut s: Screen) {
                 s.close_note()
                 return
             }
+            s.record_mark_history()
             s.marks.push(move mark)
             s.selection = .None
             s.select_dragging = false
         },
     }
+    s.remember_recovery()
     s.close_note()
     s.invalidate_render()
+}
+
+/// Snapshot history for mark edits: newest last, capped at `MARK_HISTORY_CAP`.
+pub fn Screen.record_mark_history(mut s: Screen) {
+    s.mark_undo.push(clone_marks(s.marks))
+    if s.mark_undo.len() > MARK_HISTORY_CAP {
+        let trimmed = Vec.new<Vec<Mark>>()
+        for i in (s.mark_undo.len() - MARK_HISTORY_CAP)..s.mark_undo.len() {
+            trimmed.push(clone_marks(s.mark_undo[i]))
+        }
+        s.mark_undo = trimmed
+    }
+    s.mark_redo = Vec.new<Vec<Mark>>()
+}
+
+pub fn Screen.undo_mark(mut s: Screen) {
+    let total = s.mark_undo.len()
+    if total == 0u64 { return }
+    let last = total - 1u64
+    let previous = clone_marks(s.mark_undo[last])
+    let kept = Vec.new<Vec<Mark>>()
+    for i in 0..last { kept.push(clone_marks(s.mark_undo[i])) }
+    s.mark_undo = kept
+    s.mark_redo.push(clone_marks(s.marks))
+    s.marks = previous
+    s.remember_recovery()
+    s.invalidate_render()
+    s.note_status("Marcações desfeitas.")
+}
+
+pub fn Screen.redo_mark(mut s: Screen) {
+    let total = s.mark_redo.len()
+    if total == 0u64 { return }
+    let last = total - 1u64
+    let next = clone_marks(s.mark_redo[last])
+    let kept = Vec.new<Vec<Mark>>()
+    for i in 0..last { kept.push(clone_marks(s.mark_redo[i])) }
+    s.mark_redo = kept
+    s.mark_undo.push(clone_marks(s.marks))
+    s.marks = next
+    s.remember_recovery()
+    s.invalidate_render()
+    s.note_status("Marcações refeitas.")
+}
+
+pub fn Screen.take_recovery_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.recovery_request, .None)
+}
+
+/// Updates the recovery journal request from the current path and marks.
+pub fn Screen.remember_recovery(mut s: Screen) {
+    s.recovery_request = .Some(recovery_text(s.path, s.marks))
+}
+
+/// Restores the journaled marks for `path` once; empty/missing journal does nothing.
+pub fn Screen.restore_recovery(mut s: Screen, path: str) {
+    let raw = std.mem.replace(mut s.recovery_raw, "")
+    if raw.is_empty() { return }
+    let restored = parse_recovery(raw, path)
+    if restored.is_empty() { return }
+    s.marks = restored
+    s.recovery_request = .Some(recovery_text(s.path, s.marks))
+    s.note_status("Marcações recuperadas.")
 }
 
 pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
@@ -862,6 +943,8 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
             s.dirty = true
         },
         PaletteAction.ToggleBookmark => s.toggle_bookmark(),
+        PaletteAction.UndoMark => s.undo_mark(),
+        PaletteAction.RedoMark => s.redo_mark(),
         PaletteAction.SaveCopy => s.request_save_copy(),
         PaletteAction.CopyMarks => s.request_copy_marks(),
         PaletteAction.ExportMarks => s.request_export_marks(),
@@ -958,6 +1041,7 @@ pub fn Screen.take_save_request(mut s: Screen) -> Option<str> {
 }
 
 pub fn Screen.finish_save(mut s: Screen, target: str) {
+    s.recovery_request = .Some("".clone())
     s.note_status("Marcações salvas em ${target}")
 }
 
@@ -992,11 +1076,13 @@ pub fn Screen.set_mark_color(mut s: Screen, color: Option<MarkColor>) {
 pub fn Screen.remove_mark(mut s: Screen, index: u64) {
     let len = s.marks.len()
     if index >= len { return }
+    s.record_mark_history()
     let kept = Vec.new<Mark>()
     for i in 0..len {
         if i != index { kept.push(s.marks[i].clone()) }
     }
     s.marks = kept
+    s.remember_recovery()
     s.invalidate_render()
 }
 
@@ -1067,6 +1153,9 @@ pub fn Screen.adopt_document(
     s.select_chars = Vec.new<sumi.TextChar>()
     s.select_page = .None
     s.marks = Vec.new<Mark>()
+    s.mark_undo = Vec.new<Vec<Mark>>()
+    s.mark_redo = Vec.new<Vec<Mark>>()
+    s.recovery_request = .Some("".clone())
     s.path = ""
     s.save_request = .None
     s.export_request = .None
@@ -1150,6 +1239,14 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 109u32 }, plain, Msg.CopyMarks)
     v.key(ui.KeyIn.Char { ch: 98u32 }, plain, Msg.ToggleBookmark)
     v.key(ui.KeyIn.Escape, plain, Msg.ClearSelection)
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    let ctrl_shift = ui.Mods { ctrl: true, shift: true }
+    v.key(ui.KeyIn.Char { ch: 122u32 }, plain, Msg.UndoMark)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, shift, Msg.RedoMark)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, cmd, Msg.UndoMark)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ctrl, Msg.UndoMark)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, cmd_shift, Msg.RedoMark)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ctrl_shift, Msg.RedoMark)
     v.key(ui.KeyIn.Char { ch: 107u32 }, cmd, Msg.OpenPalette)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ctrl, Msg.OpenPalette)
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
