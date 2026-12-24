@@ -152,7 +152,7 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
                 s.dirty = true
             } else {
                 s.drop_recent(path)
-                s.note_status(s.lang.pick("Não foi possível abrir ${path}.", "Could not open ${path}."))
+                s.note_status(message)
             }
         }
     }

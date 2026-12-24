@@ -265,3 +265,17 @@ test "discard confirmation modal cancels with escape and opens with enter" {
     }
     assert s.pending_open is .None && s.marks.len() == 1u64
 }
+
+test "confirmed switch to an encrypted PDF reports why and keeps the marks" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/locked.pdf", "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R /Encrypt << /Filter /Standard >> >>\nstartxref\n58\n%%EOF\n")?
+        let s = ot_marked_screen()
+        s.lang = Lang.En
+        s.pending_open = .Some("/locked.pdf")
+        s.confirm_pending_open()
+        service_open_requests(mut s)
+        assert s.marks.len() == 1u64
+        let note = s.status_note ?? ""
+        assert note.contains("encrypted")
+    }
+}
