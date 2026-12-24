@@ -41,6 +41,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         }
         service_open_requests(mut screen)
         service_save(mut screen)
+        service_export(mut screen)
         service_recents(mut screen)
         service_theme(mut sh, mut screen)
         service_title(mut sh, mut screen)
@@ -186,6 +187,34 @@ fn unique_save_target(path: str) -> str needs { std.sys.Fs } {
         continue(n + 1u64)
     }
     out
+}
+
+/// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
+fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
+    let out = path.clone()
+    let _ = loop (n: u64 = 1u64) {
+        let taken = try { std.sys.Fs.exists(out)? } catch { _ => false }
+        if !taken { break n }
+        if n > 99u64 { break n }
+        out = numbered_export(path, n + 1u64)
+        continue(n + 1u64)
+    }
+    out
+}
+
+/// Writes the session marks as a Markdown file next to the document.
+fn service_export(mut s: Screen) needs { std.sys.Fs } {
+    let .Some(requested) = s.take_export_request() else { return }
+    let .Some(md) = marks_markdown(s.filename, s.marks, s.labels) else {
+        s.note_status("Nenhuma marcação para exportar.")
+        return
+    }
+    let target = unique_export_target(requested)
+    try { std.sys.write_text(target, md)? } catch { _ => {
+        s.note_status("Não foi possível escrever ${target}.")
+        return
+    } }
+    s.finish_export(target)
 }
 
 /// Writes a copy of the document with the session marks as real annotations.

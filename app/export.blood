@@ -1,0 +1,142 @@
+namespace tsuro
+
+// Markdown export of session marks: `M` copies it and Cmd/Ctrl+E writes it
+// next to the document. Pure formatting; file writes stay in main.blood.
+
+pub fn export_filename(path: str) -> str {
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let name = try { std.path.file_name(path)? } catch { _ => "documento.pdf".clone() }
+    std.path.join(dir, "${strip_pdf_suffix(name)}-marcacoes.md")
+}
+
+pub fn numbered_export(path: str, n: u64) -> str {
+    if n <= 1u64 { return path.clone() }
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let name = try { std.path.file_name(path)? } catch { _ => "documento-marcacoes.md".clone() }
+    std.path.join(dir, "${strip_md_suffix(name)}-${n}.md")
+}
+
+fn strip_md_suffix(name: str) -> str {
+    let n = name.len()
+    if n <= 3u64 { return name.clone() }
+    let b0 = name.byte(n - 3u64)
+    let b1 = name.byte(n - 2u64)
+    let b2 = name.byte(n - 1u64)
+    let is_md = b0 == 46u8 && (b1 == 109u8 || b1 == 77u8) && (b2 == 100u8 || b2 == 68u8)
+    if is_md { name[0u64..(n - 3u64)].clone() } else { name.clone() }
+}
+
+fn is_md_space(cp: u32) -> bool {
+    cp == 32u32 || cp == 9u32 || cp == 10u32 || cp == 13u32 || cp == 12u32
+}
+
+/// Collapses runs of whitespace into single spaces and trims the ends.
+fn collapse_space(s: str) -> str {
+    let out = ""
+    let pending = false
+    for c in s.chars() {
+        if is_md_space(c) {
+            if !out.is_empty() { pending = true }
+        } else {
+            if pending {
+                std.text.push_char(mut out, std.text.Char(32u32))
+                pending = false
+            }
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    out
+}
+
+/// Escapes inline Markdown syntax in literal text.
+pub fn md_escape(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let special = c == 92u32 || c == 96u32 || c == 42u32 || c == 95u32 || c == 91u32
+            || c == 93u32 || c == 60u32 || c == 62u32 || c == 35u32 || c == 124u32 || c == 38u32
+        if special { std.text.push_char(mut out, std.text.Char(92u32)) }
+        std.text.push_char(mut out, std.text.Char(c))
+    }
+    out
+}
+
+/// Like `md_escape` for line starts, where `-`, `+`, `=` or `1.`/`1)` would start a block.
+pub fn md_escape_line(s: str) -> str {
+    let base = md_escape(s)
+    if base.is_empty() { return base }
+    let first = base.byte(0u64)
+    if first == 45u8 || first == 43u8 || first == 61u8 {
+        let out = ""
+        std.text.push_char(mut out, std.text.Char(92u32))
+        out.push(base)
+        return out
+    }
+    let digits = 0u64
+    for c in base.chars() {
+        if c >= 48u32 && c <= 57u32 { digits = digits + 1u64 } else { break }
+    }
+    if digits > 0u64 && digits < base.len() {
+        let next = base.byte(digits)
+        if next == 46u8 || next == 41u8 {
+            let out = ""
+            let i = 0u64
+            for c in base.chars() {
+                if i == digits { std.text.push_char(mut out, std.text.Char(92u32)) }
+                std.text.push_char(mut out, std.text.Char(c))
+                i = i + 1u64
+            }
+            return out
+        }
+    }
+    base
+}
+
+fn sorted_mark_indices(marks: Vec<Mark>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let used = Vec.new<bool>()
+    for _ in 0..marks.len() { used.push(false) }
+    for _ in 0..marks.len() {
+        let best = 0u64
+        let found = false
+        for i in 0..marks.len() {
+            if used[i] { continue }
+            if !found || marks[i].page < marks[best].page {
+                best = i
+                found = true
+            }
+        }
+        if found {
+            used[best] = true
+            out.push(best)
+        }
+    }
+    out
+}
+
+fn mark_kind_md(kind: MarkKind) -> str {
+    match kind {
+        MarkKind.Highlight => "destaque",
+        MarkKind.Underline => "sublinhado",
+        MarkKind.StrikeOut => "riscado",
+    }
+}
+
+/// Markdown list of the session marks sorted by page, or None when there are none.
+pub fn marks_markdown(doc_name: str, marks: Vec<Mark>, labels: PageLabels) -> Option<str> {
+    if marks.is_empty() { return .None }
+    let lines = Vec.new<str>()
+    lines.push("## Destaques — ${md_escape(collapse_space(doc_name))}")
+    lines.push("".clone())
+    for i in sorted_mark_indices(marks) {
+        let mark = marks[i]
+        let number = mark.page.to_u64() + 1u64
+        let page = match labels.label(PageNo.from_index(mark.page)) {
+            .Some(label) => "p.${number} (${md_escape(label)})",
+            .None => "p.${number}",
+        }
+        let quote = collapse_space(mark.text)
+        let quoted = if quote.is_empty() { "_(trecho indisponível)_" } else { "\"${md_escape(quote)}\"" }
+        lines.push("- ${page} — ${quoted} _(${mark_kind_md(mark.kind)})_")
+    }
+    .Some(std.text.join(lines, "\n"))
+}

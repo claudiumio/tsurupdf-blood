@@ -1,0 +1,86 @@
+namespace tsuro
+
+test "markdown export escapes and formats marks by page" {
+    let label_list = Vec.new<Option<str>>()
+    label_list.push(.Some("i"))
+    label_list.push(.None)
+    let labels = PageLabels.from_labels(move label_list)
+
+    let marks = Vec.new<Mark>()
+    marks.push(Mark {
+        page: 1u32,
+        kind: MarkKind.StrikeOut,
+        color: mark_ink(MarkKind.StrikeOut, 3u64),
+        text: "  risco\n aqui ".clone(),
+        rects: Vec.new<sumi.Rect>(),
+    })
+    marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: mark_ink(MarkKind.Highlight, 0u64),
+        text: "a*b_c".clone(),
+        rects: Vec.new<sumi.Rect>(),
+    })
+    marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Underline,
+        color: mark_ink(MarkKind.Underline, 1u64),
+        text: "".clone(),
+        rects: Vec.new<sumi.Rect>(),
+    })
+    match marks_markdown("guia\n  folio.pdf", marks, labels) {
+        .Some(out) => {
+            let expected = "## Destaques — guia folio.pdf\n\n- p.1 (i) — \"a\\*b\\_c\" _(destaque)_\n- p.1 (i) — _(trecho indisponível)_ _(sublinhado)_\n- p.2 — \"risco aqui\" _(riscado)_"
+            assert out == expected
+        },
+        .None => assert false,
+    }
+    assert marks_markdown("x.pdf", Vec.new<Mark>(), PageLabels.empty()) is .None
+
+    assert md_escape("a#b|c&d") == "a\\#b\\|c\\&d"
+    assert md_escape_line("- item") == "\\- item"
+    assert md_escape_line("+ item") == "\\+ item"
+    assert md_escape_line("= t") == "\\= t"
+    assert md_escape_line("12. item") == "12\\. item"
+    assert md_escape_line("3) item") == "3\\) item"
+    assert md_escape_line("plain") == "plain"
+    assert md_escape_line("") == ""
+
+    assert export_filename("/docs/guia-folio.pdf") == "/docs/guia-folio-marcacoes.md"
+    assert export_filename("/docs/GUIA.PDF") == "/docs/GUIA-marcacoes.md"
+    assert export_filename("guia").ends_with("-marcacoes.md")
+    assert numbered_export("/docs/guia-marcacoes.md", 2u64) == "/docs/guia-marcacoes-2.md"
+    assert numbered_export("/docs/guia.md", 1u64) == "/docs/guia.md"
+}
+
+test "m copies marks as markdown and cmd-e requests the markdown file" {
+    let s = sel_screen()
+    s.filename = "guia.pdf".clone()
+    s.path = "/docs/guia.pdf".clone()
+    let w = sel_scene(s)
+    let _ = sel_select_all(mut w, mut s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
+    assert s.marks.len() == 1u64
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 109u32 }, mods: ui.Mods {} })
+    match s.take_clipboard_request() {
+        .Some(md) => assert md == "## Destaques — guia.pdf\n\n- p.1 — \"Hello World Second Line\" _(destaque)_",
+        .None => assert false,
+    }
+    assert status_marks_text(s) == "Marcações copiadas em Markdown."
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 101u32 }, mods: ui.Mods { cmd: true } })
+    match s.take_export_request() {
+        .Some(target) => assert target == "/docs/guia-marcacoes.md",
+        .None => assert false,
+    }
+    s.finish_export("/docs/guia-marcacoes.md")
+    assert status_marks_text(s) == "Marcações exportadas para /docs/guia-marcacoes.md"
+
+    let empty = bare_screen()
+    empty.request_copy_marks()
+    assert empty.clipboard_request is .None
+    assert status_marks_text(empty) == "Nenhuma marcação para copiar."
+    empty.request_export_marks()
+    assert empty.take_export_request() is .None
+}

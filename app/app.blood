@@ -61,6 +61,8 @@ pub enum Msg {
     SelectCancel
     MarkColor { color: Option<MarkColor> }
     DeleteMark { index: u64 }
+    CopyMarks
+    ExportMarks
     SaveCopy
     OpenRecent { index: u64 }
     ToggleTheme
@@ -143,6 +145,7 @@ pub struct Screen {
     mark_color: Option<MarkColor>
     path: str
     save_request: Option<str>
+    export_request: Option<str>
     status_note: Option<str>
     recents: Vec<str>
     recents_request: Option<str>
@@ -203,6 +206,7 @@ pub fn Screen.new(
         mark_color: .None,
         path: "",
         save_request: .None,
+        export_request: .None,
         status_note: .None,
         recents: Vec.new<str>(),
         recents_request: .None,
@@ -316,6 +320,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectCancel => s.cancel_selection(),
         .MarkColor { color } => s.set_mark_color(color),
         .DeleteMark { index } => s.remove_mark(index),
+        .CopyMarks => s.request_copy_marks(),
+        .ExportMarks => s.request_export_marks(),
         .SaveCopy => s.request_save_copy(),
         .OpenRecent { index } => s.open_recent(index),
         .ToggleTheme => s.toggle_theme(),
@@ -500,6 +506,34 @@ pub fn Screen.take_recents_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.recents_request, .None)
 }
 
+/// Copies the session marks as Markdown through the clipboard request.
+pub fn Screen.request_copy_marks(mut s: Screen) {
+    match marks_markdown(s.filename, s.marks, s.labels) {
+        .Some(md) => {
+            s.clipboard_request = .Some(md)
+            s.note_status("Marcações copiadas em Markdown.")
+        },
+        .None => s.note_status("Nenhuma marcação para copiar."),
+    }
+}
+
+/// Asks the main loop to write the session marks as a Markdown file next to the document.
+pub fn Screen.request_export_marks(mut s: Screen) {
+    if s.marks.is_empty() || s.path.is_empty() {
+        s.note_status("Nenhuma marcação para exportar.")
+        return
+    }
+    s.export_request = .Some(export_filename(s.path))
+}
+
+pub fn Screen.take_export_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.export_request, .None)
+}
+
+pub fn Screen.finish_export(mut s: Screen, target: str) {
+    s.note_status("Marcações exportadas para ${target}")
+}
+
 /// Asks the main loop to write a copy with the session marks, next to the document.
 pub fn Screen.request_save_copy(mut s: Screen) {
     if s.marks.is_empty() || s.path.is_empty() { return }
@@ -619,6 +653,7 @@ pub fn Screen.adopt_document(
     s.marks = Vec.new<Mark>()
     s.path = ""
     s.save_request = .None
+    s.export_request = .None
     s.status_note = .None
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
@@ -688,6 +723,9 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     }
     v.key(ui.KeyIn.Char { ch: 99u32 }, cmd, Msg.CopySelection)
     v.key(ui.KeyIn.Char { ch: 99u32 }, ctrl, Msg.CopySelection)
+    v.key(ui.KeyIn.Char { ch: 101u32 }, cmd, Msg.ExportMarks)
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ctrl, Msg.ExportMarks)
+    v.key(ui.KeyIn.Char { ch: 109u32 }, plain, Msg.CopyMarks)
     v.key(ui.KeyIn.Escape, plain, Msg.ClearSelection)
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
@@ -1711,7 +1749,7 @@ pub fn numbered_target(path: str, n: u64) -> str {
     std.path.join(dir, "${stem}-${n}.pdf")
 }
 
-fn strip_pdf_suffix(name: str) -> str {
+pub fn strip_pdf_suffix(name: str) -> str {
     let n = name.len()
     if n <= 4u64 { return name.clone() }
     let b0 = name.byte(n - 4u64)
