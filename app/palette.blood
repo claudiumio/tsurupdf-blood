@@ -12,6 +12,7 @@ pub enum PaletteAction {
     FitPage
     FitWidth
     Rotate
+    ToggleViewMode
     TogglePages
     NewTab
     CloseTab
@@ -147,6 +148,7 @@ pub fn build_palette(
         push_palette(mut out, folded, "Ajustar à página", "Cmd/Ctrl+0", PaletteAction.FitPage)
         push_palette(mut out, folded, "Ajustar à largura", "Cmd/Ctrl+1", PaletteAction.FitWidth)
         push_palette(mut out, folded, "Girar página 90°", "R", PaletteAction.Rotate)
+        push_palette(mut out, folded, "Alternar modo de página", "Página única / rolagem contínua", PaletteAction.ToggleViewMode)
         push_palette(mut out, folded, "Página anterior", "←", PaletteAction.PrevPage)
         push_palette(mut out, folded, "Próxima página", "→", PaletteAction.NextPage)
         push_palette(mut out, folded, "Primeira página", "Home", PaletteAction.FirstPage)

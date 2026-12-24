@@ -82,6 +82,24 @@ fn form_matrix(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Matrix fails { 
     m ?? Matrix.identity()
 }
 
+@derive(Copy)
+pub struct PageSize {
+    pub width: f32
+    pub height: f32
+}
+
+fn page_size_from(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> (f32, f32) fails { pdf.Error } {
+    let mb = rect_of(data, mut doc, page.inh_mediabox)?
+    let media = mb ?? PDF_LETTER
+    let cb = rect_of(data, mut doc, page.inh_cropbox)?
+    let rotate = page.inh_rotate ?? 0i64
+    let box = match cb {
+        .Some(c) if !c.is_empty() => c,
+        _ => media,
+    }
+    rotated_size(box, rotate)
+}
+
 fn find_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> pdf.PageInfo fails { pdf.Error } {
     let pages = pdf.collect_pages(data, mut doc)?
     if page_index >= pages.len() {
@@ -93,16 +111,20 @@ fn find_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> pdf.PageInfo fail
 pub fn page_size(data: [u8], page_index: u64, zoom: f32) -> (f32, f32) fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     let page = find_page(data, mut doc, page_index)?
-    let mb = rect_of(data, mut doc, page.inh_mediabox)?
-    let media = mb ?? PDF_LETTER
-    let cb = rect_of(data, mut doc, page.inh_cropbox)?
-    let rotate = page.inh_rotate ?? 0i64
-    let box = match cb {
-        .Some(c) if !c.is_empty() => c,
-        _ => media,
-    }
-    let (w, h) = rotated_size(box, rotate)
+    let (w, h) = page_size_from(data, mut doc, page)?
     (w * zoom, h * zoom)
+}
+
+/// Media/Crop dimensions of every page in one document parse.
+pub fn page_sizes(data: [u8]) -> Vec<PageSize> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data, mut doc)?
+    let out = Vec.new<PageSize>()
+    for i in 0..pages.len() {
+        let (width, height) = page_size_from(data, mut doc, pages[i])?
+        out.push(PageSize { width, height })
+    }
+    out
 }
 
 fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: std.bytes.Bytes) fails { pdf.Error } {

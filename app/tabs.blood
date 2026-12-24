@@ -20,6 +20,10 @@ pub struct Tab {
     image_base_h: f32
     rendered_page: Option<PageNo>
     rendered_scale: Scale
+    view_mode: ViewMode
+    page_sizes: Vec<sumi.PageSize>
+    page_images: Vec<PageRender>
+    scroll_top: f32
     find_open: bool
     find_field: ui.TextField
     find_hits: Vec<FindHit>
@@ -70,6 +74,10 @@ fn empty_tab() -> Tab {
         image_base_h: 0.0,
         rendered_page: .None,
         rendered_scale: Scale.from_factor(1.0),
+        view_mode: ViewMode.Single,
+        page_sizes: Vec.new<sumi.PageSize>(),
+        page_images: Vec.new<PageRender>(),
+        scroll_top: 0.0,
         find_open: false,
         find_field: ui.TextField {},
         find_hits: Vec.new<FindHit>(),
@@ -117,6 +125,9 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     let image = std.mem.replace(mut s.image, ui.ImageId.none())
     let rendered_page = std.mem.replace(mut s.rendered_page, .None)
     let rendered_scale = std.mem.replace(mut s.rendered_scale, Scale.from_factor(1.0))
+    let page_sizes = std.mem.replace(mut s.page_sizes, Vec.new<sumi.PageSize>())
+    let page_images = std.mem.replace(mut s.page_images, Vec.new<PageRender>())
+    let view_mode = s.view_mode
     let find_field = std.mem.replace(mut s.find_field, ui.TextField {})
     let find_hits = std.mem.replace(mut s.find_hits, Vec.new<FindHit>())
     let selection = std.mem.replace(mut s.selection, .None)
@@ -153,6 +164,10 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
         image_base_h: s.image_base_h,
         rendered_page,
         rendered_scale,
+        view_mode,
+        page_sizes,
+        page_images,
+        scroll_top: s.scroll_top,
         find_open: s.find_open,
         find_field,
         find_hits,
@@ -192,6 +207,9 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     s.image_h = 0.0
     s.image_base_w = 0.0
     s.image_base_h = 0.0
+    s.view_mode = ViewMode.Single
+    s.scroll_top = 0.0
+    s.scroll_page_request = .None
     s.find_open = false
     s.find_current = 0u64
     s.select_dragging = false
@@ -222,6 +240,15 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.image_base_h = t.image_base_h
     s.rendered_page = t.rendered_page
     s.rendered_scale = t.rendered_scale
+    s.view_mode = t.view_mode
+    s.page_sizes = t.page_sizes
+    s.page_images = t.page_images
+    s.scroll_top = t.scroll_top
+    s.scroll_page_request = if s.pages == 0u64 {
+        .None
+    } else if s.view_mode is ViewMode.Continuous {
+        .Some(s.page.index().to_u64())
+    } else { .Some(0u64) }
     s.find_open = t.find_open
     s.find_field = t.find_field
     s.find_hits = t.find_hits

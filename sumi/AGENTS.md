@@ -27,7 +27,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.
 - `content.blood` — `Token` and the pure content-stream tokenizer (`parse_tokens`).
 - `raster.blood` — `Rgba`, `Canvas`, `FillRule`, `fill` and `stroke`.
-- `render.blood` — page rasterizer, font bank, text/graphics/annotation drawing entry points.
+- `render.blood` — page rasterizer, font bank, text/graphics/annotation drawing entry points; `PageSize` and `page_sizes(data)` report every page's rotated media/crop dimensions from one document parse alongside `page_size`.
 - `text.blood`, `font.blood` — TrueType parsing, encodings/ToUnicode and shared font helpers.
 - `extract.blood` — page text extraction (`extract_text`, `TextChar`), search counts (`find_text`) and highlight rectangles (`match_rects`, `find_matches`).
 - `annot.blood`, `annot_draw.blood` — page annotation parsing and drawing.

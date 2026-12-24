@@ -55,11 +55,38 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_title(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
+        let window = Viewport { width: vp.w, height: vp.h }
         let resized = vp.w != last_w || vp.h != last_h
+        screen.set_viewport(window)
+        if screen.page_count() > 0u64 {
+            if screen.take_scroll_page_request() is .Some(page) {
+                let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
+                if screen.view_mode is ViewMode.Continuous && !ready {
+                    screen.scroll_page_request = .Some(page)
+                } else {
+                    let target = if screen.view_mode is ViewMode.Continuous {
+                        continuous_scroll_target(screen.page_layouts(), page)
+                    } else { 0.0 }
+                    let current = ui.Scene.scroll_of(scene, stage_scroll_id())
+                    let delta = target - current
+                    if delta.abs() > 0.5 {
+                        let area = stage_size(window, screen.sidebar_visible())
+                        let side = if screen.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
+                        let x = BODY_PAD_X + side + area.width * 0.5
+                        let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
+                        scene.input(mut screen, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+                    }
+                }
+            }
+            if screen.view_mode is ViewMode.Continuous {
+                let top = ui.Scene.scroll_of(scene, stage_scroll_id())
+                screen.sync_continuous(top, window)
+            }
+        }
         let dirty = screen.take_dirty()
         if dirty || resized {
             if screen.page_count() > 0u64 {
-                refresh(mut sh, mut screen, Viewport { width: vp.w, height: vp.h })
+                refresh(mut sh, mut screen, window)
             }
             scene.invalidate()
         }
@@ -82,6 +109,8 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
         sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
         more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
+        continuous: upload_icon(mut sh, "continuous", roles.label_2, ICON_PX),
+        page_single: upload_icon(mut sh, "page-single", roles.label_2, ICON_PX),
         prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
         next: upload_icon(mut sh, "chevron-right", roles.accent, ICON_PX),
         zoom_out: upload_icon(mut sh, "zoom-out", roles.accent, ICON_PX),
@@ -426,7 +455,16 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
+fn stage_scroll_id() -> ui.Id {
+    ui.key("window").child("content").child("body").child("stage")
+}
+
+/// Renders the current page when its (page, scale) key differs from the uploaded image.
 fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.WindowHost } {
+    if s.view_mode is ViewMode.Continuous {
+        refresh_continuous(mut sh, mut s, window)
+        return
+    }
     let idx = s.page.index().to_u64()
     let size = try { sumi.page_size(s.data.view_of(), idx, 1.0)? } catch { _ => {
         s.error = .Some("Não foi possível ler esta página.")
@@ -467,6 +505,59 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
     s.image_h = rotated.height.to_f32()
     s.rendered_page = .Some(s.page)
     s.rendered_scale = scale
+}
+
+/// Renders one missing visible page per pass in continuous mode.
+fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.WindowHost } {
+    s.set_viewport(window)
+    let layouts = s.page_layouts()
+    if layouts.len() == 0u64 { return }
+    let area = stage_size(window, s.sidebar_visible())
+    let range = continuous_visible_range(layouts, s.scroll_top, area.height)
+    let current = std.num.min(s.page.index().to_u64(), layouts.len() - 1u64)
+    s.factor = layouts[current].factor
+    let target: Option<u64> = .None
+    for i in range.0..range.1 {
+        if i >= s.page_images.len() { break }
+        let entry = s.page_images[i]
+        if !entry.ready || (entry.factor - layouts[i].factor).abs() > 0.0001 {
+            target = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = target else { return }
+    let layout = layouts[idx]
+    let scale = Scale.from_factor(layout.factor)
+    let canvas = try { sumi.render_page_with_fonts(
+        s.data.view_of(), idx, scale.factor(), s.fonts_regular.view_of(), s.fonts_bold.view_of(),
+    )? } catch { _ => {
+        s.error = .Some("Não foi possível renderizar esta página.")
+        return
+    } }
+    if canvas.width == 0u64 || canvas.height == 0u64 {
+        s.error = .Some("Página sem área visível.")
+        return
+    }
+    if s.find_open {
+        highlight(mut canvas, s.find_hits, idx.to_u32(), s.find_current, scale.factor())
+    }
+    if s.selection is .Some(sel) {
+        if sel.page == idx.to_u32() {
+            paint_selection(mut canvas, s.select_chars, sel, scale.factor())
+        }
+    }
+    paint_marks(mut canvas, s.marks, idx.to_u32(), scale.factor())
+    let rotated = rotate_canvas(move canvas, s.rotation)
+    let old = s.page_images[idx].image
+    let image = sh.replace_image(old, rotated.rgba.view_of(), rotated.width, rotated.height)
+    s.page_images[idx] = PageRender {
+        image,
+        width: rotated.width.to_f32(),
+        height: rotated.height.to_f32(),
+        factor: layout.factor,
+        ready: true,
+    }
+    s.dirty = true
 }
 
 fn present(mut sh: ui.Window, mut scene: ui.Scene<Msg>, screen: Screen) needs { ui.WindowHost } {

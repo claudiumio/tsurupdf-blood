@@ -82,7 +82,7 @@ pub enum Msg {
     PaletteDown
     PaletteConfirm
     PaletteActivate { index: u64 }
-    SelectDown { x: f32, y: f32, clicks: u32, extend: bool }
+    SelectDown { page: u64, x: f32, y: f32, clicks: u32, extend: bool }
     SelectMove { x: f32, y: f32 }
     SelectUp
     SelectCancel
@@ -118,6 +118,7 @@ pub enum Msg {
     FitPage
     FitWidth
     Rotate
+    ToggleViewMode
     TogglePages
     SideTab { tab: u64 }
     OpenPage { index: u64 }
@@ -146,12 +147,26 @@ pub struct Icons {
     pub bookmark: ui.ImageId
     pub note: ui.ImageId
     pub rotate: ui.ImageId
+    pub continuous: ui.ImageId
+    pub page_single: ui.ImageId
 }
 
 @derive(Copy)
 pub struct NavSpot {
     pub page: u32,
     pub zoom: Zoom,
+}
+
+pub struct PageRender {
+    image: ui.ImageId
+    width: f32
+    height: f32
+    factor: f32
+    ready: bool
+}
+
+fn empty_page_render() -> PageRender {
+    PageRender { image: ui.ImageId.none(), width: 0.0, height: 0.0, factor: 0.0, ready: false }
 }
 
 pub struct Screen {
@@ -176,6 +191,12 @@ pub struct Screen {
     image_base_h: f32
     rendered_page: Option<PageNo>
     rendered_scale: Scale
+    view_mode: ViewMode
+    page_sizes: Vec<sumi.PageSize>
+    page_images: Vec<PageRender>
+    scroll_top: f32
+    scroll_page_request: Option<u64>
+    viewport: Viewport
     dirty: bool
     open_dialog: bool
     open_dir: str
@@ -276,6 +297,12 @@ pub fn Screen.new(
         image_base_h: 0.0,
         rendered_page: .None,
         rendered_scale: Scale.from_factor(1.0),
+        view_mode: ViewMode.Single,
+        page_sizes: Vec.new<sumi.PageSize>(),
+        page_images: Vec.new<PageRender>(),
+        scroll_top: 0.0,
+        scroll_page_request: .None,
+        viewport: Viewport { width: WINDOW_W, height: WINDOW_H },
         dirty: false,
         open_dialog: false,
         open_dir: "",
@@ -370,6 +397,9 @@ pub fn Screen.go_page(mut s: Screen, target: PageNo) {
         s.page = next
         s.clear_selection()
         s.dirty = true
+        s.scroll_page_request = if s.view_mode is ViewMode.Continuous {
+            .Some(next.index().to_u64())
+        } else { .Some(0u64) }
         s.push_history()
         s.remember_position()
     }
@@ -380,6 +410,7 @@ pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
     let changed = !zoom_same(s.zoom, zoom)
     s.zoom = zoom
     s.dirty = true
+    if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
     if changed {
         s.push_history()
         s.remember_position()
@@ -392,7 +423,85 @@ pub fn Screen.rotate_page(mut s: Screen) {
     s.rotation = rotation_next(s.rotation)
     s.selection = .None
     s.select_dragging = false
+    if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
     s.invalidate_render()
+}
+
+pub fn Screen.set_viewport(mut s: Screen, viewport: Viewport) {
+    s.viewport = viewport
+}
+
+pub fn Screen.page_factor(s: Screen, page: u64) -> f32 {
+    if s.view_mode is ViewMode.Continuous && page < s.page_sizes.len() {
+        let size = s.page_sizes[page]
+        let media = MediaBox { width: size.width, height: size.height }
+        let rotated = rotated_media(media, s.rotation)
+        return viewer_factor(s.zoom, s.viewport, rotated, s.sidebar_visible())
+    }
+    s.factor
+}
+
+pub fn Screen.page_layouts(s: Screen) -> Vec<PageLayout> {
+    if s.page_sizes.len() == s.pages && s.pages > 0u64 {
+        return continuous_layout(s.page_sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible())
+    }
+    let sizes = Vec.new<sumi.PageSize>()
+    for _ in 0..s.pages {
+        sizes.push(sumi.PageSize { width: s.media.width, height: s.media.height })
+    }
+    continuous_layout(sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible())
+}
+
+/// Switches between single-page and continuous scroll, re-anchoring the page.
+pub fn Screen.toggle_view_mode(mut s: Screen) {
+    s.view_mode = match s.view_mode {
+        .Single => ViewMode.Continuous,
+        .Continuous => ViewMode.Single,
+    }
+    s.selection = .None
+    s.select_dragging = false
+    s.scroll_top = 0.0
+    s.scroll_page_request = if s.pages == 0u64 {
+        .None
+    } else if s.view_mode is ViewMode.Continuous {
+        .Some(s.page.index().to_u64())
+    } else { .Some(0u64) }
+    s.invalidate_render()
+}
+
+pub fn Screen.take_scroll_page_request(mut s: Screen) -> Option<u64> {
+    std.mem.replace(mut s.scroll_page_request, .None)
+}
+
+/// Updates the continuous-scroll page and factor from the stage scroll offset.
+pub fn Screen.sync_continuous(mut s: Screen, scroll_top: f32, viewport: Viewport) {
+    if !(s.view_mode is ViewMode.Continuous) || s.pages == 0u64 { return }
+    s.viewport = viewport
+    let layouts = s.page_layouts()
+    if layouts.len() == 0u64 { return }
+    let area = stage_size(viewport, s.sidebar_visible())
+    let top = scroll_top.max(0.0)
+    let page = continuous_page_at(layouts, top, area.height)
+    let current = s.page.index().to_u64()
+    let moved = (s.scroll_top - top).abs() > 0.5
+    s.scroll_top = top
+    s.factor = layouts[std.num.min(page, layouts.len() - 1u64)].factor
+    if page != current {
+        s.page = PageNo.from_index(page.to_u32())
+        s.clear_selection()
+        s.dirty = true
+        s.remember_position()
+    } else if moved {
+        s.dirty = true
+    }
+}
+
+pub fn Screen.invalidate_page_render(mut s: Screen, page: u64) {
+    if s.rendered_page is .Some(current) && current.index().to_u64() == page {
+        s.rendered_page = .None
+    }
+    if page < s.page_images.len() { s.page_images[page].ready = false }
+    s.dirty = true
 }
 
 fn nav_spot_same(a: NavSpot, b: NavSpot) -> bool {
@@ -480,6 +589,7 @@ pub fn Screen.restore_reading(mut s: Screen, path: str) {
         },
         .None => (),
     }
+    if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
     s.push_history()
     s.remember_position()
 }
@@ -504,6 +614,7 @@ fn Screen.apply_history_spot(mut s: Screen) {
     s.page = next
     s.zoom = spot.zoom
     if moved { s.clear_selection() }
+    if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(next.index().to_u64()) }
     s.invalidate_render()
     s.remember_position()
 }
@@ -538,8 +649,10 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FitPage => s.go_zoom(Zoom.Page),
         .FitWidth => s.go_zoom(Zoom.Width),
         .Rotate => s.rotate_page(),
+        .ToggleViewMode => s.toggle_view_mode(),
         .TogglePages => {
             s.pages_open = !s.pages_open
+            if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
             s.dirty = true
         },
         .SideTab { tab } => {
@@ -606,7 +719,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PaletteDown => s.move_palette(1i64),
         .PaletteConfirm => s.confirm_palette(mut cmds),
         .PaletteActivate { index } => s.activate_palette(index, mut cmds),
-        .SelectDown { x, y, clicks, extend } => s.begin_selection(x, y, clicks, extend),
+        .SelectDown { page, x, y, clicks, extend } => s.begin_selection_page(page, x, y, clicks, extend),
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
         .SelectCancel => s.cancel_selection(),
@@ -636,57 +749,78 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 pub fn Screen.invalidate_render(mut s: Screen) {
     s.rendered_page = .None
+    for i in 0..s.page_images.len() { s.page_images[i].ready = false }
     s.dirty = true
 }
 
 /// Drops the active selection; repaints only when there was one.
 pub fn Screen.clear_selection(mut s: Screen) {
     s.select_dragging = false
-    if s.selection is .Some(_) {
+    if s.selection is .Some(sel) {
         s.selection = .None
-        s.invalidate_render()
+        s.invalidate_page_render(sel.page.to_u64())
     }
 }
 
-/// Caches the current page's extracted chars for hit testing.
-fn Screen.ensure_select_chars(mut s: Screen) -> bool {
-    if s.pages == 0u64 { return false }
-    if s.select_page is .Some(p) && p == s.page { return true }
+/// Caches one page's extracted chars for hit testing.
+fn Screen.ensure_select_chars_for(mut s: Screen, page: u64) -> bool {
+    if s.pages == 0u64 || page >= s.pages { return false }
+    if s.select_page is .Some(p) && p.index().to_u64() == page { return true }
     s.select_chars = Vec.new<sumi.TextChar>()
     s.select_page = .None
-    let idx = s.page.index().to_u64()
-    let extracted = try { sumi.extract_text(s.data.view_of(), idx)? } catch { _ => return false }
+    let extracted = try { sumi.extract_text(s.data.view_of(), page)? } catch { _ => return false }
     s.select_chars = extracted.chars
-    s.select_page = .Some(s.page)
+    s.select_page = .Some(PageNo.from_index(page.to_u32()))
     true
 }
 
-/// Converts an image pointer position through display rotation into unrotated display points.
-fn selection_point(s: Screen, x: f32, y: f32) -> sumi.Point {
-    let (ux, uy) = unrotate_point(x, y, s.rotation, s.image_base_w, s.image_base_h)
-    display_point(ux, uy, s.factor)
+fn Screen.ensure_select_chars(mut s: Screen) -> bool {
+    s.ensure_select_chars_for(s.page.index().to_u64())
 }
 
-/// Starts a pointer selection on the current page at image-local `(x, y)`:
-/// a single click starts a char drag, double-click selects the word, triple-click
-/// the line, and Shift-click extends the existing selection to the hit char.
+/// Converts a pointer position on `page` through display rotation into unrotated display points.
+fn Screen.selection_point_on(s: Screen, page: u64, x: f32, y: f32) -> sumi.Point {
+    let factor = if s.view_mode is ViewMode.Continuous { s.page_factor(page) } else { s.factor }
+    let base_w = if s.view_mode is ViewMode.Continuous && page < s.page_sizes.len() {
+        s.page_sizes[page].width * factor
+    } else { s.image_base_w }
+    let base_h = if s.view_mode is ViewMode.Continuous && page < s.page_sizes.len() {
+        s.page_sizes[page].height * factor
+    } else { s.image_base_h }
+    let (ux, uy) = unrotate_point(x, y, s.rotation, base_w, base_h)
+    display_point(ux, uy, factor)
+}
+
+/// Starts a pointer selection on the current page at image-local `(x, y)`.
 pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32, clicks: u32, extend: bool) {
-    if s.pages == 0u64 || s.factor <= 0.0 { return }
-    if !s.ensure_select_chars() {
+    s.begin_selection_page(s.page.index().to_u64(), x, y, clicks, extend)
+}
+
+/// Starts a pointer selection on `page`; continuous scroll updates the current page without jumping.
+pub fn Screen.begin_selection_page(mut s: Screen, page: u64, x: f32, y: f32, clicks: u32, extend: bool) {
+    if s.pages == 0u64 || page >= s.pages { return }
+    let factor = if s.view_mode is ViewMode.Continuous { s.page_factor(page) } else { s.factor }
+    if factor <= 0.0 { return }
+    if s.view_mode is ViewMode.Continuous && page != s.page.index().to_u64() {
+        s.page = PageNo.from_index(page.to_u32())
+        s.clear_selection()
+        s.select_dragging = false
+    }
+    if !s.ensure_select_chars_for(page) {
         s.clear_selection()
         return
     }
-    let pt = selection_point(s, x, y)
+    let pt = s.selection_point_on(page, x, y)
     let .Some(index) = hit_char(s.select_chars, pt) else {
         if !extend { s.clear_selection() }
         return
     }
     if extend {
         if s.selection is .Some(sel) {
-            if sel.page == s.page.index() {
+            if sel.page == page.to_u32() {
                 s.selection = .Some(Selection { page: sel.page, anchor: sel.anchor, focus: index })
                 s.select_dragging = true
-                s.invalidate_render()
+                s.invalidate_page_render(page)
                 return
             }
         }
@@ -698,20 +832,23 @@ pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32, clicks: u32, extend
     } else {
         (index, index)
     }
-    s.selection = .Some(Selection { page: s.page.index(), anchor: lo, focus: hi })
+    s.selection = .Some(Selection { page: page.to_u32(), anchor: lo, focus: hi })
     s.select_dragging = true
-    s.invalidate_render()
+    s.invalidate_page_render(page)
 }
 
 /// Extends the active drag selection to image-local `(x, y)`.
 pub fn Screen.drag_selection(mut s: Screen, x: f32, y: f32) {
     if !s.select_dragging { return }
     let .Some(sel) = s.selection else { return }
-    let pt = display_point(x, y, s.factor)
+    let factor = if s.view_mode is ViewMode.Continuous {
+        s.page_factor(sel.page.to_u64())
+    } else { s.factor }
+    let pt = display_point(x, y, factor)
     let .Some(index) = hit_char(s.select_chars, pt) else { return }
     if index != sel.focus {
         s.selection = .Some(Selection { page: sel.page, anchor: sel.anchor, focus: index })
-        s.invalidate_render()
+        s.invalidate_page_render(sel.page.to_u64())
     }
 }
 
@@ -1049,8 +1186,10 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
         PaletteAction.FitPage => s.go_zoom(Zoom.Page),
         PaletteAction.FitWidth => s.go_zoom(Zoom.Width),
         PaletteAction.Rotate => s.rotate_page(),
+        PaletteAction.ToggleViewMode => s.toggle_view_mode(),
         PaletteAction.TogglePages => {
             s.pages_open = !s.pages_open
+            if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
             s.dirty = true
         },
         PaletteAction.ToggleBookmark => s.toggle_bookmark(),
@@ -1247,6 +1386,17 @@ pub fn Screen.adopt_document(
     s.data = data
     s.pages = pages
     s.labels = labels
+    let sizes = try { sumi.page_sizes(s.data.view_of())? } catch { _ => Vec.new<sumi.PageSize>() }
+    s.page_sizes = Vec.new<sumi.PageSize>()
+    if sizes.len() == pages {
+        for i in 0..sizes.len() { s.page_sizes.push(sizes[i]) }
+    } else {
+        for _ in 0..pages { s.page_sizes.push(sumi.PageSize { width: 612.0, height: 792.0 }) }
+    }
+    s.page_images = Vec.new<PageRender>()
+    for _ in 0..pages { s.page_images.push(empty_page_render()) }
+    s.scroll_top = 0.0
+    s.scroll_page_request = if pages > 0u64 { .Some(0u64) } else { .None }
     s.page = PageNo.first()
     s.media = MediaBox { width: 612.0, height: 792.0 }
     s.factor = 0.0
@@ -1425,11 +1575,11 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
 
 /// Routes page-image pointer events: left press captures for drag selection,
 /// moves extend while dragging, wheel and other events pass through.
-fn page_input(move e: ui.InputEvent, dragging: bool) -> ui.Reply<Msg> {
+fn page_input(move e: ui.InputEvent, dragging: bool, page: u64) -> ui.Reply<Msg> {
     let x = e.x
     let y = e.y
     match e.kind {
-        .Down { button: .Left, clicks } => .Send(Msg.SelectDown { x, y, clicks, extend: e.mods.shift }),
+        .Down { button: .Left, clicks } => .Send(Msg.SelectDown { page, x, y, clicks, extend: e.mods.shift }),
         .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
         .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
         .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },
@@ -1667,6 +1817,9 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         zoom_pill(mut v, s, has_doc)
         divider(mut v, t, "sep_zoom")
         icon_button(mut v, t, "rotate", s.icons.rotate, "Girar página 90° (R)", has_doc, s.rotation != 0u32, BUTTON_BOX, ICON_BOX, Msg.Rotate)
+        let mode_icon = if s.view_mode is ViewMode.Continuous { s.icons.page_single } else { s.icons.continuous }
+        let mode_tip = if s.view_mode is ViewMode.Continuous { "Página única" } else { "Rolagem contínua" }
+        icon_button(mut v, t, "view_mode", mode_icon, mode_tip, has_doc, s.view_mode is ViewMode.Continuous, BUTTON_BOX, ICON_BOX, Msg.ToggleViewMode)
         divider(mut v, t, "sep_rotate")
         mark_tools(mut v, t, s.icons, has_sel)
         mark_swatches(mut v, t, s)
@@ -2905,6 +3058,10 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
     }
     let vp = v.vp()
     let window = Viewport { width: vp.w, height: vp.h }
+    if s.view_mode is ViewMode.Continuous {
+        continuous_stage(mut v, s, window)
+        return
+    }
     let area = stage_size(window, s.sidebar_visible())
     let content_w = page_content_w(area.width, s.image_w)
     let pad_y = page_pad_y(area.height, s.image_h)
@@ -2931,13 +3088,91 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                 v.col("page_frame", ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
                     v.image("page", ui.Size { w: s.image_w, h: s.image_h }, s.image)
                     let dragging = s.select_dragging
-                    v.on_input(|move e| page_input(move e, dragging))
+                    let page = s.page.index().to_u64()
+                    v.on_input(|move e| page_input(move e, dragging, page))
                 }
             } else {
                 v.text("pending", "Renderizando…", v.style(ui.Style {
                     font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
                     color: .Some(t.muted),
                 }))
+            }
+        }
+    }
+}
+
+fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
+    let t = s.tokens
+    let area = stage_size(window, s.sidebar_visible())
+    let layouts = s.page_layouts()
+    if layouts.len() == 0u64 {
+        v.text("pending", "Renderizando…", v.style(ui.Style {
+            font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+            color: .Some(t.muted),
+        }))
+        return
+    }
+    let content_w = page_content_w(area.width, continuous_max_width(layouts))
+    let total_h = continuous_total_height(layouts)
+    let range = continuous_visible_range(layouts, s.scroll_top, area.height)
+    let first = range.0
+    let last = range.1
+    v.scroll("stage", ui.Box {
+        style: v.style(ui.Style { bg: .Some(t.bg) }),
+        w: .Fill,
+        h: .Fill,
+    }) { mut v =>
+        v.col("page_area", ui.Box {
+            w: .Fixed(content_w),
+            h: .Hug,
+            align: .Center,
+        }) { mut v =>
+            let top_h = layouts[first].top
+            if top_h > 0.0 {
+                v.spacer("cont_top", .Fixed(1.0), .Fixed(top_h))
+            }
+            for i in first..last {
+                if i > first {
+                    let gap = layouts[i].top - (layouts[i - 1u64].top + layouts[i - 1u64].height)
+                    if gap > 0.0 {
+                        v.spacer("cont_gap_${i}", .Fixed(1.0), .Fixed(gap))
+                    }
+                }
+                let layout = layouts[i]
+                let frame = v.style(ui.Style {
+                    bg: .Some(t.page),
+                    border_w: 1.0,
+                    border: .Some(t.sheet_border),
+                    radius: 2.0,
+                    shadow_blur: 14.0,
+                    shadow_dy: 4.0,
+                    shadow_alpha: 0.18,
+                })
+                v.col_at("page_frame", i, ui.Box {
+                    style: frame,
+                    w: .Fixed(layout.width),
+                    h: .Fixed(layout.height),
+                    align: .Center,
+                    justify: .Center,
+                }) { mut v =>
+                    let ready = i < s.page_images.len() && s.page_images[i].ready && !s.page_images[i].image.is_none()
+                    if ready {
+                        v.image("page", ui.Size { w: layout.width, h: layout.height }, s.page_images[i].image)
+                    } else {
+                        v.text("pending", "Renderizando…", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
+                    }
+                    let dragging = s.select_dragging
+                    let page = i
+                    v.on_input(|move e| page_input(move e, dragging, page))
+                }
+            }
+            let used = layouts[last - 1u64].top + layouts[last - 1u64].height
+            let bottom_h = total_h - used
+            if bottom_h > 0.0 {
+                v.spacer("cont_bottom", .Fixed(1.0), .Fixed(bottom_h))
             }
         }
     }

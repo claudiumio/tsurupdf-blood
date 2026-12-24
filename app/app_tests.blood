@@ -23,6 +23,8 @@ fn empty_icons() -> Icons {
         bookmark: ui.ImageId.none(),
         note: ui.ImageId.none(),
         rotate: ui.ImageId.none(),
+        continuous: ui.ImageId.none(),
+        page_single: ui.ImageId.none(),
     }
 }
 

@@ -1,0 +1,102 @@
+namespace tsuro
+
+// View modes and continuous-scroll geometry. All page positions are display
+// coordinates; marks and selection still live in unrotated PDF coordinates.
+
+@derive(Copy, Eq)
+pub enum ViewMode {
+    Single
+    Continuous
+}
+
+@derive(Copy)
+pub struct PageLayout {
+    pub width: f32
+    pub height: f32
+    pub factor: f32
+    pub top: f32
+}
+
+pub const PAGE_GAP: f32 = 16.0
+const VISIBLE_OVERSCAN: f32 = 160.0
+
+pub fn continuous_layout(
+    sizes: Vec<sumi.PageSize>,
+    zoom: Zoom,
+    window: Viewport,
+    turns: u32,
+    sidebar: bool,
+) -> Vec<PageLayout> {
+    let out = Vec.new<PageLayout>()
+    let top = STAGE_PAD
+    for i in 0..sizes.len() {
+        let media = MediaBox { width: sizes[i].width, height: sizes[i].height }
+        let rotated = rotated_media(media, turns)
+        let factor = viewer_factor(zoom, window, rotated, sidebar)
+        let width = rotated.width * factor
+        let height = rotated.height * factor
+        out.push(PageLayout { width, height, factor, top })
+        top = top + height + PAGE_GAP
+    }
+    out
+}
+
+pub fn continuous_max_width(layouts: Vec<PageLayout>) -> f32 {
+    let max = 0.0
+    for i in 0..layouts.len() {
+        if layouts[i].width > max { max = layouts[i].width }
+    }
+    max
+}
+
+pub fn continuous_total_height(layouts: Vec<PageLayout>) -> f32 {
+    if layouts.len() == 0u64 { return 0.0 }
+    let last = layouts[layouts.len() - 1u64]
+    last.top + last.height + STAGE_PAD
+}
+
+/// Scroll offset that puts page `index` at the top inset of the stage.
+pub fn continuous_scroll_target(layouts: Vec<PageLayout>, index: u64) -> f32 {
+    if layouts.len() == 0u64 { return 0.0 }
+    let page = std.num.min(index, layouts.len() - 1u64)
+    if page == 0u64 { return 0.0 }
+    (layouts[page].top - STAGE_PAD).max(0.0)
+}
+
+/// Page whose cell owns the upper third of the stage at `scroll_top`.
+pub fn continuous_page_at(layouts: Vec<PageLayout>, scroll_top: f32, stage_h: f32) -> u64 {
+    if layouts.len() == 0u64 { return 0u64 }
+    let probe = scroll_top.max(0.0) + stage_h * 0.35
+    let found = 0u64
+    for i in 0..layouts.len() {
+        if layouts[i].top <= probe { found = i }
+    }
+    found
+}
+
+/// Inclusive start and exclusive end of the pages intersecting the viewport
+/// plus a small overscan.
+pub fn continuous_visible_range(
+    layouts: Vec<PageLayout>,
+    scroll_top: f32,
+    stage_h: f32,
+) -> (u64, u64) {
+    let len = layouts.len()
+    if len == 0u64 { return (0u64, 0u64) }
+    let lo = (scroll_top - VISIBLE_OVERSCAN).max(0.0)
+    let hi = scroll_top.max(0.0) + stage_h + VISIBLE_OVERSCAN
+    let first = len
+    let last = 0u64
+    for i in 0..len {
+        let bottom = layouts[i].top + layouts[i].height
+        if bottom >= lo && layouts[i].top <= hi {
+            if i < first { first = i }
+            if i + 1u64 > last { last = i + 1u64 }
+        }
+    }
+    if first >= len {
+        let page = continuous_page_at(layouts, scroll_top, stage_h)
+        return (page, page + 1u64)
+    }
+    (first, last)
+}

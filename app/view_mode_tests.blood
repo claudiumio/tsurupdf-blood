@@ -1,0 +1,54 @@
+namespace tsuro
+
+fn vm_page(w: f32, h: f32) -> sumi.PageSize { sumi.PageSize { width: w, height: h } }
+
+fn vm_layouts() -> Vec<PageLayout> {
+    let sizes = Vec.new<sumi.PageSize>()
+    sizes.push(vm_page(300.0, 400.0))
+    sizes.push(vm_page(300.0, 200.0))
+    let zoom = Zoom.Manual(ZoomFactor.new(1.0))
+    continuous_layout(sizes, zoom, Viewport { width: 1000.0, height: 700.0 }, 0u32, false)
+}
+
+test "continuous layout stacks pages with gutters and caps total height" {
+    let layouts = vm_layouts()
+    assert layouts.len() == 2u64
+    assert layouts[0u64].top == STAGE_PAD
+    assert layouts[0u64].width == 300.0 && layouts[0u64].height == 400.0
+    assert layouts[1u64].top == STAGE_PAD + 400.0 + PAGE_GAP
+    assert layouts[1u64].width == 300.0 && layouts[1u64].height == 200.0
+    assert continuous_max_width(layouts) == 300.0
+    assert continuous_total_height(layouts) == STAGE_PAD + 400.0 + PAGE_GAP + 200.0 + STAGE_PAD
+}
+
+test "continuous layout rotates pages and scales with fit width" {
+    let sizes = Vec.new<sumi.PageSize>()
+    sizes.push(vm_page(300.0, 400.0))
+    let window = Viewport { width: 1000.0, height: 700.0 }
+    let layouts = continuous_layout(sizes, Zoom.Width, window, 1u32, false)
+    let fit = fit_viewport(window, false)
+    let factor = fit.width / 400.0
+    assert (layouts[0u64].width - 400.0 * factor).abs() < 0.001
+    assert (layouts[0u64].height - 300.0 * factor).abs() < 0.001
+}
+
+test "continuous scroll targets and current page track the stack" {
+    let layouts = vm_layouts()
+    assert continuous_scroll_target(layouts, 0u64) == 0.0
+    let second = continuous_scroll_target(layouts, 1u64)
+    assert second == 400.0 + PAGE_GAP
+    assert continuous_page_at(layouts, 0.0, 600.0) == 0u64
+    assert continuous_page_at(layouts, second, 600.0) == 1u64
+    assert continuous_scroll_target(layouts, 99u64) == second
+}
+
+test "continuous visible range keeps an overscan window" {
+    let layouts = vm_layouts()
+    let (first, last) = continuous_visible_range(layouts, 0.0, 300.0)
+    assert first == 0u64 && last == 2u64
+    let (first2, last2) = continuous_visible_range(layouts, 500.0, 300.0)
+    assert first2 == 0u64 && last2 == 2u64
+    let empty = Vec.new<PageLayout>()
+    let range = continuous_visible_range(empty, 0.0, 300.0)
+    assert range.0 == 0u64 && range.1 == 0u64
+}

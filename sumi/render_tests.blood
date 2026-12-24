@@ -57,6 +57,14 @@ test "render rejects invalid PDFs and missing pages" {
     assert (w - 20.0).abs() < 0.001 && (h - 20.0).abs() < 0.001
 }
 
+test "page sizes reports rotated media like page size" {
+    let sizes = page_sizes(ROTATE_PDF)?
+    assert sizes.len() == 1u64
+    let (w, h) = page_size(ROTATE_PDF, 0u64, 1.0)?
+    assert sizes[0u64].width == w && sizes[0u64].height == h
+    assert (w - 20.0).abs() < 0.001 && (h - 10.0).abs() < 0.001
+}
+
 test "render applies page rotation 90" {
     let c = render_page(ROTATE_PDF, 0u64, 1.0)?
     assert c.width == 20u64 && c.height == 10u64

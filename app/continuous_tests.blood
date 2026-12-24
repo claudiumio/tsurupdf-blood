@@ -1,0 +1,99 @@
+namespace tsuro
+
+fn cont_two_page_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 700] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"))
+    objs.push(sel_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    let stream = sel_stream(std.bytes.of_str("BT /F1 12 Tf 14 TL 10 160 Td [(Hello) -400 (World)] TJ T* (Second Line) Tj ET").view_of())
+    objs.push(stream)
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 700] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"))
+    sel_pdf(objs)
+}
+
+fn cont_screen() -> Screen {
+    let s = bare_screen()
+    s.adopt_document("doc.pdf", cont_two_page_pdf(), 2u64, PageLabels.empty())
+    s.view_mode = ViewMode.Continuous
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.0))
+    s.viewport = Viewport { width: 1000.0, height: 700.0 }
+    s.pages_open = false
+    s.scroll_page_request = .None
+    s
+}
+
+test "view mode toggle keeps the page and requests a re-anchor" {
+    let s = bare_screen()
+    s.pages = 2u64
+    s.page = PageNo.from_index(1)
+    s.page_sizes.push(sumi.PageSize { width: 300.0, height: 400.0 })
+    s.page_sizes.push(sumi.PageSize { width: 300.0, height: 200.0 })
+    s.page_images.push(empty_page_render())
+    s.page_images.push(empty_page_render())
+    assert s.view_mode is ViewMode.Single
+    s.toggle_view_mode()
+    assert s.view_mode is ViewMode.Continuous
+    assert s.take_scroll_page_request() is .Some(1u64)
+    assert s.take_scroll_page_request() is .None
+    s.toggle_view_mode()
+    assert s.view_mode is ViewMode.Single
+    assert s.take_scroll_page_request() is .Some(0u64)
+}
+
+test "continuous sync moves the current page with scroll" {
+    let s = cont_screen()
+    let layouts = s.page_layouts()
+    let target = continuous_scroll_target(layouts, 1u64)
+    assert target > 0.0
+    let vp = s.viewport
+    s.sync_continuous(target, vp)
+    assert s.page.index() == 1u32
+    assert (s.scroll_top - target).abs() < 0.001
+    let vp2 = s.viewport
+    s.sync_continuous(0.0, vp2)
+    assert s.page.index() == 0u32
+}
+
+test "continuous stage renders one framed page per visible page" {
+    let s = cont_screen()
+    let w = ui.Scene.open<Msg>(128u64, 1000.0, 700.0)
+    app_step(mut w, s)
+    let base = ui.key("window").child("content").child("body").child("stage").child("page_area")
+    let first = base.child("page_frame").index(0u64)
+    let .Some(rect) = w.rect_of(first) else {
+        assert false
+        return
+    }
+    assert (rect.w - 300.0).abs() < 0.01 && (rect.h - 700.0).abs() < 0.01
+    let second = base.child("page_frame").index(1u64)
+    assert w.rect_of(second) is .Some(_)
+}
+
+test "continuous stage scrolls and selects text on a later page" {
+    let s = cont_screen()
+    let w = ui.Scene.open<Msg>(128u64, 1000.0, 700.0)
+    app_step(mut w, s)
+    let scroll_id = stage_scroll_id()
+    assert ui.Scene.scroll_of(w, scroll_id) == 0.0
+    w.input(mut s, ui.Input.Wheel {
+        x: 500.0, y: 300.0, dy: 716.0, dx: 0.0,
+        phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false,
+    })
+    let top = ui.Scene.scroll_of(w, scroll_id)
+    assert top > 650.0
+    let vp = s.viewport
+    s.sync_continuous(top, vp)
+    assert s.page.index() == 1u32
+
+    let ex = sumi.extract_text(s.data.view_of(), 1u64)?
+    let r = ex.chars[0u64].rect
+    s.begin_selection_page(1u64, r.x + r.w * 0.5, r.y + r.h * 0.5, 2u32, false)
+    assert s.page.index() == 1u32
+    let .Some(sel) = s.selection else {
+        assert false
+        return
+    }
+    assert sel.page == 1u32
+    assert s.selected_text() == "Hello"
+}
