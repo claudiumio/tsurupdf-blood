@@ -640,14 +640,34 @@ test "a swap interrupted by a crash is rolled back on startup" {
         std.sys.write_text("${install}/extra.txt", "new extra")?
         std.sys.write_text("${stage}/old/VERSION", "0.1.0\n")?
         std.sys.write_text("${install}/VERSION", "0.2.0\n")?
-        std.sys.write_text("${stage}/swap", "tsuro-app\n!VERSION\nassets\nextra.txt\ntsuro-app.bin\n")?
-        recover_update_stages(install)
+        std.sys.write_text("${stage}/swap", "=tsuro-app\n!VERSION\n=assets\n+extra.txt\n=tsuro-app.bin\n")?
+        assert recover_update_stages(install)
         assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
         assert read_or_empty("${install}/tsuro-app") == "old launcher"
         assert read_or_empty("${install}/VERSION") == "0.1.0\n"
         assert read_or_empty("${install}/assets/old") == "old asset"
         assert !std.sys.Fs.exists("${install}/extra.txt")?
         assert !std.sys.Fs.exists("${install}/assets/new")?
+        assert !std.sys.Fs.exists(stage)?
+    }
+}
+
+test "a successful recovery restores kept entries and drops added ones" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-restore-ok")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        std.sys.Fs.make_dir_all("${stage}/old")?
+        std.sys.write_text("${stage}/old/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${install}/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${install}/added.txt", "new added")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n+added.txt\n")?
+        assert recover_update_stages(install)
+        assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
+        assert !std.sys.Fs.exists("${install}/added.txt")?
         assert !std.sys.Fs.exists(stage)?
     }
 }
@@ -671,7 +691,7 @@ test "restoring an interrupted swap is idempotent" {
         std.sys.write_text("${install}/assets/new", "new asset")?
         std.sys.write_text("${install}/extra.txt", "new extra")?
         std.sys.write_text("${install}/VERSION", "0.2.0\n")?
-        std.sys.write_text("${stage}/swap", "tsuro-app.bin\nassets\nextra.txt\n!VERSION\n")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n=assets\n+extra.txt\n!VERSION\n")?
         assert restore_swap(stage, install)
         assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
         assert read_or_empty("${install}/assets/keep") == "old asset"
@@ -706,12 +726,90 @@ test "restoring a partially restored swap keeps the restored entry" {
         std.sys.write_text("${old}/b.bin", "old b")?
         std.sys.write_text("${install}/a.bin", "old a")?
         std.sys.write_text("${install}/b.bin", "new b")?
-        std.sys.write_text("${stage}/swap", "a.bin\nb.bin\n")?
+        std.sys.write_text("${stage}/swap", "=a.bin\n=b.bin\n")?
         assert restore_swap(stage, install)
         assert read_or_empty("${install}/a.bin") == "old a"
         assert read_or_empty("${install}/b.bin") == "old b"
         assert read_or_empty("${fresh}/a.bin") == "new a"
         assert read_or_empty("${fresh}/b.bin") == "new b"
+    }
+}
+
+test "restoring after new/<name> vanishes keeps the original" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-restore-gone")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = "${install}/.update"
+        let fresh = "${stage}/new"
+        let old = "${stage}/old"
+        std.sys.Fs.make_dir_all(fresh)?
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text("${old}/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${install}/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n")?
+        assert restore_swap(stage, install)
+        assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
+        assert read_or_empty("${fresh}/tsuro-app.bin") == "new bin"
+        std.sys.Fs.remove("${fresh}/tsuro-app.bin")?
+        assert restore_swap(stage, install)
+        assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
+        assert read_or_empty("${stage}/swap") == "=tsuro-app.bin\n"
+    }
+}
+
+test "a swap whose failed entry cannot be restored keeps the marker" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-rollback-dirty")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = "${install}/.update"
+        let fresh = "${stage}/new"
+        std.sys.Fs.make_dir_all(fresh)?
+        std.sys.write_text("${fresh}/a.txt", "new a")?
+        std.sys.write_text("${fresh}/tsuro-app", "new launcher")?
+        std.sys.write_text("${install}/a.txt", "old a")?
+        std.sys.write_text("${install}/tsuro-app", "old launcher")?
+        assert !swap_install_locked_with_fault(stage, install, "tsuro-app")
+        assert read_or_empty("${install}/a.txt") == "old a"
+        assert read_or_empty("${fresh}/a.txt") == "new a"
+        assert !std.sys.Fs.exists("${install}/tsuro-app")?
+        assert read_or_empty("${stage}/old/tsuro-app") == "old launcher"
+        assert read_or_empty("${fresh}/tsuro-app") == "new launcher"
+        assert read_or_empty("${stage}/swap").contains("=a.txt")
+        assert read_or_empty("${stage}/swap").contains("=tsuro-app")
+        assert restore_swap(stage, install)
+        assert read_or_empty("${install}/a.txt") == "old a"
+        assert read_or_empty("${install}/tsuro-app") == "old launcher"
+        assert read_or_empty("${fresh}/tsuro-app") == "new launcher"
+    }
+}
+
+test "a swap marker that cannot be removed keeps the stage" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-marker-kept")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        std.sys.write_text("${install}/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${stage}/new/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n")?
+        let chmod_ro = std.sys.command("chmod")
+        std.sys.arg(mut chmod_ro, "0555")
+        std.sys.arg(mut chmod_ro, stage)
+        let _ = std.sys.Process.run(chmod_ro)?
+        assert !recover_update_stages(install)
+        let chmod_rw = std.sys.command("chmod")
+        std.sys.arg(mut chmod_rw, "0755")
+        std.sys.arg(mut chmod_rw, stage)
+        let _ = std.sys.Process.run(chmod_rw)?
+        assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
+        assert read_or_empty("${stage}/new/tsuro-app.bin") == "new bin"
+        assert path_exists("${stage}/swap")
     }
 }
 
@@ -748,9 +846,9 @@ test "a new download is refused while a swap marker is pending" {
         std.sys.Fs.make_dir_all("${stage}/old")?
         std.sys.write_text("${install}/tsuro-app.bin", "old bin")?
         std.sys.write_text("${stage}/old/tsuro-app.bin", "kept bin")?
-        std.sys.write_text("${stage}/swap", "tsuro-app.bin\n")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n")?
         assert !recover_update_stages(install)
-        assert read_or_empty("${stage}/swap") == "tsuro-app.bin\n"
+        assert read_or_empty("${stage}/swap") == "=tsuro-app.bin\n"
         let s = bare_screen()
         s.install_dir = install.clone()
         s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
@@ -760,7 +858,7 @@ test "a new download is refused while a swap marker is pending" {
             .Some(child) => child.abort(),
         }
         assert s.update_status is .Some(.InstallFailed { error: UpdateError.Install, .. })
-        assert read_or_empty("${stage}/swap") == "tsuro-app.bin\n"
+        assert read_or_empty("${stage}/swap") == "=tsuro-app.bin\n"
         assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
         assert read_or_empty("${stage}/old/tsuro-app.bin") == "kept bin"
     }

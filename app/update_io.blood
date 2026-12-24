@@ -9,6 +9,8 @@ const BINARY: str = "tsuro-app.bin"
 const STAGE_PREFIX: str = ".update-"
 const INSTALL_LOCK: str = ".tsurupdf-update.lock"
 const SWAP_MARKER: str = "swap"
+const EXISTING_ENTRY_MARKER: str = "="
+const ADDED_ENTRY_MARKER: str = "+"
 const STALE_VERSION_MARKER: str = "!VERSION"
 
 /// Version carried by the bundle's `VERSION` file; `APP_VERSION` when absent or invalid.
@@ -88,37 +90,53 @@ fn has_swap_marker(stage: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Puts `old/` back over `install` after an interrupted swap and removes
-/// entries the bundle added. The marker names every entry the swap touched.
+/// entries the bundle added. The marker names every entry the swap touched and
+/// whether it existed before (`=` kept, `+` added); legacy unprefixed names are
+/// treated as kept so a restored original is never deleted.
 /// Idempotent: a retry moves an already-restored target back to `new/` first,
 /// so an entry restored on an earlier pass is never deleted or lost.
 fn restore_swap(stage: str, install: str) -> bool needs { std.sys.Fs } {
     let fresh = "${stage}/new"
     let old = "${stage}/old"
     let names: Vec<str> = []
+    let added: Vec<str> = []
     let stale_version = false
     let raw = try { std.sys.Fs.read_text("${stage}/${SWAP_MARKER}")? } catch { _ => "".clone() }
     for line in raw.lines() {
-        let name = line.trim()
-        if name == STALE_VERSION_MARKER {
+        let entry = line.trim()
+        if entry == STALE_VERSION_MARKER {
             stale_version = true
             continue
         }
-        if safe_entry_name(name) && !names.contains(name.clone()) { names.push(name.clone()) }
+        let added_entry = entry.starts_with(ADDED_ENTRY_MARKER)
+        let name = if added_entry {
+            entry[ADDED_ENTRY_MARKER.len()..entry.len()].clone()
+        } else if entry.starts_with(EXISTING_ENTRY_MARKER) {
+            entry[EXISTING_ENTRY_MARKER.len()..entry.len()].clone()
+        } else {
+            entry.clone()
+        }
+        if safe_entry_name(name) {
+            if !names.contains(name.clone()) { names.push(name.clone()) }
+            if added_entry && !added.contains(name.clone()) { added.push(name) }
+        }
     }
     if names.is_empty() && !stale_version { return false }
     for name in names {
         let kept = "${old}/${name}"
         let target = "${install}/${name}"
         let fresh_copy = "${fresh}/${name}"
-        if path_exists(kept) {
+        if added.contains(name.clone()) {
+            if path_exists(target) {
+                let removed = try { std.sys.Fs.remove_tree(target)?
+                    true } catch { _ => false }
+                if !removed { return false }
+            }
+        } else if path_exists(kept) {
             if path_exists(target) && !rename_quiet(target, fresh_copy) {
                 return false
             }
             if !rename_quiet(kept, target) { return false }
-        } else if !path_exists(fresh_copy) && path_exists(target) {
-            let removed = try { std.sys.Fs.remove_tree(target)?
-                true } catch { _ => false }
-            if !removed { return false }
         }
     }
     if stale_version && path_exists("${old}/VERSION") {
@@ -139,8 +157,12 @@ fn recover_update_stages_locked(install: str) -> bool needs { std.sys.Fs, std.sy
         let stage = "${install}/${name}"
         if has_swap_marker(stage) {
             if restore_swap(stage, install) {
-                remove_tree_quiet(stage)
-                if has_swap_marker(stage) { ok = false }
+                remove_file_quiet("${stage}/${SWAP_MARKER}")
+                if has_swap_marker(stage) {
+                    ok = false
+                } else {
+                    remove_tree_quiet(stage)
+                }
             } else {
                 ok = false
             }
@@ -384,6 +406,12 @@ pub fn swap_install(stage: str, install: str) -> bool needs { std.sys.Fs } {
 }
 
 fn swap_install_locked(stage: str, install: str) -> bool needs { std.sys.Fs } {
+    swap_install_locked_with_fault(stage, install, "")
+}
+
+/// `fail_entry` forces both replacement and restore renames of that entry to
+/// fail, so tests can exercise the Dirty rollback path.
+fn swap_install_locked_with_fault(stage: str, install: str, fail_entry: str) -> bool needs { std.sys.Fs } {
     let fresh = "${stage}/new"
     let old = "${stage}/old"
     let listed = try {
@@ -405,7 +433,10 @@ fn swap_install_locked(stage: str, install: str) -> bool needs { std.sys.Fs } {
     let marker = "${stage}/${SWAP_MARKER}"
     let marker_text = {
         let out = ""
-        for name in names { out = "${out}${name}\n" }
+        for name in names {
+            let prefix = if path_exists("${install}/${name}") { EXISTING_ENTRY_MARKER } else { ADDED_ENTRY_MARKER }
+            out = "${out}${prefix}${name}\n"
+        }
         if stale_version { out = "${out}${STALE_VERSION_MARKER}\n" }
         out
     }
@@ -417,7 +448,7 @@ fn swap_install_locked(stage: str, install: str) -> bool needs { std.sys.Fs } {
     let failed_clean = true
     let done = loop (i: u64 = 0u64) {
         if i >= names.len() { break i }
-        let step = swap_entry(fresh, old, install, names[i])
+        let step = swap_entry(fresh, old, install, names[i], fail_entry)
         if step is SwapStep.Swapped { continue(i + 1u64) }
         failed_clean = step is SwapStep.Clean
         break i
@@ -453,14 +484,15 @@ enum SwapStep {
     Dirty
 }
 
-fn swap_entry(fresh: str, old: str, install: str, name: str) -> SwapStep needs { std.sys.Fs } {
+fn swap_entry(fresh: str, old: str, install: str, name: str, fail_entry: str) -> SwapStep needs { std.sys.Fs } {
     let target = "${install}/${name}"
     let kept = "${old}/${name}"
     let had = path_exists(target)
+    let fail = !fail_entry.is_empty() && fail_entry == name
     if had && !rename_quiet(target, kept) { return SwapStep.Clean }
-    if rename_quiet("${fresh}/${name}", target) { return SwapStep.Swapped }
+    if !fail && rename_quiet("${fresh}/${name}", target) { return SwapStep.Swapped }
     if had {
-        if rename_quiet(kept, target) { return SwapStep.Clean }
+        if !fail && rename_quiet(kept, target) { return SwapStep.Clean }
         return SwapStep.Dirty
     }
     SwapStep.Clean
