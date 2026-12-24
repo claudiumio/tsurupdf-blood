@@ -24,6 +24,7 @@ pub enum PaletteAction {
     ExportMarks
     Print
     VerifySignatures
+    SetDefaultReader
     ToggleTheme
     PrevPage
     NextPage
@@ -308,6 +309,7 @@ pub fn build_palette_doc(
         push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Copiar marcações em Markdown", "Copy marks as Markdown"), "M", PaletteAction.CopyMarks)
         push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Exportar marcações em Markdown", "Export marks as Markdown"), "Cmd/Ctrl+E", PaletteAction.ExportMarks)
     }
+    push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Definir como leitor padrão…", "Set as default reader…"), lang.pick("Sistema", "System"), PaletteAction.SetDefaultReader)
     push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Alternar tema", "Toggle theme"), lang.pick("Claro/escuro", "Light/dark"), PaletteAction.ToggleTheme)
     out.sort_by(|a: PaletteCandidate, b: PaletteCandidate| -> std.Ordering {
         std.text.cmp(a.key, b.key)

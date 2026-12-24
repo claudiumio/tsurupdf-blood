@@ -1,9 +1,11 @@
 #include "tsuro_native.h"
 
+#include <windows.h>
+#include <shellapi.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
 static void put_text(unsigned char *out, size_t cap, const char *text) {
     if (!out || cap == 0) return;
@@ -58,3 +60,11 @@ int tsuro_native_prefers_dark(void) {
     if (r != ERROR_SUCCESS) return -1;
     return light == 0 ? 1 : 0;
 }
+
+
+int tsuro_native_set_default_reader(void) {
+    HINSTANCE r = ShellExecuteA(NULL, "open", "ms-settings:defaultapps", NULL, NULL,
+                                SW_SHOWNORMAL);
+    return ((intptr_t)r > 32) ? 4 : -1;
+}
+\n

@@ -103,6 +103,7 @@ pub enum Msg {
     ForgetRecoveryConfirm
     OpenSettings
     SettingsClose
+    SetDefaultReader
     Print
     Sign
     PrintSelect { index: u64 }
@@ -291,6 +292,8 @@ pub struct Screen {
     theme_request: Option<bool>
     settings_forget_ask: bool
     settings_note: Option<str>
+    settings_reader_note: Option<str>
+    default_reader_request: bool
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -417,6 +420,8 @@ pub fn Screen.new(
         theme_request: .None,
         settings_forget_ask: false,
         settings_note: .None,
+        settings_reader_note: .None,
+        default_reader_request: false,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -797,6 +802,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ForgetRecoveryConfirm => s.forget_recovery_confirm(),
         .OpenSettings => s.open_settings(mut cmds),
         .SettingsClose => s.close_settings(),
+        .SetDefaultReader => s.request_default_reader(),
         .Print => s.open_print(mut cmds),
         .Sign => s.open_signatures(mut cmds),
         .PrintSelect { index } => s.select_print(index),
@@ -1422,6 +1428,7 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, query: str, m
         PaletteAction.ExportMarks => s.request_export_marks(),
         PaletteAction.Print => s.open_print(mut cmds),
         PaletteAction.VerifySignatures => s.open_signatures(mut cmds),
+        PaletteAction.SetDefaultReader => s.request_default_reader(),
         PaletteAction.ToggleTheme => s.toggle_theme(),
         PaletteAction.PrevPage => s.go_page(step_page(s.page, -1i64, s.page_count())),
         PaletteAction.NextPage => s.go_page(step_page(s.page, 1i64, s.page_count())),
@@ -3036,6 +3043,22 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                             t.lang.pick("Desativada", "Off")
                         }
                         settings_text_button(mut v, t, "settings_continuous", state_text, continuous, Msg.ToggleViewMode)
+                    }
+                    v.row("settings_reader_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                    }) { mut v =>
+                        v.text("settings_reader_label", t.lang.pick("Leitor padrão de PDF", "Default PDF reader"), v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.ink),
+                        }))
+                        v.spacer("settings_reader_push", .Fill, .Fixed(1.0))
+                        settings_text_button(mut v, t, "settings_default_reader", t.lang.pick("Definir…", "Set…"), false, Msg.SetDefaultReader)
+                    }
+                    if s.settings_reader_note is .Some(note) {
+                        v.text("settings_reader_note", note, v.style(ui.Style {
+                            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
                     }
                 }
                 v.col("settings_language", ui.Box {

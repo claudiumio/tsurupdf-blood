@@ -9,6 +9,7 @@ pub extern service Native {
     fn spool(printer: [u8], pdf: [u8], title: [u8], mut out: [u8]) -> i32 = "tsuro_native_spool"
     fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
     fn prefers_dark() -> i32 = "tsuro_native_prefers_dark"
+    fn set_default_reader() -> i32 = "tsuro_native_set_default_reader"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -34,6 +35,15 @@ pub enum VerifyStatus {
     Expired
     NotYetValid
     Unsupported
+    Unavailable
+}
+
+pub enum DefaultReaderReply {
+    Registered
+    NeedsDesktopEntry
+    LaunchFailed
+    ManualMac
+    SettingsOpened
     Unavailable
 }
 
@@ -158,4 +168,26 @@ fn buffer_len(out: [u8]) -> i32 {
 pub fn os_prefers_dark() -> Option<bool> needs { Native } {
     let value = Native.prefers_dark()
     if value > 0i32 { .Some(true) } else if value == 0i32 { .Some(false) } else { .None }
+}
+
+
+pub fn default_reader_from_code(code: i32) -> DefaultReaderReply {
+    if code == 0i32 {
+        DefaultReaderReply.Registered
+    } else if code == 1i32 {
+        DefaultReaderReply.NeedsDesktopEntry
+    } else if code == 2i32 {
+        DefaultReaderReply.LaunchFailed
+    } else if code == 3i32 {
+        DefaultReaderReply.ManualMac
+    } else if code == 4i32 {
+        DefaultReaderReply.SettingsOpened
+    } else {
+        DefaultReaderReply.Unavailable
+    }
+}
+
+/// Registers TsuruPDF as the default PDF reader via the OS-appropriate path.
+pub fn set_default_reader() -> DefaultReaderReply needs { Native } {
+    default_reader_from_code(Native.set_default_reader())
 }

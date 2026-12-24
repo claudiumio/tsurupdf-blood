@@ -9,6 +9,7 @@ namespace probe
 //   probe <input.pdf> --printers
 //   probe <input.pdf> --verify
 //   probe <input.pdf> --spool <printer>
+//   probe <input.pdf> --default-reader
 pub enum ProbeCommand {
     Render { output: str, page: u64, zoom: f32, fonts: bool },
     Text { page: u64 },
@@ -18,6 +19,7 @@ pub enum ProbeCommand {
     Printers,
     Verify,
     Spool { printer: str },
+    DefaultReader,
 }
 
 pub struct ProbeArgs {
@@ -35,7 +37,7 @@ fn arg_error_text(err: ArgError) -> str {
     }
 }
 
-const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h> | probe <input.pdf> --printers | probe <input.pdf> --verify | probe <input.pdf> --spool <printer>"
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h> | probe <input.pdf> --printers | probe <input.pdf> --verify | probe <input.pdf> --spool <printer> | probe <input.pdf> --default-reader"
 
 pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() == 0u64 { fail .Msg { text: USAGE } }
@@ -60,6 +62,10 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() >= 2u64 && args[1] == "--verify" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --verify" } }
         return ProbeArgs { input, command: .Verify }
+    }
+    if args.len() >= 2u64 && args[1] == "--default-reader" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --default-reader" } }
+        return ProbeArgs { input, command: .DefaultReader }
     }
     if args.len() >= 2u64 && args[1] == "--spool" {
         if args.len() != 3u64 { fail .Msg { text: "usage: probe <input.pdf> --spool <printer>" } }
@@ -212,6 +218,34 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
                 say("sig=${i} status=${status} range=${sig.b0},${sig.b1},${sig.b2},${sig.b3} subject=${res.subject} detail=${res.detail}\n")
             }
             0u8
+        },
+        .DefaultReader => {
+            match tsuro.native.set_default_reader() {
+                .Registered => {
+                    say("default-reader=registered\n")
+                    0u8
+                },
+                .NeedsDesktopEntry => {
+                    say("default-reader=needs-desktop-entry\n")
+                    1u8
+                },
+                .LaunchFailed => {
+                    say("default-reader=launch-failed\n")
+                    1u8
+                },
+                .ManualMac => {
+                    say("default-reader=manual-mac\n")
+                    2u8
+                },
+                .SettingsOpened => {
+                    say("default-reader=settings-opened\n")
+                    0u8
+                },
+                .Unavailable => {
+                    say("default-reader=unavailable\n")
+                    1u8
+                },
+            }
         },
         .Spool { printer } => {
             match tsuro.native.spool(printer, data.view_of(), "probe") {

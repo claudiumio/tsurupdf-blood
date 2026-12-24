@@ -24,7 +24,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
     let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
     let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
     let args = std.os.args()
-    let path = if args.len() > 0u64 { args[0u64] } else { DEFAULT_DOC }
+    let path = startup_path(args.view_of())
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
@@ -56,6 +56,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_bookmarks(mut screen)
         service_recovery(mut screen)
         service_theme(mut sh, mut screen)
+        service_default_reader(mut screen)
         service_title(mut sh, mut screen)
         service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -166,6 +167,60 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     }
 }
 
+fn startup_hex(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+fn decode_file_uri(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let src = bytes.view_of()
+    let out = std.bytes.Bytes.new()
+    let _ = loop (i: u64 = 0u64) {
+        if i >= src.len() { break }
+        if src[i] == 37u8 && i + 2u64 < src.len() {
+            let hi = startup_hex(src[i + 1u64])
+            let lo = startup_hex(src[i + 2u64])
+            match hi {
+                .Some(h) => match lo {
+                    .Some(l) => {
+                        out.push_byte((h << 4u8) | l)
+                        continue(i + 3u64)
+                    },
+                    .None => (),
+                },
+                .None => (),
+            }
+        }
+        out.push_byte(src[i])
+        continue(i + 1u64)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Picks the first document path from launcher arguments, skipping OS flags
+/// and decoding `file://` URLs passed by desktop shells.
+fn startup_path(args: [str]) -> str {
+    let take_next = false
+    for arg in args {
+        if take_next { return arg.clone() }
+        if arg == "--" {
+            take_next = true
+            continue
+        }
+        if arg.is_empty() || arg.starts_with("-") { continue }
+        if arg.starts_with("file://") {
+            let rest = arg[7..]
+            if rest.starts_with("localhost/") { return decode_file_uri(rest[9..]) }
+            return decode_file_uri(rest)
+        }
+        return arg.clone()
+    }
+    DEFAULT_DOC.clone()
+}
+
 /// Interface language from LC_ALL/LANG/LANGUAGE when prefs has no `lang=`.
 fn locale_lang() -> Lang needs { std.sys.Env } {
     let all = try { std.os.env("LC_ALL")? } catch { _ => "".clone() }
@@ -186,6 +241,13 @@ fn prefs_path() -> str needs { std.sys.Env } {
 fn read_prefs() -> str needs { std.sys.Fs, std.sys.Env } {
     let text = try { std.sys.Fs.read_text(prefs_path())? } catch { _ => "".clone() }
     text
+}
+
+/// Registers TsuruPDF as the default PDF reader on the current platform.
+fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
+    if !s.take_default_reader_request() { return }
+    let reply = tsuro.native.set_default_reader()
+    s.finish_default_reader(reply)
 }
 
 /// Mirrors the open document in the native window title.

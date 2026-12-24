@@ -5,11 +5,13 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void put_text(unsigned char *out, size_t cap, const char *text) {
@@ -451,6 +453,75 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
     }
     return 1;
 }
+/* --- Default PDF reader registration. --- */
+
+#ifdef __APPLE__
+int tsuro_native_set_default_reader(void) {
+    return 3;
+}
+#else
+static int reader_desktop_entry_in(const char *base) {
+    if (!base || !base[0]) return 0;
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/applications/tsurupdf.desktop", base);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return 0;
+    return access(path, R_OK) == 0;
+}
+
+static int reader_desktop_entry_installed(void) {
+    const char *data_home = getenv("XDG_DATA_HOME");
+    if (data_home && data_home[0]) {
+        if (reader_desktop_entry_in(data_home)) return 1;
+    } else {
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            char base[900];
+            int n = snprintf(base, sizeof(base), "%s/.local/share", home);
+            if (n > 0 && (size_t)n < sizeof(base) && reader_desktop_entry_in(base)) return 1;
+        }
+    }
+    const char *dirs = getenv("XDG_DATA_DIRS");
+    if (!dirs || !dirs[0]) dirs = "/usr/local/share:/usr/share:/app/share";
+    const char *p = dirs;
+    while (*p) {
+        const char *end = strchr(p, ':');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len > 0 && len < 1024) {
+            char base[1024];
+            memcpy(base, p, len);
+            base[len] = 0;
+            if (reader_desktop_entry_in(base)) return 1;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
+int tsuro_native_set_default_reader(void) {
+    if (!reader_desktop_entry_installed()) return 1;
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execlp("xdg-mime", "xdg-mime", "default", "tsurupdf.desktop", "application/pdf",
+               (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 2;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    return 2;
+}
+#endif
+
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
 
 static int env_prefers_dark(void) {
