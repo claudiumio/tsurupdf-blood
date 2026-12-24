@@ -261,3 +261,20 @@ pub fn paint_marks(mut canvas: sumi.Canvas, marks: Vec<Mark>, page: u32, factor:
         }
     }
 }
+
+pub fn clone_mark(m: Mark) -> Mark {
+    Mark {
+        page: m.page,
+        kind: m.kind,
+        color: m.color,
+        text: m.text.clone(),
+        note: m.note.clone(),
+        rects: m.rects.clone(),
+    }
+}
+
+pub fn clone_marks(marks: Vec<Mark>) -> Vec<Mark> {
+    let out = Vec.new<Mark>()
+    for i in 0..marks.len() { out.push(clone_mark(marks[i])) }
+    out
+}

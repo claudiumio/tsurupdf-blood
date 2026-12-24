@@ -1,0 +1,42 @@
+namespace tsuro
+
+test "Z undoes and Shift+Z redoes mark creation and deletion" {
+    let s = sel_screen()
+    s.filename = "guia.pdf".clone()
+    s.path = "/docs/guia.pdf".clone()
+    let w = sel_scene(s)
+    let _ = sel_select_all(mut w, mut s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 104u32 }, mods: ui.Mods {} })
+    assert s.marks.len() == 1u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
+    assert s.marks.is_empty()
+    assert status_marks_text(s) == "Marcações desfeitas." || s.status_note is .Some(_)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { shift: true } })
+    assert s.marks.len() == 1u64 && s.marks[0u64].kind == MarkKind.Highlight
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { cmd: true } })
+    assert s.marks.is_empty()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert s.marks.len() == 1u64
+
+    s.remove_mark(0u64)
+    assert s.marks.is_empty()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
+    assert s.marks.len() == 1u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
+    assert s.marks.is_empty()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { shift: true } })
+    assert s.marks.len() == 1u64
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
+    assert s.marks.is_empty()
+    s.record_mark_history()
+    s.marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Underline,
+        color: mark_ink(MarkKind.Underline, 1u64),
+        text: "x".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    assert s.mark_redo.is_empty()
+}
