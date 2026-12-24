@@ -81,14 +81,14 @@ test "leaving a nightly is offered and counts as a step back" {
 
 test "update states are localized" {
     let v = "0.2.0"
-    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.Pt) == "Baixando a versão 0.2.0…"
-    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.En) == "Downloading version 0.2.0…"
-    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.Pt) == "Verificando o download da versão 0.2.0…"
-    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.En) == "Verifying the download of version 0.2.0…"
-    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.Pt) == "Versão 0.2.0 baixada; será aplicada ao fechar o TsuruPDF."
-    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.En) == "Version 0.2.0 downloaded; it is applied when you close TsuruPDF."
+    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.Pt, true) == "Baixando a versão 0.2.0…"
+    assert update_message(UpdateStatus.Downloading { version: v.clone() }, Lang.En, true) == "Downloading version 0.2.0…"
+    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.Pt, true) == "Verificando o download da versão 0.2.0…"
+    assert update_message(UpdateStatus.Verifying { version: v.clone() }, Lang.En, true) == "Verifying the download of version 0.2.0…"
+    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.Pt, true) == "Versão 0.2.0 baixada; será aplicada ao fechar o TsuruPDF."
+    assert update_message(UpdateStatus.Ready { version: v.clone(), restart: false }, Lang.En, true) == "Version 0.2.0 downloaded; it is applied when you close TsuruPDF."
     let failed = UpdateStatus.InstallFailed { version: v.clone(), error: UpdateError.Checksum }
-    assert update_message(failed, Lang.En).contains("SHA256SUMS")
+    assert update_message(failed, Lang.En, true).contains("SHA256SUMS")
 }
 
 test "a busy update keeps its channel and waits for unsaved marks in other tabs" {
@@ -390,8 +390,9 @@ test "update badge opens Settings on the update section and keeps the offer" {
     assert s.update_status is .Some(.Available { .. })
 }
 
-test "update badge is hidden without an available release" {
+test "update badge follows the update status" {
     let s = sel_screen()
+    s.filename = "guia-folio.pdf"
     s.viewport = Viewport { width: 1120.0, height: 720.0 }
     let w = ui.Scene.open<Msg>(128u64, 1120.0, 720.0)
     sel_step(mut w, s)
@@ -399,11 +400,6 @@ test "update badge is hidden without an available release" {
     assert w.rect_of(badge) is .None
 
     s.update_status = .Some(UpdateStatus.UpToDate)
-    w.invalidate()
-    sel_step(mut w, s)
-    assert w.rect_of(badge) is .None
-
-    s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
     w.invalidate()
     sel_step(mut w, s)
     assert w.rect_of(badge) is .None
@@ -417,6 +413,94 @@ test "update badge is hidden without an available release" {
     w.invalidate()
     sel_step(mut w, s)
     assert w.rect_of(badge) is .Some(_)
+    let words = badge.child("update_words")
+    assert w.rect_of(words.child("update_badge_label")) is .Some(_)
+    assert w.rect_of(words.child("update_badge_version")) is .Some(_)
+
+    s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .Some(_)
+    assert w.rect_of(words.child("update_badge_label")) is .Some(_)
+    assert w.rect_of(words.child("update_badge_version")) is .None
+
+    s.update_status = .Some(UpdateStatus.Verifying { version: "0.2.0" })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .Some(_)
+    assert w.rect_of(words.child("update_badge_label")) is .Some(_)
+    assert w.rect_of(words.child("update_badge_version")) is .None
+
+    s.update_status = .Some(UpdateStatus.Ready { version: "0.2.0", restart: false })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .Some(_)
+    assert w.rect_of(words.child("update_badge_label")) is .Some(_)
+    assert w.rect_of(words.child("update_badge_version")) is .None
+
+    s.update_status = .Some(UpdateStatus.Ready { version: "0.2.0", restart: true })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .None
+}
+
+test "update badge labels follow progress and ready states" {
+    match update_badge_status(UpdateStatus.Available { version: "0.2.0" }, "0.1.0", Lang.Pt) {
+        .Some(badge) => {
+            assert badge.label == "Nova versão"
+            assert badge.tag == "v0.2.0"
+            assert badge.compact == "v0.2.0"
+            assert !badge.primary
+        },
+        .None => assert false,
+    }
+    match update_badge_status(UpdateStatus.Downloading { version: "0.2.0" }, "0.1.0", Lang.Pt) {
+        .Some(badge) => {
+            assert badge.label == "Baixando v0.2.0…"
+            assert badge.tag == ""
+            assert badge.compact == "v0.2.0"
+            assert !badge.primary
+        },
+        .None => assert false,
+    }
+    match update_badge_status(UpdateStatus.Verifying { version: "0.2.0" }, "0.1.0", Lang.En) {
+        .Some(badge) => {
+            assert badge.label == "Downloading v0.2.0…"
+            assert badge.tag == ""
+            assert badge.compact == "v0.2.0"
+            assert !badge.primary
+        },
+        .None => assert false,
+    }
+    match update_badge_status(UpdateStatus.Ready { version: "0.2.0", restart: false }, "0.1.0", Lang.Pt) {
+        .Some(badge) => {
+            assert badge.label == "Atualiza ao fechar"
+            assert badge.tag == ""
+            assert badge.compact == "Atualiza ao fechar"
+            assert badge.primary
+        },
+        .None => assert false,
+    }
+    match update_badge_status(UpdateStatus.Ready { version: "0.2.0", restart: false }, "0.1.0", Lang.En) {
+        .Some(badge) => {
+            assert badge.label == "Updates on close"
+            assert badge.compact == "Updates on close"
+            assert badge.primary
+        },
+        .None => assert false,
+    }
+    assert update_badge_status(UpdateStatus.Ready { version: "0.2.0", restart: true }, "0.1.0", Lang.En) is .None
+    assert update_badge_status(UpdateStatus.UpToDate, "0.1.0", Lang.En) is .None
+    assert update_badge_status(UpdateStatus.Failed, "0.1.0", Lang.En) is .None
+    assert update_badge_status(UpdateStatus.NoRelease, "0.1.0", Lang.En) is .None
+}
+
+test "update errors are flagged for the danger note" {
+    assert update_is_error(UpdateStatus.Failed)
+    assert update_is_error(UpdateStatus.InstallFailed { version: "0.2.0".clone(), error: UpdateError.Download })
+    assert !update_is_error(UpdateStatus.Available { version: "0.2.0".clone() })
+    assert !update_is_error(UpdateStatus.Downloading { version: "0.2.0".clone() })
+    assert !update_is_error(UpdateStatus.Ready { version: "0.2.0".clone(), restart: false })
 }
 
 test "update badge shrinks to keep the topbar inside a narrow window" {
@@ -510,4 +594,215 @@ test "a failed swap puts the replaced files back" {
         assert read_or_empty("${root}/app/tsuro-app") == "old"
         assert read_or_empty("${root}/app/tsuro-app.bin") == "old"
     }
+}
+
+test "a failed update swap removes the staging directory" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all(install)?
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        std.sys.Fs.make_dir_all("${stage}/old/tsuro-app/blocker")?
+        for name in ["tsuro-app", "tsuro-app.bin"] {
+            std.sys.write_text("${install}/${name}", "old")?
+            std.sys.write_text("${stage}/new/${name}", "new")?
+        }
+        let s = bare_screen()
+        s.install_dir = install.clone()
+        s.update_status = .Some(UpdateStatus.Ready { version: "9.9.9".clone(), restart: false })
+        assert !apply_update(mut s, false)
+        assert s.update_status is .Some(.InstallFailed { error: UpdateError.Install, .. })
+        assert read_or_empty("${install}/tsuro-app") == "old"
+        assert read_or_empty("${install}/tsuro-app.bin") == "old"
+        assert !std.sys.Fs.exists(stage)?
+    }
+}
+
+test "a swap interrupted by a crash is rolled back on startup" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-crash")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        std.sys.Fs.make_dir_all("${install}/assets")?
+        std.sys.write_text("${install}/assets/old", "old asset")?
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new/assets")?
+        std.sys.Fs.make_dir_all("${stage}/old")?
+        std.sys.write_text("${stage}/new/assets/new", "new asset")?
+        std.sys.write_text("${stage}/old/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${install}/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${stage}/old/tsuro-app", "old launcher")?
+        std.sys.write_text("${install}/tsuro-app", "new launcher")?
+        std.sys.write_text("${install}/extra.txt", "new extra")?
+        std.sys.write_text("${stage}/old/VERSION", "0.1.0\n")?
+        std.sys.write_text("${install}/VERSION", "0.2.0\n")?
+        std.sys.write_text("${stage}/swap", "tsuro-app\nVERSION\nassets\nextra.txt\ntsuro-app.bin\n")?
+        recover_update_stages(install)
+        assert read_or_empty("${install}/tsuro-app.bin") == "old bin"
+        assert read_or_empty("${install}/tsuro-app") == "old launcher"
+        assert read_or_empty("${install}/VERSION") == "0.1.0\n"
+        assert read_or_empty("${install}/assets/old") == "old asset"
+        assert !std.sys.Fs.exists("${install}/extra.txt")?
+        assert !std.sys.Fs.exists("${install}/assets/new")?
+        assert !std.sys.Fs.exists(stage)?
+    }
+}
+
+test "stale update stages are swept on startup and live ones stay" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-sweep")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let live = stage_dir(install)
+        std.sys.Fs.make_dir_all("${live}/new")?
+        std.sys.write_text("${live}/new/part", "x")?
+        std.sys.Fs.make_dir_all("${install}/.update-999999999/new")?
+        std.sys.write_text("${install}/.update-999999999/new/part", "x")?
+        recover_update_stages(install)
+        assert std.sys.Fs.exists("${live}/new/part")?
+        assert !std.sys.Fs.exists("${install}/.update-999999999")?
+        std.sys.Fs.remove_tree(live)?
+    }
+}
+
+test "the install lock keeps two swaps from overlapping" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-lock")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        for name in ["tsuro-app", "tsuro-app.bin"] {
+            std.sys.write_text("${install}/${name}", "old")?
+            std.sys.write_text("${stage}/new/${name}", "new")?
+        }
+        let lock = "${install}/.tsurupdf-update.lock"
+        let blocked = try {
+            std.sys.Fs.with_lock(lock, std.os.FlockMode.ExclusiveNonBlocking, || -> bool {
+                swap_install(stage, install)
+            })?
+        } catch { _ => true }
+        assert !blocked
+        assert read_or_empty("${install}/tsuro-app.bin") == "old"
+        assert swap_install(stage, install)
+        assert read_or_empty("${install}/tsuro-app.bin") == "new"
+    }
+}
+
+test "returning to stable needs an install directory" {
+    let s = bare_screen()
+    s.app_version = "0.1.1-nightly.20261224.3"
+    s.install_dir = ""
+    assert !s.can_return_to_stable()
+    s.install_dir = "/opt/tsuru"
+    assert s.can_return_to_stable()
+    s.update_status = .Some(UpdateStatus.Downloading { version: "0.1.0" })
+    assert !s.can_return_to_stable()
+}
+
+test "cancelling a download returns to the offer and clears the stage" {
+    provide { std.sys.Host, tsuro.native.Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-cancel")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        std.sys.write_text("${stage}/new/partial", "x")?
+        let s = bare_screen()
+        s.install_dir = install.clone()
+        s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
+        assert s.update_cancellable()
+        s.cancel_update()
+        match s.update_status {
+            .Some(.Available { version }) => assert version == "0.2.0",
+            _ => assert false,
+        }
+        assert !s.update_cancellable()
+        let job = service_update(mut s, .None)
+        match move job {
+            .None => (),
+            .Some(child) => child.abort(),
+        }
+        assert !s.take_update_cancel()
+        assert !std.sys.Fs.exists(stage)?
+        assert s.update_status is .Some(.Available { .. })
+
+        s.update_status = .Some(UpdateStatus.Ready { version: "0.2.0".clone(), restart: false })
+        s.cancel_update()
+        assert s.update_status is .Some(.Ready { .. })
+        assert !s.take_update_cancel()
+    }
+}
+
+test "a failed recovery journal write holds the automatic restart" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-recovery-r")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.write_text("${root}/blocker", "not a directory")?
+        let bad = std.sys.EnvPatch.new().set("TSURO_RECOVERY", "${root}/blocker/recovery.txt")?
+        provide { std.sys.Env.Overlay(bad) } {
+            let s = bare_screen()
+            s.install_dir = "/opt/tsuru"
+            s.path = "samples/guia-folio.pdf"
+            let rects = Vec.new<sumi.Rect>()
+            rects.push(sumi.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 })
+            if make_mark(0u32, MarkKind.Highlight, 0u64, "quote", move rects) is .Some(mark) { s.marks.push(mark) }
+            s.remember_recovery()
+            service_recovery(mut s)
+            assert !s.recovery_write_ok
+            s.finish_staging("0.2.0")
+            assert !s.update_restart_due()
+        }
+        let good = std.sys.EnvPatch.new().set("TSURO_RECOVERY", "${root}/recovery.txt")?
+        provide { std.sys.Env.Overlay(good) } {
+            let s = bare_screen()
+            s.install_dir = "/opt/tsuru"
+            s.path = "samples/guia-folio.pdf"
+            let rects = Vec.new<sumi.Rect>()
+            rects.push(sumi.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 })
+            if make_mark(0u32, MarkKind.Highlight, 0u64, "quote", move rects) is .Some(mark) { s.marks.push(mark) }
+            s.remember_recovery()
+            service_recovery(mut s)
+            assert s.recovery_write_ok
+            assert read_or_empty("${root}/recovery.txt").contains("samples/guia-folio.pdf")
+            s.finish_staging("0.2.0")
+            assert s.update_restart_due()
+        }
+    }
+}
+
+test "the update section offers cancel while downloading" {
+    let s = sel_screen()
+    s.filename = "guia-folio.pdf"
+    s.install_dir = "/opt/tsuru"
+    s.viewport = Viewport { width: 1120.0, height: 720.0 }
+    s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    s.settings_scroll_update = true
+    let w = ui.Scene.open<Msg>(128u64, 1120.0, 720.0)
+    sel_step(mut w, s)
+    assert scroll_settings_to_update(mut w, mut s)
+    sel_step(mut w, s)
+    let actions = settings_body_id().child("settings_update").child("settings_update_actions")
+    assert w.rect_of(actions.child("settings_cancel_update")) is .Some(_)
+    assert w.rect_of(actions.child("settings_install_update")) is .None
+    app_click(mut w, mut s, actions.child("settings_cancel_update"))
+    match s.update_status {
+        .Some(.Available { version }) => assert version == "0.2.0",
+        _ => assert false,
+    }
+    assert s.take_update_cancel()
+    w.invalidate()
+    sel_step(mut w, s)
+    let available_actions = settings_body_id().child("settings_update").child("settings_update_actions")
+    assert w.rect_of(available_actions.child("settings_cancel_update")) is .None
+    assert w.rect_of(available_actions.child("settings_install_update")) is .Some(_)
 }

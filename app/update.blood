@@ -237,6 +237,50 @@ pub fn update_badge_text(version: str, current: str, lang: Lang) -> (str, str) {
     (prefix, "v${version}")
 }
 
+/// Topbar update indicator content. Offer and progress pills are quiet;
+/// a staged update waiting for close uses the accent fill.
+pub struct UpdateBadge {
+    pub label: str
+    pub tag: str
+    pub compact: str
+    pub primary: bool
+}
+
+pub fn update_badge_status(status: UpdateStatus, current: str, lang: Lang) -> Option<UpdateBadge> {
+    match status {
+        .Available { version } => {
+            let (prefix, tag) = update_badge_text(version, current, lang)
+            let compact = tag.clone()
+            .Some(UpdateBadge { label: prefix, tag, compact, primary: false })
+        },
+        .Downloading { version } => .Some(UpdateBadge {
+            label: "${lang.pick("Baixando", "Downloading")} v${version}…",
+            tag: "".clone(),
+            compact: "v${version}",
+            primary: false,
+        }),
+        .Verifying { version } => .Some(UpdateBadge {
+            label: "${lang.pick("Baixando", "Downloading")} v${version}…",
+            tag: "".clone(),
+            compact: "v${version}",
+            primary: false,
+        }),
+        .Ready { restart: true, .. } => .None,
+        .Ready { .. } => .Some(UpdateBadge {
+            label: lang.pick("Atualiza ao fechar", "Updates on close"),
+            tag: "".clone(),
+            compact: lang.pick("Atualiza ao fechar", "Updates on close"),
+            primary: true,
+        }),
+        _ => .None,
+    }
+}
+
+/// Failure states that paint the Settings note in the danger role.
+pub fn update_is_error(status: UpdateStatus) -> bool {
+    status is .Failed | .InstallFailed { .. }
+}
+
 pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
     match error {
         UpdateError.Unsupported => lang.pick(
@@ -257,11 +301,17 @@ pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
     }
 }
 
-pub fn update_message(status: UpdateStatus, lang: Lang) -> str {
+/// Update result text. `installable` is true when the running build can
+/// download and install the offer, so it omits the releases URL.
+pub fn update_message(status: UpdateStatus, lang: Lang, installable: bool) -> str {
     match status {
         .Requested | .Checking => lang.pick("Verificando…", "Checking…"),
         .UpToDate => lang.pick("O TsuruPDF está atualizado.", "TsuruPDF is up to date."),
-        .Available { version } => "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível em", "is available at")} ${RELEASES_PAGE}",
+        .Available { version } => if installable {
+            "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível.", "is available.")}"
+        } else {
+            "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível em", "is available at")} ${RELEASES_PAGE}"
+        },
         .NoRelease => lang.pick("Nenhuma versão publicada ainda.", "No release published yet."),
         .Failed => lang.pick("Não foi possível verificar a atualização.", "Could not check for updates."),
         .Downloading { version } => "${lang.pick("Baixando a versão", "Downloading version")} ${version}…",
@@ -339,6 +389,37 @@ pub fn Screen.request_install(mut s: Screen) {
     s.dirty = true
 }
 
+/// A download or verification can be cancelled back to the offer.
+pub fn Screen.update_cancellable(s: Screen) -> bool {
+    match s.update_status {
+        .Some(status) => status is .Downloading { .. } | .Verifying { .. },
+        .None => false,
+    }
+}
+
+pub fn Screen.cancel_update(mut s: Screen) {
+    let .Some(status) = s.update_status else { return }
+    let version = match status {
+        .Downloading { version } => version.clone(),
+        .Verifying { version } => version.clone(),
+        _ => return,
+    }
+    s.update_status = .Some(UpdateStatus.Available { version })
+    s.update_cancel_request = true
+    s.dirty = true
+}
+
+pub fn Screen.take_update_cancel(mut s: Screen) -> bool {
+    let was = s.update_cancel_request
+    s.update_cancel_request = false
+    was
+}
+
+/// Whether a nightly build can offer the stable channel and install it.
+pub fn Screen.can_return_to_stable(s: Screen) -> bool {
+    is_nightly_version(s.app_version) && !s.install_dir.is_empty() && !s.update_busy()
+}
+
 pub fn Screen.finish_update_check(mut s: Screen, reply: tsuro.native.ReleaseReply) {
     if reply is tsuro.native.ReleaseReply.Running { return }
     s.update_status = .Some(update_status(reply, s.app_version))
@@ -367,9 +448,13 @@ fn Screen.other_tabs_marked(s: Screen) -> bool {
 /// for the window to close: a restart must not drop unsaved marks, a note being
 /// typed or a print job being set up.
 pub fn Screen.finish_staging(mut s: Screen, version: str) {
-    let restart = !s.note_open && !s.print_open && !s.other_tabs_marked()
+    let marks_safe = s.marks.is_empty() || s.recovery_write_ok
+    let restart = !s.note_open && !s.print_open && !s.other_tabs_marked() && marks_safe
     let status = UpdateStatus.Ready { version: version.clone(), restart }
-    if !restart { s.note_status(update_message(UpdateStatus.Ready { version: version.clone(), restart }, s.lang)) }
+    if !restart {
+        let message = update_message(UpdateStatus.Ready { version: version.clone(), restart }, s.lang, !s.install_dir.is_empty())
+        s.note_status(message)
+    }
     s.update_status = .Some(status)
     s.dirty = true
 }

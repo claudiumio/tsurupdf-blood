@@ -8,6 +8,7 @@ fn empty_icons() -> Icons {
         sign: ui.ImageId.none(),
         more: ui.ImageId.none(),
         update: ui.ImageId.none(),
+        update_restart: ui.ImageId.none(),
         prev: ui.ImageId.none(),
         next: ui.ImageId.none(),
         zoom_out: ui.ImageId.none(),

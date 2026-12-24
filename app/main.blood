@@ -40,6 +40,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     screen.mark_color = parse_color_pref(prefs_raw)
     screen.channel_pref = parse_channel_pref(prefs_raw)
     screen.install_dir = running_install_dir()
+    recover_update_stages(screen.install_dir)
     screen.app_version = installed_version(screen.install_dir)
     screen.request_startup_update_check()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
@@ -131,6 +132,7 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
         more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
         update: upload_icon(mut sh, "download", roles.accent, ICON_PX),
+        update_restart: upload_icon(mut sh, "refresh", roles.accent_contrast, ICON_PX),
         continuous: upload_icon(mut sh, "continuous", roles.label_2, ICON_PX),
         page_single: upload_icon(mut sh, "page-single", roles.label_2, ICON_PX),
         prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
@@ -384,13 +386,21 @@ fn read_recovery() -> str needs { std.sys.Fs, std.sys.Env } {
     text
 }
 
-/// Persists or clears the unsaved-marks recovery journal.
+/// Persists or clears the unsaved-marks recovery journal, remembering whether
+/// the last write succeeded so the updater does not restart over unsaved marks.
 fn service_recovery(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
     let .Some(text) = s.take_recovery_request() else { return }
     let path = recovery_path()
     let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
-    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
-    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+    let made = try { std.sys.Fs.make_dir_all(dir)?
+        true } catch { _ => false }
+    if !made {
+        s.recovery_write_ok = false
+        return
+    }
+    let written = try { std.sys.write_text(path, text)?
+        true } catch { _ => false }
+    s.recovery_write_ok = written
 }
 
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.

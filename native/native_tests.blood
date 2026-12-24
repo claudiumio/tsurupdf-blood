@@ -7,6 +7,20 @@ test "parse_printers splits default flag and keeps order" {
     assert listing.default_index == 1u64
 }
 
+test "sha256_file streams a file larger than one hash block" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-sha")?
+        defer tmp.close_quiet()
+        let path = "${tmp.path()}/blob.bin"
+        let chunk = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let bytes = std.bytes.Bytes.with_capacity(200000u64)
+        for _ in 0..2000u64 { bytes.push_str(chunk) }
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+        assert sha256_file(path) == .Some("2287d207f24a941ff3b56c04c8a25ad56b63e3023207b3bb5b4ac0c9869d74be".clone())
+        assert sha256_file("${tmp.path()}/missing.bin") is .None
+    }
+}
+
 test "parse_printers handles empty, malformed and missing default lines" {
     assert parse_printers("").names.is_empty()
     let listing = parse_printers("lixo\n0\tA\n0\tB\n1\tC\n")

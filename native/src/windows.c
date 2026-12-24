@@ -69,6 +69,13 @@ int tsuro_native_sha256(const unsigned char *data, size_t len, unsigned char *ou
     return -1;
 }
 
+int tsuro_native_sha256_file(const unsigned char *path, size_t path_len, unsigned char *out, size_t out_cap) {
+    (void)path;
+    (void)path_len;
+    put_text(out, out_cap, "");
+    return -1;
+}
+
 int tsuro_native_set_default_reader(void) {
     HINSTANCE r = ShellExecuteA(NULL, "open", "ms-settings:defaultapps", NULL, NULL,
                                 SW_SHOWNORMAL);

@@ -261,14 +261,16 @@ test "release versions parse and compare numerically" {
 
 test "update messages localize each outcome" {
     let newer = update_status(tsuro.native.ReleaseReply.Published { tag: "v0.2.0" }, "0.1.0")
-    assert update_message(newer, Lang.Pt) == "Versão 0.2.0 disponível em github.com/claudiumio/tsurupdf-blood/releases"
-    assert update_message(newer, Lang.En) == "Version 0.2.0 is available at github.com/claudiumio/tsurupdf-blood/releases"
-    assert update_message(UpdateStatus.UpToDate, Lang.Pt) == "O TsuruPDF está atualizado."
-    assert update_message(UpdateStatus.UpToDate, Lang.En) == "TsuruPDF is up to date."
-    assert update_message(UpdateStatus.NoRelease, Lang.Pt) == "Nenhuma versão publicada ainda."
-    assert update_message(UpdateStatus.NoRelease, Lang.En) == "No release published yet."
-    assert update_message(UpdateStatus.Failed, Lang.Pt) == "Não foi possível verificar a atualização."
-    assert update_message(UpdateStatus.Failed, Lang.En) == "Could not check for updates."
+    assert update_message(newer, Lang.Pt, false) == "Versão 0.2.0 disponível em github.com/claudiumio/tsurupdf-blood/releases"
+    assert update_message(newer, Lang.En, false) == "Version 0.2.0 is available at github.com/claudiumio/tsurupdf-blood/releases"
+    assert update_message(newer, Lang.Pt, true) == "Versão 0.2.0 disponível."
+    assert update_message(newer, Lang.En, true) == "Version 0.2.0 is available."
+    assert update_message(UpdateStatus.UpToDate, Lang.Pt, true) == "O TsuruPDF está atualizado."
+    assert update_message(UpdateStatus.UpToDate, Lang.En, true) == "TsuruPDF is up to date."
+    assert update_message(UpdateStatus.NoRelease, Lang.Pt, true) == "Nenhuma versão publicada ainda."
+    assert update_message(UpdateStatus.NoRelease, Lang.En, true) == "No release published yet."
+    assert update_message(UpdateStatus.Failed, Lang.Pt, true) == "Não foi possível verificar a atualização."
+    assert update_message(UpdateStatus.Failed, Lang.En, true) == "Could not check for updates."
 }
 
 test "settings update row requests a check once and shows the outcome" {
