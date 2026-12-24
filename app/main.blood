@@ -28,6 +28,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
+    screen.positions = parse_positions(read_positions())
     let prefs_raw = read_prefs()
     screen.apply_theme(parse_prefs(prefs_raw) is ThemePref.Light)
     screen.mark_color = parse_color_pref(prefs_raw)
@@ -43,6 +44,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         service_save(mut screen)
         service_export(mut screen)
         service_recents(mut screen)
+        service_positions(mut screen)
         service_theme(mut sh, mut screen)
         service_title(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -189,6 +191,30 @@ fn unique_save_target(path: str) -> str needs { std.sys.Fs } {
     out
 }
 
+/// `$TSURO_POSITIONS`, else `~/.local/share/tsurupdf/positions.txt`.
+fn positions_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_POSITIONS")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "positions.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/positions.txt")
+}
+
+fn read_positions() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = positions_path()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+    text
+}
+
+/// Persists the reading positions file after page or zoom changes.
+fn service_positions(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(text) = s.take_positions_request() else { return }
+    let path = positions_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+}
+
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
 fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
     let out = path.clone()
@@ -278,6 +304,7 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
     s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
     s.path = path.clone()
+    s.restore_reading(path)
     s.note_recent(path)
     .None
 }

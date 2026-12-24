@@ -31,3 +31,16 @@ pub fn Zoom.factor(z: Zoom, avail: Viewport, media: MediaBox) -> f32 {
 pub fn Zoom.scale(z: Zoom, viewport: Viewport, media: MediaBox) -> Scale {
     Scale.from_factor(z.factor(viewport, media))
 }
+
+/// True when two zoom modes resolve to the same state (manual factors compared numerically).
+pub fn zoom_same(a: Zoom, b: Zoom) -> bool {
+    match a {
+        .Page => b is Zoom.Page,
+        .Width => b is Zoom.Width,
+        .Open => b is Zoom.Open,
+        .Manual(fa) => match b {
+            .Manual(fb) => (fa.get() - fb.get()).abs() < 0.0001,
+            _ => false,
+        },
+    }
+}

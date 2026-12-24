@@ -1,0 +1,145 @@
+namespace tsuro
+
+// Reading positions per document path, newest first, stored as
+// `<page>\t<zoom>\t<escaped path>` lines. The filesystem lives in main.blood;
+// path is the only identity (std.sys.Fs exposes no mtime or size).
+
+pub const POSITIONS_CAP: u64 = 50
+
+pub struct ReadingPos {
+    pub path: str
+    pub page: u64
+    pub zoom: str
+}
+
+/// `Zoom` as a stored token: page, width, open or a decimal factor.
+pub fn zoom_token(z: Zoom) -> str {
+    match z {
+        .Page => "page".clone(),
+        .Width => "width".clone(),
+        .Open => "open".clone(),
+        .Manual(f) => factor_token(f.get()),
+    }
+}
+
+fn factor_token(raw: f32) -> str {
+    let clamped = ZoomFactor.new(raw).get()
+    let milli = (clamped * 1000.0).round().to_i64()
+    let whole = milli / 1000i64
+    let frac = milli % 1000i64
+    let out = ""
+    std.text.push_i64(mut out, whole)
+    if frac > 0i64 {
+        let d1 = frac / 100i64
+        let d2 = (frac / 10i64) % 10i64
+        let d3 = frac % 10i64
+        out.push(".")
+        std.text.push_i64(mut out, d1)
+        if d2 > 0i64 || d3 > 0i64 {
+            std.text.push_i64(mut out, d2)
+            if d3 > 0i64 { std.text.push_i64(mut out, d3) }
+        }
+    }
+    out
+}
+
+pub fn parse_zoom(token: str) -> Option<Zoom> {
+    if token == "page" { return .Some(Zoom.Page) }
+    if token == "width" { return .Some(Zoom.Width) }
+    if token == "open" { return .Some(Zoom.Open) }
+    let raw = try { std.num.parse_f64(token)? } catch { _ => return .None }
+    if !(raw > 0.0) { return .None }
+    let f = raw.to_f32()
+    if !std.f32.is_finite(f) { return .None }
+    .Some(Zoom.Manual(ZoomFactor.new(f)))
+}
+
+fn escape_pos_path(path: str) -> str {
+    let out = ""
+    for c in path.chars() {
+        if c == 92u32 {
+            out.push("\\\\")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if c == 10u32 {
+            out.push("\\n")
+        } else {
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    out
+}
+
+fn unescape_pos_path(raw: str) -> str {
+    let out = ""
+    let escaped = false
+    for c in raw.chars() {
+        if escaped {
+            if c == 110u32 {
+                std.text.push_char(mut out, std.text.Char(10u32))
+            } else if c == 116u32 {
+                std.text.push_char(mut out, std.text.Char(9u32))
+            } else if c == 92u32 {
+                std.text.push_char(mut out, std.text.Char(92u32))
+            } else {
+                std.text.push_char(mut out, std.text.Char(c))
+            }
+            escaped = false
+        } else if c == 92u32 {
+            escaped = true
+        } else {
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    if escaped { std.text.push_char(mut out, std.text.Char(92u32)) }
+    out
+}
+
+/// Parses the positions file; malformed lines are skipped, never an error.
+pub fn parse_positions(text: str) -> Vec<ReadingPos> {
+    let out = Vec.new<ReadingPos>()
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        if fields.len() != 3u64 { continue }
+        let page = try { std.num.parse_u64(fields[0u64].trim())? } catch { _ => continue }
+        let .Some(zoom) = parse_zoom(fields[1u64].trim()) else { continue }
+        let path = unescape_pos_path(fields[2u64])
+        if path.is_empty() { continue }
+        out.push(ReadingPos { path, page, zoom: zoom_token(zoom) })
+    }
+    out
+}
+
+pub fn positions_text(positions: Vec<ReadingPos>) -> str {
+    let out = ""
+    let n = std.num.min(positions.len(), POSITIONS_CAP)
+    for i in 0..n {
+        if i > 0u64 { out.push("\n") }
+        let p = positions[i]
+        out.push("${p.page}\t${p.zoom}\t${escape_pos_path(p.path)}")
+    }
+    out
+}
+
+/// Newest first, one entry per path, capped at `POSITIONS_CAP`.
+pub fn push_position(positions: Vec<ReadingPos>, pos: ReadingPos) -> Vec<ReadingPos> {
+    let out = Vec.new<ReadingPos>()
+    out.push(ReadingPos { path: pos.path.clone(), page: pos.page, zoom: pos.zoom.clone() })
+    for i in 0..positions.len() {
+        let p = positions[i]
+        if p.path == pos.path { continue }
+        if out.len() >= POSITIONS_CAP { break }
+        out.push(ReadingPos { path: p.path.clone(), page: p.page, zoom: p.zoom.clone() })
+    }
+    out
+}
+
+pub fn lookup_position(positions: Vec<ReadingPos>, path: str) -> Option<ReadingPos> {
+    for p in positions {
+        if p.path == path {
+            return .Some(ReadingPos { path: p.path.clone(), page: p.page, zoom: p.zoom.clone() })
+        }
+    }
+    .None
+}

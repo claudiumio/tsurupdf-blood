@@ -1,0 +1,113 @@
+namespace tsuro
+
+fn pos_entry(path: str, page: u64, zoom: str) -> ReadingPos {
+    ReadingPos { path: path.clone(), page, zoom: zoom.clone() }
+}
+
+test "position zoom tokens roundtrip numeric and mode zooms" {
+    assert zoom_token(Zoom.Page) == "page"
+    assert zoom_token(Zoom.Width) == "width"
+    assert zoom_token(Zoom.Open) == "open"
+    match parse_zoom("page") {
+        .Some(z) => assert zoom_same(z, Zoom.Page),
+        .None => assert false,
+    }
+    match parse_zoom("width") {
+        .Some(z) => assert zoom_same(z, Zoom.Width),
+        .None => assert false,
+    }
+    match parse_zoom("open") {
+        .Some(z) => assert zoom_same(z, Zoom.Open),
+        .None => assert false,
+    }
+    assert parse_zoom("nada") is .None
+    assert parse_zoom("-1") is .None
+    assert parse_zoom("0") is .None
+    assert zoom_token(Zoom.Manual(ZoomFactor.new(1.25))) == "1.25"
+    assert zoom_token(Zoom.Manual(ZoomFactor.new(2.0))) == "2"
+    assert zoom_token(Zoom.Manual(ZoomFactor.new(0.5))) == "0.5"
+    match parse_zoom("1.25") {
+        .Some(Zoom.Manual(f)) => assert (f.get() - 1.25).abs() < 0.001,
+        _ => assert false,
+    }
+    match parse_zoom("2") {
+        .Some(z) => assert zoom_same(z, Zoom.Manual(ZoomFactor.new(2.0))),
+        .None => assert false,
+    }
+    assert !zoom_same(Zoom.Page, Zoom.Width)
+    assert zoom_same(Zoom.Page, Zoom.Page)
+}
+
+test "positions file escapes paths, skips malformed lines and caps newest first" {
+    let entries = Vec.new<ReadingPos>()
+    entries.push(pos_entry("/docs/guia.pdf", 2u64, "width"))
+    entries.push(pos_entry("/docs/a\tb\nc\\d.pdf", 0u64, "1.25"))
+    let text = positions_text(entries)
+    assert text == "2\twidth\t/docs/guia.pdf\n0\t1.25\t/docs/a\\tb\\nc\\\\d.pdf"
+    let parsed = parse_positions("${text}\nbad line\n1\tzoom\t/x.pdf\tnope\n5\tpage\t\n")
+    assert parsed.len() == 2u64
+    assert parsed[0u64].path == "/docs/guia.pdf" && parsed[0u64].page == 2u64 && parsed[0u64].zoom == "width"
+    assert parsed[1u64].path == "/docs/a\tb\nc\\d.pdf" && parsed[1u64].page == 0u64 && parsed[1u64].zoom == "1.25"
+
+    let pushed = push_position(parsed, pos_entry("/docs/guia.pdf", 4u64, "page"))
+    assert pushed.len() == 2u64
+    assert pushed[0u64].path == "/docs/guia.pdf" && pushed[0u64].page == 4u64 && pushed[0u64].zoom == "page"
+    assert pushed[1u64].path == "/docs/a\tb\nc\\d.pdf"
+    match lookup_position(pushed, "/docs/guia.pdf") {
+        .Some(p) => assert p.page == 4u64 && p.zoom == "page",
+        .None => assert false,
+    }
+    assert lookup_position(pushed, "/nope.pdf") is .None
+
+    let many = Vec.new<ReadingPos>()
+    for i in 0..POSITIONS_CAP + 5u64 {
+        many.push(pos_entry("/docs/doc${i}.pdf", i, "page"))
+    }
+    assert parse_positions(positions_text(many)).len() == POSITIONS_CAP
+    let capped = push_position(many, pos_entry("/docs/new.pdf", 0u64, "page"))
+    assert capped.len() == POSITIONS_CAP && capped[0u64].path == "/docs/new.pdf"
+}
+
+test "restore reading applies stored page and zoom and history walks back and forward" {
+    let s = sel_screen()
+    s.pages = 3u64
+    s.path = "/docs/guia.pdf".clone()
+    s.positions = parse_positions("2\twidth\t/docs/guia.pdf")
+    s.restore_reading("/docs/guia.pdf")
+    assert s.page.index() == 2u32 && s.zoom is Zoom.Width
+    match s.take_positions_request() {
+        .Some(raw) => assert raw == "2\twidth\t/docs/guia.pdf",
+        .None => assert false,
+    }
+
+    s.go_page(PageNo.first())
+    assert s.page.index() == 0u32
+    match s.take_positions_request() {
+        .Some(raw) => assert raw.starts_with("0\twidth\t/docs/guia.pdf"),
+        .None => assert false,
+    }
+
+    s.history_back()
+    assert s.page.index() == 2u32 && s.zoom is Zoom.Width
+    s.history_forward()
+    assert s.page.index() == 0u32 && s.zoom is Zoom.Width
+    s.history_forward()
+    assert s.page.index() == 0u32
+
+    s.go_zoom(Zoom.Page)
+    s.go_zoom(Zoom.Page)
+    assert s.history.len() == 3u64
+    s.history_back()
+    assert s.zoom is Zoom.Width && s.page.index() == 0u32
+    s.history_back()
+    assert s.page.index() == 2u32 && s.zoom is Zoom.Width
+    s.history_back()
+    assert s.page.index() == 2u32 && s.zoom is Zoom.Width
+
+    s.go_page(PageNo.from_index(1))
+    assert s.history.len() == 2u64 && s.page.index() == 1u32
+    s.history_back()
+    assert s.page.index() == 2u32
+    s.history_forward()
+    assert s.page.index() == 1u32
+}

@@ -35,6 +35,7 @@ const MARK_TEXT_CAP: u64 = 240u64
 const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
+const HISTORY_CAP: u64 = 64
 
 pub enum Msg {
     Open
@@ -73,6 +74,8 @@ pub enum Msg {
     NextPage
     FirstPage
     LastPage
+    HistoryBack
+    HistoryForward
     ZoomIn
     ZoomOut
     FitPage
@@ -102,6 +105,12 @@ pub struct Icons {
     pub strike: ui.ImageId
     pub save_copy: ui.ImageId
     pub theme: ui.ImageId
+}
+
+@derive(Copy)
+pub struct NavSpot {
+    pub page: u32,
+    pub zoom: Zoom,
 }
 
 pub struct Screen {
@@ -159,6 +168,10 @@ pub struct Screen {
     side_tab: u64
     thumbs: Vec<Thumb>
     outline: Vec<sumi.OutlineItem>
+    positions: Vec<ReadingPos>
+    positions_request: Option<str>
+    history: Vec<NavSpot>
+    history_at: u64
 }
 
 pub fn Screen.new(
@@ -220,6 +233,10 @@ pub fn Screen.new(
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
         outline: Vec.new<sumi.OutlineItem>(),
+        positions: Vec.new<ReadingPos>(),
+        positions_request: .None,
+        history: Vec.new<NavSpot>(),
+        history_at: 0u64,
     }
 }
 
@@ -235,20 +252,109 @@ pub fn Screen.take_dirty(mut s: Screen) -> bool {
     was
 }
 
-/// Request a page change; clamped and ignored when it lands on the current page.
+/// Request a page change; clamped, ignored on the current page, records history and position.
 pub fn Screen.go_page(mut s: Screen, target: PageNo) {
     let next = clamp_page(target, s.page_count())
     if next != s.page {
         s.page = next
         s.clear_selection()
         s.dirty = true
+        s.push_history()
+        s.remember_position()
     }
 }
 
 /// Request a zoom mode change; the main loop re-renders only when the scale differs.
 pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
+    let changed = !zoom_same(s.zoom, zoom)
     s.zoom = zoom
     s.dirty = true
+    if changed {
+        s.push_history()
+        s.remember_position()
+    }
+}
+
+fn nav_spot_same(a: NavSpot, b: NavSpot) -> bool {
+    a.page == b.page && zoom_same(a.zoom, b.zoom)
+}
+
+/// Records the current page and zoom, dropping any forward history.
+fn Screen.push_history(mut s: Screen) {
+    let spot = NavSpot { page: s.page.index(), zoom: s.zoom }
+    let kept = Vec.new<NavSpot>()
+    let limit = std.num.min(s.history_at + 1u64, s.history.len())
+    for i in 0..limit { kept.push(s.history[i]) }
+    if kept.len() > 0u64 && nav_spot_same(kept[kept.len() - 1u64], spot) {
+        let n = kept.len()
+        s.history = kept
+        s.history_at = n - 1u64
+        return
+    }
+    kept.push(spot)
+    if kept.len() > HISTORY_CAP {
+        let trimmed = Vec.new<NavSpot>()
+        for i in (kept.len() - HISTORY_CAP)..kept.len() { trimmed.push(kept[i]) }
+        s.history = trimmed
+    } else {
+        s.history = kept
+    }
+    s.history_at = s.history.len() - 1u64
+}
+
+/// Persists the current page and zoom for the open document.
+pub fn Screen.remember_position(mut s: Screen) {
+    if s.path.is_empty() { return }
+    let pos = ReadingPos {
+        path: s.path.clone(),
+        page: s.page.index().to_u64(),
+        zoom: zoom_token(s.zoom),
+    }
+    s.positions = push_position(s.positions, pos)
+    s.positions_request = .Some(positions_text(s.positions))
+}
+
+pub fn Screen.take_positions_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.positions_request, .None)
+}
+
+/// Applies a stored reading position for `path`, if any, and starts a fresh history.
+pub fn Screen.restore_reading(mut s: Screen, path: str) {
+    s.history = Vec.new<NavSpot>()
+    s.history_at = 0u64
+    match lookup_position(s.positions, path) {
+        .Some(pos) => {
+            s.page = clamp_page(PageNo.from_index(pos.page.to_u32()), s.page_count())
+            if parse_zoom(pos.zoom) is .Some(zoom) { s.zoom = zoom }
+        },
+        .None => (),
+    }
+    s.push_history()
+    s.remember_position()
+}
+
+pub fn Screen.history_back(mut s: Screen) {
+    if s.history_at == 0u64 { return }
+    s.history_at = s.history_at - 1u64
+    s.apply_history_spot()
+}
+
+pub fn Screen.history_forward(mut s: Screen) {
+    if s.history_at + 1u64 >= s.history.len() { return }
+    s.history_at = s.history_at + 1u64
+    s.apply_history_spot()
+}
+
+fn Screen.apply_history_spot(mut s: Screen) {
+    if s.history_at >= s.history.len() { return }
+    let spot = s.history[s.history_at]
+    let next = clamp_page(PageNo.from_index(spot.page), s.page_count())
+    let moved = next != s.page
+    s.page = next
+    s.zoom = spot.zoom
+    if moved { s.clear_selection() }
+    s.invalidate_render()
+    s.remember_position()
 }
 
 impl ui.App<Msg> for Screen {
@@ -268,6 +374,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NextPage => s.go_page(step_page(s.page, 1i64, count)),
         .FirstPage => s.go_page(PageNo.first()),
         .LastPage => s.go_page(last_page(count)),
+        .HistoryBack => s.history_back(),
+        .HistoryForward => s.history_forward(),
         .ZoomIn => {
             let current = if s.factor > 0.0 { s.factor } else { 1.0 }
             s.go_zoom(Zoom.Manual(zoom_in(current)))
@@ -658,6 +766,8 @@ pub fn Screen.adopt_document(
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
     s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
+    s.history = Vec.new<NavSpot>()
+    s.history_at = 0u64
     s.error = .None
     if s.open_dialog { s.close_picker() }
     s.pending_open = .None
@@ -697,6 +807,7 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     let cmd = ui.Mods { cmd: true }
     let ctrl = ui.Mods { ctrl: true }
     let shift = ui.Mods { shift: true }
+    let opt = ui.Mods { opt: true }
     v.key(ui.KeyIn.Char { ch: 111u32 }, cmd, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 111u32 }, ctrl, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.Find)
@@ -742,6 +853,12 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.PageDown, plain, Msg.NextPage)
     v.key(ui.KeyIn.Home, plain, Msg.FirstPage)
     v.key(ui.KeyIn.End, plain, Msg.LastPage)
+    v.key(ui.KeyIn.Left, opt, Msg.HistoryBack)
+    v.key(ui.KeyIn.Right, opt, Msg.HistoryForward)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, cmd, Msg.HistoryBack)
+    v.key(ui.KeyIn.Char { ch: 93u32 }, cmd, Msg.HistoryForward)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ctrl, Msg.HistoryBack)
+    v.key(ui.KeyIn.Char { ch: 93u32 }, ctrl, Msg.HistoryForward)
     v.key(ui.KeyIn.Char { ch: 45u32 }, plain, Msg.ZoomOut)
     v.key(ui.KeyIn.Char { ch: 43u32 }, plain, Msg.ZoomIn)
     v.key(ui.KeyIn.Char { ch: 61u32 }, plain, Msg.ZoomIn)
