@@ -86,3 +86,420 @@ test "cmd-k palette navigates by page, rotates from a clicked row and closes on 
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
     assert !s.palette_open
 }
+
+fn pal_pages_doc(texts: Vec<str>) -> Vec<u8> {
+    let n = texts.len()
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    let kids = ""
+    for i in 0..n { kids = "${kids}${i + 3u64} 0 R " }
+    objs.push(sel_obj("<< /Type /Pages /Kids [${kids}] /Count ${n} >>"))
+    let font_id = 3u64 + n
+    let contents_id = font_id + 1u64
+    for i in 0..n {
+        objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 ${font_id} 0 R >> >> /Contents ${contents_id + i} 0 R >>"))
+    }
+    objs.push(sel_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    for i in 0..n {
+        let content = "BT /F1 12 Tf 10 160 Td (${texts[i]}) Tj ET"
+        objs.push(sel_stream(std.bytes.of_str(content).view_of()))
+    }
+    sel_pdf(objs)
+}
+
+fn pal_mark(page: u32, kind: MarkKind, text: str, note: Option<str>) -> Mark {
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 10.0, y: 10.0, w: 30.0, h: 12.0 })
+    Mark {
+        page,
+        kind,
+        color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 90u8 },
+        text: text.clone(),
+        note: note.clone(),
+        rects,
+    }
+}
+
+fn pal_find_item(items: Vec<PaletteItem>, label: str, detail: str) -> i64 {
+    for i in 0..items.len() {
+        if items[i].label == label && items[i].detail == detail { return i.to_i64() }
+    }
+    -1i64
+}
+
+test "palette match scores substring before subsequence and folds accents" {
+    assert palette_match("zoom", "Aumentar zoom") is .Some(0u8)
+    assert palette_match("zm", "Aumentar zoom") is .Some(1u8)
+    assert palette_match("zzz", "Aumentar zoom") is .None
+    assert palette_match("  PAGINA ", "Próxima página") is .Some(0u8)
+    assert palette_match("pgina", "página") is .Some(1u8)
+    assert palette_match("acao", "Marcação") is .Some(0u8)
+    assert palette_match("", "qualquer") is .Some(0u8)
+}
+
+test "palette doc hits list page excerpts and map occurrences" {
+    let texts = Vec.new<str>()
+    texts.push("alpha beta alpha".clone())
+    texts.push("alpha gamma".clone())
+    let doc = pal_pages_doc(texts)
+    let items = build_palette_doc(
+        "alpha",
+        doc.view_of(),
+        2u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        Vec.new<Mark>(),
+        Lang.Pt,
+    )
+    let seen0 = false
+    let seen1 = false
+    let seen2 = false
+    let hits = 0u64
+    for item in items {
+        match item.action {
+            .DocHit { page, occurrence } => {
+                hits = hits + 1u64
+                if page == 0u32 && occurrence == 0u64 {
+                    seen0 = true
+                    assert item.label == "alpha beta alpha"
+                    assert item.detail == "Texto · p.1"
+                }
+                if page == 0u32 && occurrence == 1u64 { seen1 = true }
+                if page == 1u32 && occurrence == 0u64 {
+                    seen2 = true
+                    assert item.label == "alpha gamma"
+                    assert item.detail == "Texto · p.2"
+                }
+            },
+            _ => (),
+        }
+    }
+    assert hits == 3u64 && seen0 && seen1 && seen2
+
+    let long_text = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx alpha yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    let single = Vec.new<str>()
+    single.push(long_text.clone())
+    let long_doc = pal_pages_doc(single)
+    let long_items = build_palette_doc(
+        "alpha",
+        long_doc.view_of(),
+        1u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        Vec.new<Mark>(),
+        Lang.Pt,
+    )
+    let excerpt = ""
+    for item in long_items {
+        if item.action is PaletteAction.DocHit { excerpt = item.label.clone() }
+    }
+    assert excerpt.starts_with("…") && excerpt.ends_with("…")
+    assert excerpt.contains("alpha") && excerpt.contains("xxxxxxxxxx") && excerpt.contains("yyyyyyyyyy")
+}
+
+test "palette doc hits cap per source and annotations match by text or note" {
+    let texts = Vec.new<str>()
+    let repeated = ""
+    for _ in 0..30 { repeated = "${repeated}ab " }
+    texts.push(repeated)
+    let doc = pal_pages_doc(texts)
+    let capped = build_palette_doc(
+        "ab",
+        doc.view_of(),
+        1u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        Vec.new<Mark>(),
+        Lang.Pt,
+    )
+    let doc_hits = 0u64
+    for item in capped {
+        if item.action is PaletteAction.DocHit { doc_hits = doc_hits + 1u64 }
+    }
+    assert doc_hits == 25u64
+
+    let marks = Vec.new<Mark>()
+    marks.push(pal_mark(0u32, MarkKind.Highlight, "Alpha", .None))
+    marks.push(pal_mark(1u32, MarkKind.Note, "alpha beta", .Some("Rever anexo")))
+    marks.push(pal_mark(0u32, MarkKind.Underline, "Other", .Some("nota alpha")))
+    marks.push(pal_mark(0u32, MarkKind.Highlight, "", .None))
+    let empty = Vec.new<u8>()
+    let items = build_palette_doc(
+        "alpha",
+        empty.view_of(),
+        2u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        marks,
+        Lang.Pt,
+    )
+    let got = 0u64
+    let got0 = false
+    let got1 = false
+    let got2 = false
+    for item in items {
+        match item.action {
+            .AnnotHit { index, page } => {
+                got = got + 1u64
+                if index == 0u64 {
+                    got0 = true
+                    assert page == 0u32 && item.label == "Alpha" && item.detail == "Destaque · 1"
+                }
+                if index == 1u64 {
+                    got1 = true
+                    assert page == 1u32 && item.label == "Rever anexo" && item.detail == "Nota · 2"
+                }
+                if index == 2u64 {
+                    got2 = true
+                    assert page == 0u32 && item.label == "nota alpha" && item.detail == "Sublinhado · 1"
+                }
+            },
+            _ => (),
+        }
+    }
+    assert got == 3u64 && got0 && got1 && got2
+
+    let by_note = build_palette_doc(
+        "anexo",
+        empty.view_of(),
+        2u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        marks,
+        Lang.Pt,
+    )
+    let note_hits = 0u64
+    for item in by_note {
+        match item.action {
+            .AnnotHit { index, page } => {
+                note_hits = note_hits + 1u64
+                assert index == 1u64 && page == 1u32
+                assert item.label == "Rever anexo" && item.detail == "Nota · 2"
+            },
+            _ => (),
+        }
+    }
+    assert note_hits == 1u64
+
+    let all_marks = build_palette_doc(
+        "",
+        empty.view_of(),
+        2u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        marks,
+        Lang.Pt,
+    )
+    let bare = false
+    let all_notes = 0u64
+    for item in all_marks {
+        match item.action {
+            .AnnotHit { index, .. } => {
+                all_notes = all_notes + 1u64
+                if index == 3u64 {
+                    bare = true
+                    assert item.label == "Destaque · 1" && item.detail.is_empty()
+                }
+            },
+            _ => (),
+        }
+    }
+    assert all_notes == 4u64 && bare
+
+    let many = Vec.new<Mark>()
+    for _ in 0..30 { many.push(pal_mark(0u32, MarkKind.Highlight, "nota", .None)) }
+    let capped_marks = build_palette_doc(
+        "nota",
+        empty.view_of(),
+        1u64,
+        PageLabels.empty(),
+        Vec.new<sumi.OutlineItem>(),
+        Vec.new<BookmarkEntry>(),
+        many,
+        Lang.Pt,
+    )
+    let annot_total = 0u64
+    for item in capped_marks {
+        if item.action is PaletteAction.AnnotHit { annot_total = annot_total + 1u64 }
+    }
+    assert annot_total == 25u64
+}
+
+test "palette orders sources and puts matching actions before outline rows" {
+    let texts = Vec.new<str>()
+    texts.push("relato".clone())
+    let doc = pal_pages_doc(texts)
+    let outline = Vec.new<sumi.OutlineItem>()
+    outline.push(sumi.OutlineItem { title: "Relato".clone(), page: 0u64, depth: 0u64 })
+    let bookmarks = Vec.new<BookmarkEntry>()
+    bookmarks.push(BookmarkEntry { path: "/docs/x.pdf".clone(), page: 0u64, note: .Some("relato".clone()) })
+    let marks = Vec.new<Mark>()
+    marks.push(pal_mark(0u32, MarkKind.Highlight, "relato", .None))
+    let items = build_palette_doc(
+        "relato",
+        doc.view_of(),
+        1u64,
+        PageLabels.empty(),
+        outline,
+        bookmarks,
+        marks,
+        Lang.Pt,
+    )
+    let out_i = pal_find_item(items, "Relato", "Sumário · p.1")
+    let annot_i = pal_find_item(items, "relato", "Destaque · 1")
+    let book_i = pal_find_item(items, "Marcador página 1", "relato")
+    let doc_i = pal_find_item(items, "relato", "Texto · p.1")
+    assert out_i >= 0i64 && annot_i > out_i
+    assert book_i > annot_i && doc_i > book_i
+
+    let docs = Vec.new<str>()
+    docs.push("nada".clone())
+    let d2 = pal_pages_doc(docs)
+    let outline2 = Vec.new<sumi.OutlineItem>()
+    outline2.push(sumi.OutlineItem { title: "Página".clone(), page: 0u64, depth: 0u64 })
+    let page_items = build_palette_doc(
+        "pagina",
+        d2.view_of(),
+        1u64,
+        PageLabels.empty(),
+        outline2,
+        Vec.new<BookmarkEntry>(),
+        Vec.new<Mark>(),
+        Lang.Pt,
+    )
+    assert page_items.len() > 1u64
+    assert page_items[0u64].action is PaletteAction.FitPage
+}
+
+test "palette doc hits jump to the exact find occurrence and page" {
+    let texts = Vec.new<str>()
+    texts.push("alpha beta alpha".clone())
+    texts.push("alpha gamma".clone())
+    let s = sel_screen()
+    s.data = pal_pages_doc(texts)
+    s.pages = 2u64
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    sel_step(mut w, s)
+    for c in "alpha".chars() {
+        let ch: u32 = c
+        w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch }, mods: ui.Mods {} })
+    }
+    assert s.palette_field.value == "alpha"
+    assert s.palette_cache_key == palette_cache_key(s)
+    assert s.palette_cache_items.len() > 0u64
+    sel_step(mut w, s)
+    let items = s.palette_items()
+    let row = 0u64
+    let found = false
+    for i in 0..items.len() {
+        match items[i].action {
+            .DocHit { page, occurrence } => if page == 0u32 && occurrence == 1u64 {
+                row = i
+                found = true
+            },
+            _ => (),
+        }
+    }
+    assert found
+    let rows = ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_list")
+    app_click(mut w, mut s, rows.index(row))
+    assert !s.palette_open && s.find_open
+    assert s.find_field.value == "alpha"
+    assert s.find_hits.len() == 3u64 && s.find_current == 1u64
+    assert s.page.index() == 0u32
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.find_open
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    sel_step(mut w, s)
+    for c in "alpha".chars() {
+        let ch: u32 = c
+        w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch }, mods: ui.Mods {} })
+    }
+    sel_step(mut w, s)
+    let page_items = s.palette_items()
+    let page_row = 0u64
+    let page_found = false
+    for i in 0..page_items.len() {
+        match page_items[i].action {
+            .DocHit { page, occurrence } => if page == 1u32 && occurrence == 0u64 {
+                page_row = i
+                page_found = true
+            },
+            _ => (),
+        }
+    }
+    assert page_found
+    app_click(mut w, mut s, rows.index(page_row))
+    assert !s.palette_open && s.find_open
+    assert s.find_hits.len() == 3u64 && s.find_current == 2u64
+    assert s.page.index() == 1u32
+}
+
+test "palette annotation hit jumps to its page and selects marked text" {
+    let doc = tf_doc()
+    let ex = sumi.extract_text(doc.view_of(), 1u64)?
+    let sel = Selection { page: 1u32, anchor: 0u64, focus: 4u64 }
+    let rects = selection_rects(ex.chars, sel)
+    let .Some(mark) = make_mark(1u32, MarkKind.Highlight, 0u64, "alpha".clone(), move rects) else {
+        assert false
+        return
+    }
+    let s = tf_screen()
+    s.marks.push(move mark)
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert s.palette_open
+    sel_step(mut w, s)
+    for c in "alpha".chars() {
+        let ch: u32 = c
+        w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch }, mods: ui.Mods {} })
+    }
+    sel_step(mut w, s)
+    let items = s.palette_items()
+    let row = 0u64
+    let found = false
+    for i in 0..items.len() {
+        match items[i].action {
+            .AnnotHit { index, page } => if index == 0u64 && page == 1u32 {
+                row = i
+                found = true
+            },
+            _ => (),
+        }
+    }
+    assert found
+    let rows = ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_list")
+    app_click(mut w, mut s, rows.index(row))
+    assert !s.palette_open && s.page.index() == 1u32
+    assert s.selected_text() == "alpha"
+    assert s.selection is .Some(_)
+}
+
+test "palette annotation hit guards stale indexes and page shifts" {
+    let s = sel_screen()
+    s.pages = 1u64
+    s.go_page(PageNo.first())
+    s.reveal_palette_mark(0u64, 0u32)
+    assert s.page.index() == 0u32
+    assert s.status_note is .Some(_)
+
+    s.marks.push(pal_mark(0u32, MarkKind.Highlight, "Hello", .None))
+    s.reveal_palette_mark(0u64, 1u32)
+    assert s.page.index() == 0u32
+    assert s.selection is .None
+
+    s.reveal_palette_mark(9u64, 0u32)
+    assert s.page.index() == 0u32
+}

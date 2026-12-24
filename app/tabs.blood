@@ -283,6 +283,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.outline = t.outline
     s.history = t.history
     s.history_at = t.history_at
+    s.reset_palette_cache()
     s.title_request = .Some(if s.filename.is_empty() { WINDOW_TITLE.clone() } else { "${s.filename} — ${WINDOW_TITLE}" })
     s.dirty = true
 }

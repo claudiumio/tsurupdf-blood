@@ -16,6 +16,13 @@ pub struct ExtractedText {
 }
 
 @derive(Copy)
+pub struct TextMatch {
+    pub start: u64,
+    pub end: u64,
+    pub rect: Rect,
+}
+
+@derive(Copy)
 struct ExCursor {
     x: f32,
     y: f32,
@@ -446,9 +453,9 @@ pub fn find_text(data: [u8], page_index: u64, query: str) -> u64 {
     ex_count_matches(extracted, query)
 }
 
-/// Device-space highlight rectangles (zoom 1) for every case-insensitive match.
-pub fn match_rects(extracted: ExtractedText, query: str) -> Vec<Rect> {
-    let out = Vec.new<Rect>()
+/// Visible case-insensitive matches with their character spans and union boxes.
+pub fn match_spans(extracted: ExtractedText, query: str) -> Vec<TextMatch> {
+    let out = Vec.new<TextMatch>()
     let q = ex_query_cps(query)
     let m = q.len()
     let n = extracted.chars.len()
@@ -472,10 +479,48 @@ pub fn match_rects(extracted: ExtractedText, query: str) -> Vec<Rect> {
             }
         }
         if any {
-            out.push(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+            out.push(TextMatch {
+                start: i,
+                end: i + m,
+                rect: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+            })
         }
         continue(i + m)
     }
+    out
+}
+
+/// Device-space highlight rectangles (zoom 1) for every case-insensitive match.
+pub fn match_rects(extracted: ExtractedText, query: str) -> Vec<Rect> {
+    let out = Vec.new<Rect>()
+    for hit in match_spans(extracted, query) { out.push(hit.rect) }
+    out
+}
+
+/// Window of `radius` characters around a span, whitespace collapsed, ellipses
+/// where the source was cut.
+pub fn match_excerpt(extracted: ExtractedText, hit: TextMatch, radius: u64) -> str {
+    let chars = extracted.chars
+    let total = chars.len()
+    let start = if hit.start > radius { hit.start - radius } else { 0u64 }
+    let stop = std.num.min(total, hit.end + radius)
+    if stop <= start { return "" }
+    let out = ""
+    let pending = false
+    for i in start..stop {
+        let cp = chars[i].cp
+        if cp == 32u32 || cp == 9u32 || cp == 10u32 || cp == 13u32 {
+            if !out.is_empty() { pending = true }
+        } else {
+            if pending {
+                std.text.push_char(mut out, std.text.Char(32u32))
+                pending = false
+            }
+            std.text.push_char(mut out, std.text.Char(cp))
+        }
+    }
+    if start > 0u64 { out = "…${out}" }
+    if stop < total { out = "${out}…" }
     out
 }
 

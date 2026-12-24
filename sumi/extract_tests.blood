@@ -258,3 +258,36 @@ test "find_text and match_rects agree on non-overlapping matches" {
     assert rects2[1u64].x >= rects2[0u64].x + rects2[0u64].w
     assert rects2[1u64].x > rects2[0u64].x
 }
+
+test "match spans expose char ranges and match excerpt windows" {
+    let doc = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td (aa x abababa) Tj ET").view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    let spans = match_spans(ex, "aba")
+    assert spans.len() == 2u64
+    assert spans[0u64].start == 5u64 && spans[0u64].end == 8u64
+    assert spans[1u64].start == 9u64 && spans[1u64].end == 12u64
+    assert spans[0u64].rect.x > 0.0 && spans[0u64].rect.w > 0.0
+    assert match_rects(ex, "aba").len() == spans.len()
+    assert match_spans(ex, "").is_empty()
+    assert match_spans(ex, "nada").is_empty()
+
+    let long_doc = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ALVO yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy) Tj ET").view_of(), XE_HELV, [], [])
+    let long_ex = extract_text(long_doc.view_of(), 0u64)?
+    let hits = match_spans(long_ex, "alvo")
+    assert hits.len() == 1u64
+    let excerpt = match_excerpt(long_ex, hits[0u64], 10u64)
+    assert excerpt.starts_with("…") && excerpt.ends_with("…")
+    assert excerpt.contains("ALVO") && excerpt.contains("xxxxxxxxx") && excerpt.contains("yyyyyyyyy")
+    assert !excerpt.contains("xxxxxxxxxx")
+    let count = 0u64
+    for _ in excerpt.chars() { count = count + 1u64 }
+    assert count <= 26u64
+}
+
+test "match excerpt collapses whitespace around a hit" {
+    let doc = tpdf_doc_text(tcontent("BT /F1 12 Tf 10 80 Td (one   two) Tj ET").view_of(), XE_HELV, [], [])
+    let ex = extract_text(doc.view_of(), 0u64)?
+    let hits = match_spans(ex, "two")
+    assert hits.len() == 1u64
+    assert match_excerpt(ex, hits[0u64], 40u64) == "one two"
+}

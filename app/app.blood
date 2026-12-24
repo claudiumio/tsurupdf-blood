@@ -243,6 +243,8 @@ pub struct Screen {
     palette_open: bool
     palette_field: ui.TextField
     palette_selected: u64
+    palette_cache_key: str
+    palette_cache_items: Vec<PaletteItem>
     settings_open: bool
     print_open: bool
     print_loading: bool
@@ -367,6 +369,8 @@ pub fn Screen.new(
         palette_open: false,
         palette_field: ui.TextField {},
         palette_selected: 0u64,
+        palette_cache_key: "",
+        palette_cache_items: Vec.new<PaletteItem>(),
         settings_open: false,
         print_open: false,
         print_loading: false,
@@ -766,7 +770,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.palette_open {
                 let _ = s.palette_field.apply_change(change)
                 s.palette_selected = 0u64
-                s.dirty = true
+                s.refresh_palette()
             }
         },
         .PaletteUp => s.move_palette(-1i64),
@@ -1190,8 +1194,66 @@ pub fn Screen.restore_recovery(mut s: Screen, path: str) {
     s.remember_recovery()
 }
 
+fn palette_cache_key(s: Screen) -> str {
+    let key = "${s.palette_field.value}\t${s.filename}\t${s.path}\t${s.pages}\t${s.lang.code()}\t${s.data.len()}\t${s.outline.len()}\t${s.bookmarks.len()}\t${s.marks.len()}\n"
+    for i in 0..s.marks.len() {
+        let mark = s.marks[i]
+        let note = match mark.note {
+            .Some(text) => text.clone(),
+            .None => "".clone(),
+        }
+        key.push("${mark.page}\t${mark_kind_label(mark.kind, s.lang)}\t${mark.text}\t${note}\n")
+    }
+    key
+}
+
+pub fn Screen.refresh_palette(mut s: Screen) {
+    let key = palette_cache_key(s)
+    let bookmarks = s.document_bookmarks()
+    let items = build_palette_doc(
+        s.palette_field.value,
+        s.data.view_of(),
+        s.pages,
+        s.labels,
+        s.outline,
+        bookmarks,
+        s.marks,
+        s.lang,
+    )
+    s.palette_cache_key = key
+    s.palette_cache_items = items
+    s.dirty = true
+}
+
+fn Screen.reset_palette_cache(mut s: Screen) {
+    s.palette_cache_key = ""
+    s.palette_cache_items = Vec.new<PaletteItem>()
+}
+
 pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
-    build_palette(s.palette_field.value, s.pages, s.labels, s.outline, s.document_bookmarks(), s.lang)
+    let key = palette_cache_key(s)
+    if s.palette_cache_key == key {
+        let out = Vec.new<PaletteItem>()
+        for i in 0..s.palette_cache_items.len() {
+            let item = s.palette_cache_items[i]
+            out.push(PaletteItem {
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                action: item.action,
+            })
+        }
+        return out
+    }
+    build_palette_doc(
+        s.palette_field.value,
+        s.data.view_of(),
+        s.pages,
+        s.labels,
+        s.outline,
+        s.document_bookmarks(),
+        s.marks,
+        s.lang,
+    )
 }
 
 pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
@@ -1199,7 +1261,7 @@ pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.palette_open = true
     s.palette_field.set("")
     s.palette_selected = 0u64
-    s.dirty = true
+    s.refresh_palette()
     cmds.focus(ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_input"))
 }
 
@@ -1208,6 +1270,7 @@ pub fn Screen.close_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.palette_open = false
     s.palette_field.set("")
     s.palette_selected = 0u64
+    s.reset_palette_cache()
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -1228,8 +1291,9 @@ pub fn Screen.confirm_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     }
     let index = palette_index(s.palette_selected, items.len())
     let action = items[index].action
+    let query = s.palette_field.value.clone()
     s.close_palette(mut cmds)
-    s.run_palette_action(action, mut cmds)
+    s.run_palette_action(action, query, mut cmds)
 }
 
 pub fn Screen.activate_palette(mut s: Screen, index: u64, mut cmds: ui.Cmds<Msg>) {
@@ -1237,11 +1301,92 @@ pub fn Screen.activate_palette(mut s: Screen, index: u64, mut cmds: ui.Cmds<Msg>
     let items = s.palette_items()
     if index >= items.len() { return }
     let action = items[index].action
+    let query = s.palette_field.value.clone()
     s.close_palette(mut cmds)
-    s.run_palette_action(action, mut cmds)
+    s.run_palette_action(action, query, mut cmds)
 }
 
-fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.Cmds<Msg>) {
+fn Screen.jump_palette_doc_hit(mut s: Screen, query: str, page: u32, occurrence: u64) {
+    let q = find_query(query)
+    s.find_open = true
+    s.find_field.set(q)
+    s.find_hits = collect_hits(s.data.view_of(), s.pages, q)
+    s.find_current = 0u64
+    let first = 0u64
+    let has_first = false
+    let found = false
+    let seen = 0u64
+    for i in 0..s.find_hits.len() {
+        let hit = s.find_hits[i]
+        if hit.page != page { continue }
+        if !has_first {
+            first = i
+            has_first = true
+        }
+        if seen == occurrence {
+            s.find_current = i
+            found = true
+            break
+        }
+        seen = seen + 1u64
+    }
+    if !found && has_first { s.find_current = first }
+    if s.pages > 0u64 { s.go_page(PageNo.from_index(page)) }
+    s.invalidate_render()
+}
+
+fn Screen.reveal_palette_mark(mut s: Screen, index: u64, page: u32) {
+    if index >= s.marks.len() {
+        s.note_status(s.lang.pick("Marcação indisponível: ela não existe mais neste documento.", "Annotation unavailable: it no longer exists in this document."))
+        return
+    }
+    let mark = s.marks[index]
+    if mark.page != page || mark.page.to_u64() >= s.pages {
+        s.note_status(s.lang.pick("Marcação indisponível: ela não existe mais neste documento.", "Annotation unavailable: it no longer exists in this document."))
+        return
+    }
+    let extracted: Option<sumi.ExtractedText> = try {
+        Option.Some(sumi.extract_text(s.data.view_of(), mark.page.to_u64())?)
+    } catch { _ => Option.None }
+    s.go_page(PageNo.from_index(mark.page))
+    match extracted {
+        .Some(chars) => {
+            let lo = 0u64
+            let hi = 0u64
+            let found = false
+            for i in 0..chars.chars.len() {
+                let r = chars.chars[i].rect
+                if r.is_empty() { continue }
+                let hit = false
+                for k in 0..mark.rects.len() {
+                    if r.intersects(mark.rects[k]) {
+                        hit = true
+                        break
+                    }
+                }
+                if hit {
+                    if !found {
+                        lo = i
+                        hi = i
+                        found = true
+                    } else {
+                        hi = i
+                    }
+                }
+            }
+            if found {
+                s.select_chars = chars.chars
+                s.select_page = .Some(PageNo.from_index(mark.page))
+                s.selection = .Some(Selection { page: mark.page, anchor: lo, focus: hi })
+                s.select_dragging = false
+                s.invalidate_page_render(mark.page.to_u64())
+            }
+        },
+        .None => (),
+    }
+}
+
+fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, query: str, mut cmds: ui.Cmds<Msg>) {
     match action {
         PaletteAction.Open => {
             s.open_picker()
@@ -1285,6 +1430,8 @@ fn Screen.run_palette_action(mut s: Screen, action: PaletteAction, mut cmds: ui.
         PaletteAction.HistoryBack => s.history_back(),
         PaletteAction.HistoryForward => s.history_forward(),
         PaletteAction.GoTo { page } => s.go_page(PageNo.from_index(page)),
+        PaletteAction.DocHit { page, occurrence } => s.jump_palette_doc_hit(query, page, occurrence),
+        PaletteAction.AnnotHit { index, page } => s.reveal_palette_mark(index, page),
     }
 }
 
@@ -1531,6 +1678,7 @@ pub fn Screen.adopt_document(
     s.sign_rows = Vec.new<SignatureRow>()
     s.sign_error = .None
     s.sign_request = false
+    s.reset_palette_cache()
     s.dirty = true
 }
 
@@ -3073,7 +3221,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                     pad: ui.Insets.xy(8.0, 0.0),
                     focus_for: v.scope_id().child("palette_input"),
                 })
-                v.text_field("palette_input", t.lang.pick("Buscar comando, página, sumário ou marcador…", "Search command, page, outline or bookmark…"), s.palette_field, ui.FieldSpec {
+                v.text_field("palette_input", t.lang.pick("Buscar comando, página, sumário, marcador ou texto…", "Search command, page, outline, bookmark or text…"), s.palette_field, ui.FieldSpec {
                     w: ui.Sizing.Fill,
                     h: ui.Sizing.Fixed { pt: 32.0 },
                     style: field_st,

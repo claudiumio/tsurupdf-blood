@@ -30,7 +30,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `render.blood` — page rasterizer, font bank, text/graphics/annotation drawing entry points; `PageSize` and `page_sizes(data)` report every page's rotated media/crop dimensions from one document parse alongside `page_size`.
 - `print.blood` — standalone print selection PDF builder: `PRINT_DPI = 200.0`, `MAX_PRINT_COPIES = 99`, `PrintOrientation { Auto, Portrait, Landscape }`, `print_scale`, `print_clamp_copies`, `print_orientation_turns` and `print_pdf(data, pages, copies, orientation, fallback_regular, fallback_bold)`; renders each unique selected page once at 200 DPI, applies orientation, flattens RGBA over white to RGB, deflates it and writes a PDF 1.4 with one image XObject per unique page and repeated page/content slots for copies. Tests live in `print_tests.blood`.
 - `text.blood`, `font.blood` — TrueType parsing, encodings/ToUnicode and shared font helpers.
-- `extract.blood` — page text extraction (`extract_text`, `TextChar`), search counts (`find_text`) and highlight rectangles (`match_rects`, `find_matches`).
+- `extract.blood` — page text extraction (`extract_text`, `TextChar`), search counts (`find_text`), visible match spans with char ranges and union boxes (`TextMatch`, `match_spans`), highlight rectangles (`match_rects`, `find_matches`) and windowed excerpts (`match_excerpt`); folding covers ASCII and Latin-1 case and diacritics.
 - `annot.blood`, `annot_draw.blood` — page annotation parsing and drawing.
 - `*_tests.blood` — one test file per module, same namespace (including `sign_tests.blood`).
 

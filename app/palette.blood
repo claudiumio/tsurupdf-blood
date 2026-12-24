@@ -1,7 +1,7 @@
 namespace tsuro
 
-// Command palette model: a searchable list of reader actions plus page jumps
-// from the PDF labels, outline and current-document bookmarks.
+// Command palette model: a searchable list of reader actions, page and label
+// jumps, outline entries, document bookmarks, marks and document text hits.
 
 @derive(Copy, Eq)
 pub enum PaletteAction {
@@ -34,6 +34,8 @@ pub enum PaletteAction {
     UndoMark
     RedoMark
     GoTo { page: u32 }
+    DocHit { page: u32, occurrence: u64 }
+    AnnotHit { index: u64, page: u32 }
 }
 
 pub struct PaletteItem {
@@ -41,6 +43,22 @@ pub struct PaletteItem {
     pub detail: str
     pub action: PaletteAction
 }
+
+struct PaletteCandidate {
+    key: str
+    label: str
+    detail: str
+    action: PaletteAction
+}
+
+const PALETTE_SOURCE_CAP: u64 = 25u64
+const PALETTE_ITEM_CAP: u64 = 100u64
+const PALETTE_EXCERPT_RADIUS: u64 = 40u64
+const PALETTE_RANK_ACTION: u8 = 0u8
+const PALETTE_RANK_OUTLINE: u8 = 1u8
+const PALETTE_RANK_ANNOT: u8 = 2u8
+const PALETTE_RANK_BOOKMARK: u8 = 3u8
+const PALETTE_RANK_DOC: u8 = 4u8
 
 pub fn palette_step(current: u64, total: u64, delta: i64) -> u64 {
     if total == 0u64 { return 0u64 }
@@ -66,23 +84,69 @@ pub fn palette_goto_target(labels: PageLabels, query: str, pages: u64) -> Option
     }
 }
 
-fn palette_matches(query: str, text: str) -> bool {
-    if query.is_empty() { return true }
-    sumi.fold_text(text).contains(query.clone())
+/// Palette ranking: 0 when the query is empty or a folded substring, 1 for a
+/// folded subsequence, None when nothing matches.
+pub fn palette_match(query: str, text: str) -> Option<u8> {
+    let folded = sumi.fold_text(query.trim())
+    palette_score(folded, text)
+}
+
+fn palette_score(folded: str, text: str) -> Option<u8> {
+    if folded.is_empty() { return .Some(0u8) }
+    let haystack = sumi.fold_text(text)
+    if haystack.contains(folded.clone()) { return .Some(0u8) }
+    let needle = Vec.new<u32>()
+    for c in folded.chars() {
+        let cp: u32 = c
+        needle.push(cp)
+    }
+    let matched = 0u64
+    for c in haystack.chars() {
+        if matched < needle.len() && c == needle[matched] { matched = matched + 1u64 }
+    }
+    if matched == needle.len() { .Some(1u8) } else { .None }
+}
+
+fn palette_match_pair(folded: str, first: str, second: str) -> Option<u8> {
+    let best = 2u8
+    let found = false
+    match palette_score(folded, first) {
+        .Some(score) => {
+            best = score
+            found = true
+        },
+        .None => (),
+    }
+    match palette_score(folded, second) {
+        .Some(score) => if !found || score < best {
+            best = score
+            found = true
+        },
+        .None => (),
+    }
+    if found { .Some(best) } else { .None }
+}
+
+fn palette_candidate(score: u8, rank: u8, label: str, detail: str, action: PaletteAction) -> PaletteCandidate {
+    let key = "${score}${rank}${std.text.ascii_lower_str(label)}"
+    PaletteCandidate { key, label: label.clone(), detail: detail.clone(), action }
 }
 
 fn push_palette(
-    mut out: Vec<PaletteItem>,
-    query: str,
+    mut out: Vec<PaletteCandidate>,
+    folded: str,
+    rank: u8,
     label: str,
     detail: str,
     action: PaletteAction,
 ) {
-    if query.is_empty() || palette_matches(query, label) || palette_matches(query, detail) {
-        out.push(PaletteItem { label: label.clone(), detail: detail.clone(), action })
+    match palette_match_pair(folded, label, detail) {
+        .Some(score) => out.push(palette_candidate(score, rank, label, detail, action)),
+        .None => (),
     }
 }
 
+/// Backwards-compatible palette builder without document bytes or marks.
 pub fn build_palette(
     query: str,
     pages: u64,
@@ -91,81 +155,172 @@ pub fn build_palette(
     bookmarks: Vec<BookmarkEntry>,
     lang: Lang,
 ) -> Vec<PaletteItem> {
-    let out = Vec.new<PaletteItem>()
+    let empty_data = Vec.new<u8>()
+    let empty_marks = Vec.new<Mark>()
+    build_palette_doc(query, empty_data.view_of(), pages, labels, outline, bookmarks, empty_marks, lang)
+}
+
+pub fn build_palette_doc(
+    query: str,
+    data: [u8],
+    pages: u64,
+    labels: PageLabels,
+    outline: Vec<sumi.OutlineItem>,
+    bookmarks: Vec<BookmarkEntry>,
+    marks: Vec<Mark>,
+    lang: Lang,
+) -> Vec<PaletteItem> {
+    let out = Vec.new<PaletteCandidate>()
     let folded = sumi.fold_text(query.trim())
+    let raw_query = query.trim()
     let has_doc = pages > 0u64
     if !folded.is_empty() {
         match palette_goto_target(labels, query, pages) {
-            .Some(target) => out.push(PaletteItem {
-                label: lang.pick("Ir para página ${labels.titled(target)}", "Go to page ${labels.titled(target)}"),
-                detail: lang.pick("Ir para página", "Go to page"),
-                action: PaletteAction.GoTo { page: target.index() },
-            }),
+            .Some(target) => {
+                let label = lang.pick("Ir para página ${labels.titled(target)}", "Go to page ${labels.titled(target)}")
+                let detail = lang.pick("Ir para página", "Go to page")
+                out.push(palette_candidate(0u8, PALETTE_RANK_ACTION, label, detail, PaletteAction.GoTo { page: target.index() }))
+            },
             .None => (),
         }
     }
     if has_doc {
+        let outline_count = 0u64
         for i in 0..outline.len() {
+            if outline_count >= PALETTE_SOURCE_CAP { break }
             let entry = outline[i]
-            if palette_matches(folded, entry.title) {
-                let detail = lang.pick("Sumário · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}", "Outline · p.${labels.titled(PageNo.from_index(entry.page.to_u32()))}")
-                out.push(PaletteItem {
-                    label: entry.title.clone(),
-                    detail,
-                    action: PaletteAction.GoTo { page: entry.page.to_u32() },
-                })
+            match palette_score(folded, entry.title) {
+                .Some(score) => {
+                    let page_label = labels.titled(PageNo.from_index(entry.page.to_u32()))
+                    let detail = lang.pick("Sumário · p.${page_label}", "Outline · p.${page_label}")
+                    out.push(palette_candidate(score, PALETTE_RANK_OUTLINE, entry.title.clone(), detail, PaletteAction.GoTo { page: entry.page.to_u32() }))
+                    outline_count = outline_count + 1u64
+                },
+                .None => (),
             }
         }
+        let bookmark_count = 0u64
         for i in 0..bookmarks.len() {
+            if bookmark_count >= PALETTE_SOURCE_CAP { break }
             let bm = bookmarks[i]
             let page_label = labels.titled(PageNo.from_index(bm.page.to_u32()))
             let label = lang.pick("Marcador página ${page_label}", "Bookmark page ${page_label}")
-            let note_match = match bm.note {
-                .Some(note) => palette_matches(folded, note),
-                .None => false,
+            let note = match bm.note {
+                .Some(text) => text.clone(),
+                .None => "".clone(),
             }
-            if palette_matches(folded, label) || note_match {
-                let detail = match bm.note {
-                    .Some(note) => mark_snippet(note, MARK_TEXT_CAP),
-                    .None => lang.pick("Marcador", "Bookmark"),
+            match palette_match_pair(folded, label, note) {
+                .Some(score) => {
+                    let detail = if !note.is_empty() {
+                        mark_snippet(note, MARK_TEXT_CAP)
+                    } else {
+                        lang.pick("Marcador", "Bookmark")
+                    }
+                    out.push(palette_candidate(score, PALETTE_RANK_BOOKMARK, label, detail, PaletteAction.GoTo { page: bm.page.to_u32() }))
+                    bookmark_count = bookmark_count + 1u64
+                },
+                .None => (),
+            }
+        }
+        let annot_count = 0u64
+        for i in 0..marks.len() {
+            if annot_count >= PALETTE_SOURCE_CAP { break }
+            let mark = marks[i]
+            let note = match mark.note {
+                .Some(text) => text.clone(),
+                .None => "".clone(),
+            }
+            let excerpt = mark_snippet(mark.text, MARK_TEXT_CAP)
+            match palette_match_pair(folded, note, excerpt) {
+                .Some(score) => {
+                    let page_label = labels.titled(PageNo.from_index(mark.page))
+                    let kind = mark_kind_label(mark.kind, lang)
+                    let meta = "${kind} · ${page_label}"
+                    let note_clean = note.trim()
+                    let has_note = !note_clean.is_empty()
+                    let has_excerpt = !excerpt.is_empty()
+                    let title = if has_note {
+                        mark_snippet(note_clean, MARK_TEXT_CAP)
+                    } else if has_excerpt {
+                        excerpt.clone()
+                    } else {
+                        meta.clone()
+                    }
+                    let detail = if has_note || has_excerpt { meta } else { "".clone() }
+                    out.push(palette_candidate(score, PALETTE_RANK_ANNOT, title, detail, PaletteAction.AnnotHit { index: i, page: mark.page }))
+                    annot_count = annot_count + 1u64
+                },
+                .None => (),
+            }
+        }
+        if !folded.is_empty() {
+            let doc_count = 0u64
+            for page in 0..pages {
+                if doc_count >= PALETTE_SOURCE_CAP { break }
+                let extracted: Option<sumi.ExtractedText> = try {
+                    Option.Some(sumi.extract_text(data, page)?)
+                } catch { _ => Option.None }
+                match extracted {
+                    .Some(ex) => {
+                        let spans = sumi.match_spans(ex, raw_query)
+                        let page_label = labels.titled(PageNo.from_index(page.to_u32()))
+                        let detail = lang.pick("Texto · p.${page_label}", "Text · p.${page_label}")
+                        for j in 0..spans.len() {
+                            if doc_count >= PALETTE_SOURCE_CAP { break }
+                            let excerpt = sumi.match_excerpt(ex, spans[j], PALETTE_EXCERPT_RADIUS)
+                            if !excerpt.is_empty() {
+                                out.push(palette_candidate(0u8, PALETTE_RANK_DOC, excerpt, detail.clone(), PaletteAction.DocHit { page: page.to_u32(), occurrence: j }))
+                                doc_count = doc_count + 1u64
+                            }
+                        }
+                    },
+                    .None => (),
                 }
-                out.push(PaletteItem {
-                    label,
-                    detail,
-                    action: PaletteAction.GoTo { page: bm.page.to_u32() },
-                })
             }
         }
     }
-    push_palette(mut out, folded, lang.pick("Abrir PDF…", "Open PDF…"), "Cmd/Ctrl+O", PaletteAction.Open)
-    push_palette(mut out, folded, lang.pick("Nova aba", "New tab"), "Cmd/Ctrl+T", PaletteAction.NewTab)
+    push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Abrir PDF…", "Open PDF…"), "Cmd/Ctrl+O", PaletteAction.Open)
+    push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Nova aba", "New tab"), "Cmd/Ctrl+T", PaletteAction.NewTab)
     if has_doc {
-        push_palette(mut out, folded, lang.pick("Fechar aba", "Close tab"), "Cmd/Ctrl+W", PaletteAction.CloseTab)
-        push_palette(mut out, folded, lang.pick("Próxima aba", "Next tab"), "Ctrl+Tab", PaletteAction.NextTab)
-        push_palette(mut out, folded, lang.pick("Aba anterior", "Previous tab"), "Ctrl+Shift+Tab", PaletteAction.PrevTab)
-        push_palette(mut out, folded, lang.pick("Buscar no documento", "Find in document"), "Cmd/Ctrl+F", PaletteAction.Find)
-        push_palette(mut out, folded, lang.pick("Aumentar zoom", "Zoom in"), "+", PaletteAction.ZoomIn)
-        push_palette(mut out, folded, lang.pick("Diminuir zoom", "Zoom out"), "−", PaletteAction.ZoomOut)
-        push_palette(mut out, folded, lang.pick("Ajustar à página", "Fit page"), "Cmd/Ctrl+0", PaletteAction.FitPage)
-        push_palette(mut out, folded, lang.pick("Ajustar à largura", "Fit width"), "Cmd/Ctrl+1", PaletteAction.FitWidth)
-        push_palette(mut out, folded, lang.pick("Girar página 90°", "Rotate page 90°"), "R", PaletteAction.Rotate)
-        push_palette(mut out, folded, lang.pick("Alternar modo de página", "Toggle page mode"), lang.pick("Página única / rolagem contínua", "Single page / continuous scroll"), PaletteAction.ToggleViewMode)
-        push_palette(mut out, folded, lang.pick("Página anterior", "Previous page"), "←", PaletteAction.PrevPage)
-        push_palette(mut out, folded, lang.pick("Próxima página", "Next page"), "→", PaletteAction.NextPage)
-        push_palette(mut out, folded, lang.pick("Primeira página", "First page"), "Home", PaletteAction.FirstPage)
-        push_palette(mut out, folded, lang.pick("Última página", "Last page"), "End", PaletteAction.LastPage)
-        push_palette(mut out, folded, lang.pick("Voltar no histórico", "History back"), "Alt+←", PaletteAction.HistoryBack)
-        push_palette(mut out, folded, lang.pick("Avançar no histórico", "History forward"), "Alt+→", PaletteAction.HistoryForward)
-        push_palette(mut out, folded, lang.pick("Mostrar ou ocultar páginas", "Show or hide pages"), lang.pick("Painel", "Sidebar"), PaletteAction.TogglePages)
-        push_palette(mut out, folded, lang.pick("Marcar ou desmarcar página", "Bookmark or unbookmark page"), "B", PaletteAction.ToggleBookmark)
-        push_palette(mut out, folded, lang.pick("Desfazer marcação", "Undo mark"), "Z", PaletteAction.UndoMark)
-        push_palette(mut out, folded, lang.pick("Refazer marcação", "Redo mark"), "Shift+Z", PaletteAction.RedoMark)
-        push_palette(mut out, folded, lang.pick("Salvar cópia com marcações", "Save copy with marks"), "Cmd/Ctrl+S", PaletteAction.SaveCopy)
-        push_palette(mut out, folded, lang.pick("Imprimir", "Print"), "Cmd/Ctrl+P", PaletteAction.Print)
-        push_palette(mut out, folded, lang.pick("Verificar assinaturas digitais", "Verify digital signatures"), lang.pick("Assinaturas", "Signatures"), PaletteAction.VerifySignatures)
-        push_palette(mut out, folded, lang.pick("Copiar marcações em Markdown", "Copy marks as Markdown"), "M", PaletteAction.CopyMarks)
-        push_palette(mut out, folded, lang.pick("Exportar marcações em Markdown", "Export marks as Markdown"), "Cmd/Ctrl+E", PaletteAction.ExportMarks)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Fechar aba", "Close tab"), "Cmd/Ctrl+W", PaletteAction.CloseTab)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Próxima aba", "Next tab"), "Ctrl+Tab", PaletteAction.NextTab)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Aba anterior", "Previous tab"), "Ctrl+Shift+Tab", PaletteAction.PrevTab)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Buscar no documento", "Find in document"), "Cmd/Ctrl+F", PaletteAction.Find)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Aumentar zoom", "Zoom in"), "+", PaletteAction.ZoomIn)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Diminuir zoom", "Zoom out"), "−", PaletteAction.ZoomOut)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Ajustar à página", "Fit page"), "Cmd/Ctrl+0", PaletteAction.FitPage)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Ajustar à largura", "Fit width"), "Cmd/Ctrl+1", PaletteAction.FitWidth)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Girar página 90°", "Rotate page 90°"), "R", PaletteAction.Rotate)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Alternar modo de página", "Toggle page mode"), lang.pick("Página única / rolagem contínua", "Single page / continuous scroll"), PaletteAction.ToggleViewMode)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Página anterior", "Previous page"), "←", PaletteAction.PrevPage)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Próxima página", "Next page"), "→", PaletteAction.NextPage)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Primeira página", "First page"), "Home", PaletteAction.FirstPage)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Última página", "Last page"), "End", PaletteAction.LastPage)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Voltar no histórico", "History back"), "Alt+←", PaletteAction.HistoryBack)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Avançar no histórico", "History forward"), "Alt+→", PaletteAction.HistoryForward)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Mostrar ou ocultar páginas", "Show or hide pages"), lang.pick("Painel", "Sidebar"), PaletteAction.TogglePages)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Marcar ou desmarcar página", "Bookmark or unbookmark page"), "B", PaletteAction.ToggleBookmark)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Desfazer marcação", "Undo mark"), "Z", PaletteAction.UndoMark)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Refazer marcação", "Redo mark"), "Shift+Z", PaletteAction.RedoMark)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Salvar cópia com marcações", "Save copy with marks"), "Cmd/Ctrl+S", PaletteAction.SaveCopy)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Imprimir", "Print"), "Cmd/Ctrl+P", PaletteAction.Print)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Verificar assinaturas digitais", "Verify digital signatures"), lang.pick("Assinaturas", "Signatures"), PaletteAction.VerifySignatures)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Copiar marcações em Markdown", "Copy marks as Markdown"), "M", PaletteAction.CopyMarks)
+        push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Exportar marcações em Markdown", "Export marks as Markdown"), "Cmd/Ctrl+E", PaletteAction.ExportMarks)
     }
-    push_palette(mut out, folded, lang.pick("Alternar tema", "Toggle theme"), lang.pick("Claro/escuro", "Light/dark"), PaletteAction.ToggleTheme)
-    out
+    push_palette(mut out, folded, PALETTE_RANK_ACTION, lang.pick("Alternar tema", "Toggle theme"), lang.pick("Claro/escuro", "Light/dark"), PaletteAction.ToggleTheme)
+    out.sort_by(|a: PaletteCandidate, b: PaletteCandidate| -> std.Ordering {
+        std.text.cmp(a.key, b.key)
+    })
+    let result = Vec.new<PaletteItem>()
+    let limit = std.num.min(out.len(), PALETTE_ITEM_CAP)
+    for i in 0..limit {
+        let item = out[i]
+        result.push(PaletteItem {
+            label: item.label.clone(),
+            detail: item.detail.clone(),
+            action: item.action,
+        })
+    }
+    result
 }
