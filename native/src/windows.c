@@ -67,4 +67,3 @@ int tsuro_native_set_default_reader(void) {
                                 SW_SHOWNORMAL);
     return ((intptr_t)r > 32) ? 4 : -1;
 }
-\n

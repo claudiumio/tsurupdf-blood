@@ -292,7 +292,7 @@ pub struct Screen {
     theme_request: Option<bool>
     settings_forget_ask: bool
     settings_note: Option<str>
-    settings_reader_note: Option<str>
+    settings_reader_reply: Option<tsuro.native.DefaultReaderReply>
     default_reader_request: bool
     pages_open: bool
     side_tab: u64
@@ -420,7 +420,7 @@ pub fn Screen.new(
         theme_request: .None,
         settings_forget_ask: false,
         settings_note: .None,
-        settings_reader_note: .None,
+        settings_reader_reply: .None,
         default_reader_request: false,
         pages_open: true,
         side_tab: 0u64,
@@ -3054,7 +3054,8 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         v.spacer("settings_reader_push", .Fill, .Fixed(1.0))
                         settings_text_button(mut v, t, "settings_default_reader", t.lang.pick("Definir…", "Set…"), false, Msg.SetDefaultReader)
                     }
-                    if s.settings_reader_note is .Some(note) {
+                    if s.settings_reader_reply is .Some(reply) {
+                        let note = default_reader_message(reply, t.lang)
                         v.text("settings_reader_note", note, v.style(ui.Style {
                             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                             color: .Some(t.muted),

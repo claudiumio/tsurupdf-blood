@@ -38,6 +38,7 @@ pub enum VerifyStatus {
     Unavailable
 }
 
+@derive(Copy, Eq)
 pub enum DefaultReaderReply {
     Registered
     NeedsDesktopEntry

@@ -6,7 +6,7 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.settings_open = true
     s.settings_forget_ask = false
     s.settings_note = .None
-    s.settings_reader_note = .None
+    s.settings_reader_reply = .None
     s.default_reader_request = false
     s.dirty = true
     cmds.focus(ui.Id.none())
@@ -17,7 +17,7 @@ pub fn Screen.close_settings(mut s: Screen) {
     s.settings_open = false
     s.settings_forget_ask = false
     s.settings_note = .None
-    s.settings_reader_note = .None
+    s.settings_reader_reply = .None
     s.default_reader_request = false
     s.dirty = true
 }
@@ -44,10 +44,17 @@ pub fn Screen.set_theme_choice(mut s: Screen, light: bool) {
 }
 
 pub fn Screen.set_lang_choice(mut s: Screen, lang: Lang) {
-    if s.lang != lang {
+    let previous = s.lang
+    if previous != lang {
         s.lang = lang
         s.tokens = s.tokens.with_lang(lang)
         s.persist_prefs()
+        if s.settings_reader_reply is .Some(reply) {
+            let previous_note = default_reader_message(reply, previous)
+            let next_note = default_reader_message(reply, lang)
+            let was_status = s.status_note is .Some(note) && note == previous_note
+            if was_status { s.note_status(next_note) }
+        }
     }
     s.dirty = true
 }
@@ -117,7 +124,7 @@ pub fn default_reader_message(reply: tsuro.native.DefaultReaderReply, lang: Lang
 
 pub fn Screen.request_default_reader(mut s: Screen) {
     s.default_reader_request = true
-    s.settings_reader_note = .None
+    s.settings_reader_reply = .None
     s.dirty = true
 }
 
@@ -128,8 +135,7 @@ pub fn Screen.take_default_reader_request(mut s: Screen) -> bool {
 }
 
 pub fn Screen.finish_default_reader(mut s: Screen, reply: tsuro.native.DefaultReaderReply) {
-    let message = default_reader_message(reply, s.lang)
-    s.settings_reader_note = .Some(message.clone())
-    s.note_status(message)
+    s.settings_reader_reply = .Some(reply)
+    s.note_status(default_reader_message(reply, s.lang))
     s.dirty = true
 }

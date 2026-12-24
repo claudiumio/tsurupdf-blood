@@ -7,11 +7,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void put_text(unsigned char *out, size_t cap, const char *text) {
@@ -513,9 +515,30 @@ int tsuro_native_set_default_reader(void) {
                (char *)NULL);
         _exit(127);
     }
+    /* Bound the click wait so a stuck xdg-mime cannot freeze the window. */
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return 2;
+    int done = 0;
+    int elapsed_ms = 0;
+    while (!done && elapsed_ms < 1000) {
+        pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            done = 1;
+            break;
+        }
+        if (waited < 0) {
+            if (errno == EINTR) continue;
+            return 2;
+        }
+        struct timespec pause = { 0, 10 * 1000 * 1000 };
+        if (nanosleep(&pause, NULL) < 0 && errno != EINTR) return 2;
+        elapsed_ms += 10;
+    }
+    if (!done) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) return 2;
+        }
+        return 2;
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
     return 2;

@@ -210,11 +210,23 @@ test "settings default reader row requests registration and shows result" {
     assert !s.take_default_reader_request()
 
     s.finish_default_reader(tsuro.native.DefaultReaderReply.Registered)
-    assert s.settings_reader_note is .Some("Leitor padrão definido para PDFs.")
+    assert s.settings_reader_reply is .Some(tsuro.native.DefaultReaderReply.Registered)
     assert s.status_note is .Some("Leitor padrão definido para PDFs.")
     w.invalidate()
     sel_step(mut w, s)
     assert w.rect_of(panel.child("settings_body").child("settings_reading").child("settings_reader_note")) is .Some(_)
+
+    s.set_lang_choice(Lang.En)
+    assert s.status_note is .Some("Default PDF reader set.")
+    assert s.settings_reader_reply is .Some(tsuro.native.DefaultReaderReply.Registered)
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(panel.child("settings_body").child("settings_reading").child("settings_reader_note")) is .Some(_)
+
+    s.set_lang_choice(Lang.Pt)
+    s.note_status("Outra mensagem.")
+    s.set_lang_choice(Lang.En)
+    assert s.status_note is .Some("Outra mensagem.")
 }
 
 test "default reader messages localize each platform outcome" {
