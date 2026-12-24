@@ -1616,6 +1616,7 @@ pub fn Screen.step_find(mut s: Screen, forward: bool) {
     s.find_current = next_hit(s.find_current, total, forward)
     let hit = s.find_hits[s.find_current]
     s.go_page(PageNo.from_index(hit.page))
+    s.reveal_active_tab()
     s.invalidate_render()
 }
 
@@ -1919,11 +1920,12 @@ fn tab_strip(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
             icon_button(mut v, t, "tab_prev", s.icons.prev, t.lang.pick("Abas anteriores", "Previous tabs"), range.start > 0u64, false, TAB_ARROW_W, ICON_BOX, Msg.TabStripStep { delta: -1i64 })
         }
         for pos in range.start..range.end {
+            let width = tab_display_width(pos, s.active_at, available)
             if pos == s.active_at {
-                tab_chip(mut v, t, s.filename, pos, true, s.marks.len() > 0u64)
+                tab_chip(mut v, t, s.filename, pos, true, s.marks.len() > 0u64, width)
             } else {
                 let slot = s.tabs[pos]
-                tab_chip(mut v, t, slot.filename, pos, false, slot.marks.len() > 0u64)
+                tab_chip(mut v, t, slot.filename, pos, false, slot.marks.len() > 0u64, width)
             }
         }
         if range.overflow {
@@ -1943,7 +1945,7 @@ fn tab_strip_input(e: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
-fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool) {
+fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool, width: f32) {
     let title = tab_title(name, t.lang)
     let style = v.style(ui.Style {
         bg: if active { .Some(t.chrome) } else { .None },
@@ -1955,7 +1957,7 @@ fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, d
     })
     v.row_ix(pos, ui.Box {
         style: style,
-        w: .Fixed(if active { TAB_ACTIVE_W } else { TAB_INACTIVE_W }),
+        w: .Fixed(width),
         h: .Fixed(TOPBAR_H),
         pad: ui.Insets.xy(8.0, 0.0),
         gap: 5.0,

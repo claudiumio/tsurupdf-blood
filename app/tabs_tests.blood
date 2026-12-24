@@ -149,6 +149,14 @@ fn tab_scene(s: Screen, width: f32) -> ui.Scene<Msg> {
     w
 }
 
+fn tab_find_hits(count: u64) -> Vec<FindHit> {
+    let hits = Vec.new<FindHit>()
+    for _ in 0..count {
+        hits.push(FindHit { page: 0u32, rect: sumi.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
+    }
+    hits
+}
+
 fn tab_loaded_screen(width: f32, count: u64) -> Screen {
     let s = sel_screen()
     s.viewport = Viewport { width, height: 600.0 }
@@ -198,8 +206,20 @@ test "tab strip window shows only fitting tabs and clamps offsets" {
     assert tiny.overflow && tiny.end > tiny.start
 }
 
+test "narrow tab strips shrink tabs so both arrows stay visible" {
+    assert (tab_display_width(0u64, 0u64, 728.0) - TAB_ACTIVE_W).abs() < 0.001
+    assert (tab_display_width(1u64, 0u64, 728.0) - TAB_INACTIVE_W).abs() < 0.001
+    let narrow = tab_strip_window(7u64, 6u64, 168.0, 6u64)
+    assert narrow.overflow && narrow.start == 6u64 && narrow.end == 7u64
+    assert (tab_display_width(6u64, 6u64, 168.0) - 116.0).abs() < 0.001
+    assert (tab_display_width(0u64, 6u64, 168.0) - (112.0 * 116.0 / 136.0)).abs() < 0.001
+    assert tab_strip_follow(7u64, 6u64, 168.0, 0u64) == 6u64
+    let used = 2.0 * TAB_ARROW_W + 2.0 * TAB_GAP + tab_display_width(6u64, 6u64, 168.0)
+    assert used <= 168.0 + 0.001
+}
+
 test "tabs stay left of the search pill at 1120 and narrower widths" {
-    let widths = [1120.0f32, 960.0, 800.0, 720.0]
+    let widths = [1120.0f32, 960.0, 800.0, 720.0, 560.0]
     for width in widths {
         let s = tab_loaded_screen(width, 7u64)
         let w = tab_scene(s, width)
@@ -219,6 +239,8 @@ test "tabs stay left of the search pill at 1120 and narrower widths" {
                 assert false
                 return
             }
+            assert rect.x >= strip_r.x - 0.001
+            assert rect.x + rect.w <= strip_r.x + strip_r.w + 0.001
             assert rect.x + rect.w <= pill.x + 0.001
         }
         let visible = 0u64
@@ -244,6 +266,10 @@ test "tabs stay left of the search pill at 1120 and narrower widths" {
             assert w.rect_of(strip.index(0u64)) is .None
             assert w.rect_of(strip.index(1u64)) is .None
             assert w.rect_of(strip.index(2u64)) is .Some(_)
+        }
+        if width == 560.0 {
+            assert s.tab_offset == 6u64
+            assert visible == 1u64
         }
     }
 }
@@ -311,4 +337,34 @@ test "tab strip arrows, wheel and shortcuts keep the active tab visible" {
     assert s.tabs.len() == 7u64 && s.active_at == 6u64 && s.tab_offset == 2u64
     sel_step(mut w, s)
     assert w.rect_of(strip.index(6u64)) is .Some(_)
+}
+
+test "find status crossing a digit boundary keeps the active tab visible" {
+    let available9 = tab_strip_available(1118.0, true, true, "9 de 10")
+    let available10 = tab_strip_available(1118.0, true, true, "10 de 10")
+    assert (available9 - available10 - 7.0).abs() < 0.001
+    assert tab_strip_window(7u64, 4u64, available9, 0u64).end == 5u64
+    assert tab_strip_window(7u64, 4u64, available10, 0u64).end == 4u64
+    assert tab_strip_follow(7u64, 4u64, available10, 0u64) == 1u64
+
+    let s = tab_loaded_screen(1118.0, 7u64)
+    s.activate_tab(4u64)
+    s.find_open = true
+    s.find_field.set("x")
+    s.find_hits = tab_find_hits(10u64)
+    s.find_current = 8u64
+    s.tab_offset = 0u64
+    s.reveal_active_tab()
+    assert s.tab_offset == 0u64
+    let w = tab_scene(s, 1118.0)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    assert w.rect_of(strip.index(4u64)) is .Some(_)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 3u8 }, mods: ui.Mods {} })
+    assert s.find_current == 9u64 && s.tab_offset == 1u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(4u64)) is .Some(_)
+    assert w.rect_of(strip.index(5u64)) is .None
+    assert w.rect_of(strip.index(0u64)) is .None
+    assert s.tabs.len() == 7u64
 }
