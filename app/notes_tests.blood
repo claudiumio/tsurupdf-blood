@@ -1,0 +1,100 @@
+namespace tsuro
+
+test "markdown export includes note body escaped after the quote" {
+    let marks = Vec.new<Mark>()
+    marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Note,
+        color: mark_ink(MarkKind.Note, 0u64),
+        text: "trecho".clone(),
+        note: .Some("revisar *isto*".clone()),
+        rects: Vec.new<sumi.Rect>(),
+    })
+    match marks_markdown("doc.pdf", marks, PageLabels.empty()) {
+        .Some(md) => assert md == "## Destaques — doc.pdf\n\n- p.1 — \"trecho\" — Nota: \"revisar \\*isto\\*\"",
+        .None => assert false,
+    }
+}
+
+test "N opens the note editor and Enter saves a note mark with its quote" {
+    let s = sel_screen()
+    s.filename = "guia.pdf".clone()
+    s.path = "/docs/guia.pdf".clone()
+    let w = sel_scene(s)
+    let _ = sel_select_all(mut w, mut s)
+    assert s.selected_text() == "Hello World\nSecond Line"
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 110u32 }, mods: ui.Mods {} })
+    assert s.note_open && s.note_page == 0u32 && s.note_quote == "Hello World Second Line"
+    sel_step(mut w, s)
+    s.note_field.set("Conferir isto")
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert !s.note_open && s.marks.len() == 1u64 && s.selection is .None
+    assert s.marks[0u64].kind == MarkKind.Note && s.marks[0u64].text == "Hello World Second Line"
+    match s.marks[0u64].note {
+        .Some(body) => assert body == "Conferir isto",
+        .None => assert false,
+    }
+
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 109u32 }, mods: ui.Mods {} })
+    match s.take_clipboard_request() {
+        .Some(md) => assert md.ends_with("— \"Hello World Second Line\" — Nota: \"Conferir isto\""),
+        .None => assert false,
+    }
+}
+
+test "clicking a note row edits its text and Escape keeps the previous body" {
+    let s = sel_screen()
+    s.pages = 2u64
+    s.filename = "guia.pdf".clone()
+    s.path = "/docs/guia.pdf".clone()
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 10.0, y: 20.0, w: 60.0, h: 12.0 })
+    let .Some(note) = make_note(0u32, mark_ink(MarkKind.Note, 0u64), "Hello".clone(), "Primeira".clone(), move rects) else {
+        assert false
+        return
+    }
+    s.marks.push(move note)
+    s.side_tab = 2u64
+    let w = sel_scene(s)
+    let body = ui.key("window").child("content").child("body").child("sidebar").child("marks_list").index(0u64).child("mark_body")
+    app_click(mut w, mut s, body)
+    assert s.note_open && s.note_edit is .Some(0u64) && s.note_field.value == "Primeira"
+    sel_step(mut w, s)
+    s.note_field.set("Revisada")
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert !s.note_open && s.marks.len() == 1u64
+    match s.marks[0u64].note {
+        .Some(content) => assert content == "Revisada",
+        .None => assert false,
+    }
+
+    sel_step(mut w, s)
+    app_click(mut w, mut s, body)
+    s.note_field.set("ignorar")
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.note_open
+    match s.marks[0u64].note {
+        .Some(content) => assert content == "Revisada",
+        .None => assert false,
+    }
+}
+
+test "notes save through sumi as Text annotations carrying the body" {
+    let doc = sel_doc()
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 20.0, y: 40.0, w: 80.0, h: 12.0 })
+    let .Some(note) = make_note(0u32, mark_ink(MarkKind.Note, 0u64), "Trecho".clone(), "Revisar".clone(), move rects) else {
+        assert false
+        return
+    }
+    let marks = Vec.new<Mark>()
+    marks.push(move note)
+    let saved = sumi.save_marks(doc.view_of(), save_marks_of(marks))?
+    let anns = sumi.page_annotations(saved.view_of(), 0u64)?
+    assert anns.len() == 1u64
+    assert anns[0u64].kind is sumi.AnnotKind.Text
+    assert anns[0u64].contents == "Revisar"
+    assert anns[0u64].rect.w > 0.0 && anns[0u64].rect.h > 0.0
+}

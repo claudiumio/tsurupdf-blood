@@ -56,6 +56,11 @@ pub enum Msg {
     MarkHighlight
     MarkUnderline
     MarkStrikeOut
+    MarkNote
+    NoteChanged { change: ui.FieldChange }
+    NoteSave
+    NoteCancel
+    EditNote { index: u64 }
     SelectDown { x: f32, y: f32, clicks: u32, extend: bool }
     SelectMove { x: f32, y: f32 }
     SelectUp
@@ -108,6 +113,7 @@ pub struct Icons {
     pub save_copy: ui.ImageId
     pub theme: ui.ImageId
     pub bookmark: ui.ImageId
+    pub note: ui.ImageId
 }
 
 @derive(Copy)
@@ -153,6 +159,13 @@ pub struct Screen {
     select_chars: Vec<sumi.TextChar>
     select_page: Option<PageNo>
     marks: Vec<Mark>
+    note_open: bool
+    note_field: ui.TextField
+    note_quote: str
+    note_rects: Vec<sumi.Rect>
+    note_page: u32
+    note_color: sumi.Rgba
+    note_edit: Option<u64>
     clipboard_request: Option<str>
     mark_color: Option<MarkColor>
     path: str
@@ -220,6 +233,13 @@ pub fn Screen.new(
         select_chars: Vec.new<sumi.TextChar>(),
         select_page: .None,
         marks: Vec.new<Mark>(),
+        note_open: false,
+        note_field: ui.TextField {},
+        note_quote: "",
+        note_rects: Vec.new<sumi.Rect>(),
+        note_page: 0u32,
+        note_color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
+        note_edit: .None,
         clipboard_request: .None,
         mark_color: .None,
         path: "",
@@ -460,6 +480,16 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .MarkHighlight => s.apply_mark(MarkKind.Highlight),
         .MarkUnderline => s.apply_mark(MarkKind.Underline),
         .MarkStrikeOut => s.apply_mark(MarkKind.StrikeOut),
+        .MarkNote => s.start_note(mut cmds),
+        .NoteChanged { change } => {
+            if s.note_open {
+                let _ = s.note_field.apply_change(change)
+                s.dirty = true
+            }
+        },
+        .NoteSave => s.save_note(),
+        .NoteCancel => s.cancel_note(),
+        .EditNote { index } => s.edit_note(index, mut cmds),
         .SelectDown { x, y, clicks, extend } => s.begin_selection(x, y, clicks, extend),
         .SelectMove { x, y } => s.drag_selection(x, y),
         .SelectUp => s.end_selection(),
@@ -595,7 +625,7 @@ pub fn Screen.take_clipboard_request(mut s: Screen) -> Option<str> {
 
 /// Creates a session mark from the current selection and clears it.
 pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
-    if s.find_open || s.open_dialog { return }
+    if s.find_open || s.open_dialog || s.note_open { return }
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
@@ -608,6 +638,102 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
     s.marks.push(move mark)
     s.selection = .None
     s.select_dragging = false
+    s.invalidate_render()
+}
+
+/// Opens the note editor anchored to the current selection (`N`).
+pub fn Screen.start_note(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    if s.find_open || s.open_dialog || s.note_open || s.pages == 0u64 { return }
+    let .Some(sel) = s.selection else {
+        s.note_status("Selecione um trecho para criar uma nota.")
+        return
+    }
+    if sel.page != s.page.index() || !s.selection_chars_current() { return }
+    let rects = selection_rects(s.select_chars, sel)
+    let quote = mark_snippet(s.selected_text(), MARK_TEXT_CAP)
+    let swatch = match s.mark_color {
+        .Some(c) => mark_color_index(c),
+        .None => mark_color_index(mark_color_default(MarkKind.Note)),
+    }
+    if rects.is_empty() { return }
+    s.note_open = true
+    s.note_edit = .None
+    s.note_page = sel.page
+    s.note_quote = quote
+    s.note_rects = rects
+    s.note_color = mark_ink(MarkKind.Note, swatch)
+    s.note_field.set("")
+    s.dirty = true
+    cmds.focus(ui.key("window").child("note_overlay").child("note_center").child("note_panel").child("note_input"))
+}
+
+/// Opens the note editor for an existing note mark.
+pub fn Screen.edit_note(mut s: Screen, index: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.note_open || index >= s.marks.len() { return }
+    let mark = s.marks[index]
+    if mark.kind != MarkKind.Note { return }
+    let current = match mark.note {
+        .Some(body) => body.clone(),
+        .None => "".clone(),
+    }
+    s.note_open = true
+    s.note_edit = .Some(index)
+    s.note_page = mark.page
+    s.note_quote = mark.text.clone()
+    s.note_rects = mark.rects.clone()
+    s.note_color = mark.color
+    s.note_field.set(current)
+    s.dirty = true
+    cmds.focus(ui.key("window").child("note_overlay").child("note_center").child("note_panel").child("note_input"))
+}
+
+fn Screen.close_note(mut s: Screen) {
+    s.note_open = false
+    s.note_edit = .None
+    s.note_field.set("")
+    s.note_quote = ""
+    s.note_rects = Vec.new<sumi.Rect>()
+    s.dirty = true
+}
+
+pub fn Screen.cancel_note(mut s: Screen) {
+    if !s.note_open { return }
+    s.close_note()
+}
+
+/// Saves the note text into a new note mark or updates the edited note.
+pub fn Screen.save_note(mut s: Screen) {
+    if !s.note_open { return }
+    let body = s.note_field.value.trim()
+    if body.is_empty() {
+        s.close_note()
+        return
+    }
+    match s.note_edit {
+        .Some(index) => {
+            if index < s.marks.len() && s.marks[index].kind == MarkKind.Note {
+                let old = s.marks[index]
+                s.marks[index] = Mark {
+                    page: old.page,
+                    kind: old.kind,
+                    color: old.color,
+                    text: old.text.clone(),
+                    note: .Some(body.clone()),
+                    rects: old.rects.clone(),
+                }
+            }
+        },
+        .None => {
+            let .Some(mark) = make_note(s.note_page, s.note_color, s.note_quote, body, s.note_rects.clone()) else {
+                s.close_note()
+                return
+            }
+            s.marks.push(move mark)
+            s.selection = .None
+            s.select_dragging = false
+        },
+    }
+    s.close_note()
     s.invalidate_render()
 }
 
@@ -817,10 +943,11 @@ pub fn Screen.adopt_document(
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let confirm_open = s.pending_open is .Some(_)
+    let modal_open = s.open_dialog || confirm_open || s.note_open
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
-            bind_keys(mut v, s.find_open, s.open_dialog || confirm_open)
+            bind_keys(mut v, s.find_open, modal_open)
             topbar(mut v, s)
             command_row(mut v, s)
             v.rect("rule", ui.Box {
@@ -838,6 +965,7 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
         }
         if s.open_dialog { open_modal(mut v, s) }
         if confirm_open { confirm_modal(mut v, s) }
+        if s.note_open { note_modal(mut v, s) }
     }
 }
 
@@ -882,6 +1010,7 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
     v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
+    v.key(ui.KeyIn.Char { ch: 110u32 }, plain, Msg.MarkNote)
     v.key(ui.KeyIn.Char { ch: 49u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Yellow) })
     v.key(ui.KeyIn.Char { ch: 50u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Blue) })
     v.key(ui.KeyIn.Char { ch: 51u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Green) })
@@ -1128,6 +1257,7 @@ fn mark_tools(mut v: ui.View<Msg>, t: Tokens, icons: Icons, has_sel: bool) {
         icon_button(mut v, t, "mark_highlight", icons.highlighter, "Destacar (H)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkHighlight)
         icon_button(mut v, t, "mark_underline", icons.underline, "Sublinhar (U)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkUnderline)
         icon_button(mut v, t, "mark_strike", icons.strike, "Riscar (S)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkStrikeOut)
+        icon_button(mut v, t, "mark_note", icons.note, "Adicionar nota (N)", has_sel, false, BUTTON_BOX, ICON_BOX, Msg.MarkNote)
     }
 }
 
@@ -1433,6 +1563,7 @@ fn marks_list(mut v: ui.View<Msg>, s: Screen) {
 
 fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
     let mark = s.marks[index]
+    let preview = mark_preview(mark)
     v.row_ix(index, ui.Box {
         style: v.style(ui.Style { hover_bg: .Some(t.hover), pressed_bg: .Some(t.line), radius: 6.0 }),
         w: .Fill,
@@ -1447,12 +1578,16 @@ fn mark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
             w: .Fixed(10.0), h: .Fixed(10.0),
         })
         v.col("mark_body", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+            if mark.kind is MarkKind.Note {
+                v.on_click(Msg.EditNote { index })
+                v.describe(0u8, "Editar nota")
+            }
             v.text("mark_kind", mark_kind_label(mark.kind), v.style(ui.Style {
                 font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                 color: .Some(t.ink),
             }))
-            if !mark.text.is_empty() {
-                v.text("mark_text", mark_snippet(mark.text, MARK_TEXT_CAP), v.style(ui.Style {
+            if !preview.is_empty() {
+                v.text("mark_text", preview, v.style(ui.Style {
                     font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                     color: .Some(t.faint),
                 }))
@@ -1640,6 +1775,136 @@ fn confirm_modal(mut v: ui.View<Msg>, s: Screen) {
                         v.text("confirm_discard_label", "Descartar e abrir", v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
                             color: .Some(t.page),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn note_changed(move change: ui.FieldChange) -> Msg {
+    Msg.NoteChanged { change: move change }
+}
+
+fn bind_note_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    let ctrl = ui.Mods { ctrl: true }
+    v.key(ui.KeyIn.Escape, plain, Msg.NoteCancel)
+    v.key(ui.KeyIn.Enter, plain, Msg.NoteSave)
+    v.key(ui.KeyIn.Enter, cmd, Msg.NoteSave)
+    v.key(ui.KeyIn.Enter, ctrl, Msg.NoteSave)
+}
+
+fn note_modal(mut v: ui.View<Msg>, s: Screen) {
+    let t = s.tokens
+    let editing = s.note_edit is .Some(_)
+    let overlay = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.deep.with_alpha(0.72))
+    })
+    v.stack("note_overlay", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("note_backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.NoteCancel)
+        v.decorative()
+        v.col("note_center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.pop)
+                border_w: 1.0
+                border: .Some(t.line_elevated)
+                radius: 12.0
+                pad: ui.Insets.all(20.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.25
+            })
+            v.col("note_panel", ui.Box {
+                style: panel,
+                w: .Fixed(CONFIRM_W),
+                h: .Hug,
+                gap: 10.0,
+            }) { mut v =>
+                bind_note_keys(mut v)
+                v.describe_dialog()
+                v.text("note_title", if editing { "Editar nota" } else { "Nova nota" }, v.style(ui.Style {
+                    font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+                if !s.note_quote.is_empty() {
+                    v.text("note_quote", "\"${s.note_quote}\"", v.style(ui.Style {
+                        font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                        color: .Some(t.muted),
+                    }))
+                }
+                let field_st = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                    color: .Some(t.ink),
+                    bg: .Some(t.fill_1),
+                    border_w: 1.0,
+                    border: .Some(t.accent),
+                    radius: 6.0,
+                    pad: ui.Insets.xy(8.0, 0.0),
+                    focus_for: v.scope_id().child("note_input"),
+                })
+                v.text_field("note_input", "Escreva uma nota…", s.note_field, ui.FieldSpec {
+                    w: ui.Sizing.Fill,
+                    h: ui.Sizing.Fixed { pt: 32.0 },
+                    style: field_st,
+                }, note_changed)
+                v.row("note_actions", ui.Box {
+                    w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                }) { mut v =>
+                    v.text("note_hint", "Enter salvar · Esc cancelar", v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                        color: .Some(t.faint),
+                    }))
+                    v.spacer("note_push", .Fill, .Fixed(1.0))
+                    let cancel_style = v.style(ui.Style {
+                        bg: .Some(t.fill_3),
+                        hover_bg: .Some(t.hover),
+                        pressed_bg: .Some(t.line),
+                        radius: 6.0,
+                    })
+                    v.row("note_cancel", ui.Box {
+                        style: cancel_style,
+                        w: .Hug,
+                        h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center,
+                        justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.NoteCancel)
+                        v.describe(0u8, "Cancelar")
+                        v.text("note_cancel_label", "Cancelar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                            color: .Some(t.ink),
+                        }))
+                    }
+                    let save_style = v.style(ui.Style {
+                        bg: .Some(t.accent),
+                        hover_bg: .Some(t.accent_bg),
+                        pressed_bg: .Some(t.line),
+                        radius: 6.0,
+                    })
+                    v.row("note_save", ui.Box {
+                        style: save_style,
+                        w: .Hug,
+                        h: .Fixed(CONTROL_H),
+                        pad: ui.Insets.xy(14.0, 0.0),
+                        align: .Center,
+                        justify: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.NoteSave)
+                        v.describe(0u8, "Salvar nota")
+                        v.text("note_save_label", "Salvar", v.style(ui.Style {
+                            font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
+                            color: .Some(t.accent_contrast),
                         }))
                     }
                 }
@@ -2032,7 +2297,18 @@ fn mark_kind_label(kind: MarkKind) -> str {
         MarkKind.Highlight => "Destaque",
         MarkKind.Underline => "Sublinhado",
         MarkKind.StrikeOut => "Riscado",
+        MarkKind.Note => "Nota",
     }
+}
+
+fn mark_preview(mark: Mark) -> str {
+    if mark.kind is MarkKind.Note {
+        match mark.note {
+            .Some(body) => if !body.is_empty() { return mark_snippet(body, MARK_TEXT_CAP) },
+            .None => (),
+        }
+    }
+    mark_snippet(mark.text, MARK_TEXT_CAP)
 }
 
 fn mark_color_label(c: MarkColor) -> str {

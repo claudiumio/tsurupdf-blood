@@ -9,6 +9,7 @@ pub enum MarkKind {
     Highlight
     Underline
     StrikeOut
+    Note
 }
 
 pub struct Mark {
@@ -16,6 +17,7 @@ pub struct Mark {
     pub kind: MarkKind
     pub color: sumi.Rgba
     pub text: str
+    pub note: Option<str>
     pub rects: Vec<sumi.Rect>
 }
 
@@ -110,11 +112,18 @@ pub fn mark_ink(kind: MarkKind, swatch: u64) -> sumi.Rgba {
 pub fn save_marks_of(marks: Vec<Mark>) -> Vec<sumi.SaveMark> {
     let out = Vec.new<sumi.SaveMark>()
     for mark in marks {
+        let contents = match mark.kind {
+            MarkKind.Note => match mark.note {
+                .Some(body) => body.clone(),
+                .None => "".clone(),
+            },
+            _ => mark.text.clone(),
+        }
         out.push(sumi.SaveMark {
             page: mark.page.to_u64(),
             kind: save_kind(mark.kind),
             color: mark.color,
-            contents: mark.text.clone(),
+            contents,
             rects: mark.rects.clone(),
         })
     }
@@ -126,6 +135,7 @@ fn save_kind(kind: MarkKind) -> sumi.SaveKind {
         MarkKind.Highlight => sumi.SaveKind.Highlight,
         MarkKind.Underline => sumi.SaveKind.Underline,
         MarkKind.StrikeOut => sumi.SaveKind.StrikeOut,
+        MarkKind.Note => sumi.SaveKind.Note,
     }
 }
 
@@ -136,7 +146,24 @@ pub fn make_mark(page: u32, kind: MarkKind, swatch: u64, text: str, move rects: 
         if !r.is_empty() { clean.push(r) }
     }
     if clean.is_empty() { return .None }
-    .Some(Mark { page, kind, color: mark_ink(kind, swatch), text: text.clone(), rects: clean })
+    .Some(Mark { page, kind, color: mark_ink(kind, swatch), text: text.clone(), note: .None, rects: clean })
+}
+
+/// Builds a note mark carrying the quoted selection snippet and its text body.
+pub fn make_note(page: u32, color: sumi.Rgba, quote: str, body: str, move rects: Vec<sumi.Rect>) -> Option<Mark> {
+    let clean = Vec.new<sumi.Rect>()
+    for r in rects {
+        if !r.is_empty() { clean.push(r) }
+    }
+    if clean.is_empty() { return .None }
+    .Some(Mark {
+        page,
+        kind: MarkKind.Note,
+        color,
+        text: quote.clone(),
+        note: .Some(body.clone()),
+        rects: clean,
+    })
 }
 
 /// One-line snippet of the marked text for the sidebar, collapsed and capped.
@@ -204,6 +231,31 @@ pub fn paint_marks(mut canvas: sumi.Canvas, marks: Vec<Mark>, page: u32, factor:
                 for r in marks[i].rects { paths.push(strikeout_path(r, factor)) }
                 if !paths.is_empty() {
                     sumi.stroke(mut canvas, paths, color, MARK_STROKE_PT * factor)
+                }
+            },
+            MarkKind.Note => {
+                match sumi.note_marker_rect(marks[i].rects) {
+                    .Some(anchor) => {
+                        let fill_color = sumi.Rgba { r: color.r, g: color.g, b: color.b, a: 235u8 }
+                        let border = sumi.Rgba { r: 40u8, g: 40u8, b: 40u8, a: 120u8 }
+                        let outer = Vec.new<sumi.Subpath>()
+                        outer.push(scaled_rect_path(anchor, factor))
+                        sumi.fill(mut canvas, outer, fill_color, sumi.FillRule.NonZero)
+                        let frame = Vec.new<sumi.Subpath>()
+                        frame.push(scaled_rect_path(anchor, factor))
+                        sumi.stroke(mut canvas, frame, border, 1.0 * factor)
+                        let inner_anchor = sumi.Rect {
+                            x: anchor.x + anchor.w * 0.28,
+                            y: anchor.y + anchor.h * 0.28,
+                            w: anchor.w * 0.44,
+                            h: anchor.w * 0.44,
+                        }
+                        let lines = Vec.new<sumi.Subpath>()
+                        lines.push(underline_path(sumi.Rect { x: inner_anchor.x, y: inner_anchor.y, w: inner_anchor.w, h: 1.0 }, factor))
+                        lines.push(strikeout_path(sumi.Rect { x: inner_anchor.x, y: inner_anchor.y + inner_anchor.h * 0.45, w: inner_anchor.w, h: 1.0 }, factor))
+                        sumi.stroke(mut canvas, lines, border, 1.0 * factor)
+                    },
+                    .None => (),
                 }
             },
         }

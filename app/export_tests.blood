@@ -12,21 +12,21 @@ test "markdown export escapes and formats marks by page" {
         kind: MarkKind.StrikeOut,
         color: mark_ink(MarkKind.StrikeOut, 3u64),
         text: "  risco\n aqui ".clone(),
-        rects: Vec.new<sumi.Rect>(),
+        note: .None, rects: Vec.new<sumi.Rect>(),
     })
     marks.push(Mark {
         page: 0u32,
         kind: MarkKind.Highlight,
         color: mark_ink(MarkKind.Highlight, 0u64),
         text: "a*b_c".clone(),
-        rects: Vec.new<sumi.Rect>(),
+        note: .None, rects: Vec.new<sumi.Rect>(),
     })
     marks.push(Mark {
         page: 0u32,
         kind: MarkKind.Underline,
         color: mark_ink(MarkKind.Underline, 1u64),
         text: "".clone(),
-        rects: Vec.new<sumi.Rect>(),
+        note: .None, rects: Vec.new<sumi.Rect>(),
     })
     match marks_markdown("guia\n  folio.pdf", marks, labels) {
         .Some(out) => {

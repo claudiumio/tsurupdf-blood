@@ -10,6 +10,7 @@ pub enum SaveKind {
     Highlight,
     Underline,
     StrikeOut,
+    Note,
 }
 
 pub struct SaveMark {
@@ -250,6 +251,7 @@ fn sv_subtype(kind: SaveKind) -> str {
         SaveKind.Highlight => "Highlight",
         SaveKind.Underline => "Underline",
         SaveKind.StrikeOut => "StrikeOut",
+        SaveKind.Note => "Text",
     }
 }
 
@@ -297,6 +299,7 @@ fn sv_ap_content(mut content: std.bytes.Bytes, kind: SaveKind, color: Rgba, rect
                 sv_coord(mut content, y + r.h * 0.5)
                 content.push_str(" l\n")
             },
+            SaveKind.Note => (),
         }
     }
     if kind is SaveKind.Highlight { content.push_str("f\n") } else { content.push_str("S\n") }
@@ -326,6 +329,39 @@ fn sv_write_ap(
     out.push_str(" >>\nstream\n")
     out.push_bytes(bytes)
     out.push_str("\nendstream\nendobj\n")
+}
+
+fn sv_write_note(
+    mut out: std.bytes.Bytes,
+    num: u64,
+    mut written: Vec<(u64, u64)>,
+    mark: SaveMark,
+    rect: Rect,
+    page_num: u32,
+    page_gen: u16,
+    serial: u64,
+) {
+    written.push((num, out.len()))
+    out.push_u64(num)
+    out.push_str(" 0 obj\n<< /Type /Annot /Subtype /Text /Rect [")
+    sv_coord(mut out, rect.x)
+    out.push_byte(32u8)
+    sv_coord(mut out, rect.y)
+    out.push_byte(32u8)
+    sv_coord(mut out, rect.x + rect.w)
+    out.push_byte(32u8)
+    sv_coord(mut out, rect.y + rect.h)
+    out.push_str("] /C [")
+    sv_color(mut out, mark.color)
+    out.push_str("] /F 4 /P ")
+    out.push_u64(page_num.to_u64())
+    out.push_byte(32u8)
+    out.push_u64(page_gen.to_u64())
+    out.push_str(" R /Contents ")
+    sv_text_string(mut out, mark.contents)
+    out.push_str(" /T (TsuruPDF) /NM (tsuru-")
+    out.push_u64(serial)
+    out.push_str(") /Name /Comment /Open false >>\nendobj\n")
 }
 
 fn sv_write_annot(
@@ -515,6 +551,15 @@ pub fn save_marks(data: [u8], marks: Vec<SaveMark>) -> Vec<u8> fails { pdf.Error
         for k in page_marks {
             let mark = marks[k]
             if mark.rects.is_empty() { continue }
+            if mark.kind is SaveKind.Note {
+                let .Some(marker) = note_marker_rect(mark.rects) else { continue }
+                let user_rect = sv_user_rect(inv, marker)
+                sv_write_note(mut out, next, mut written, mark, user_rect, pages[pi].obj_num, pages[pi].gen, serial)
+                extra.push(next)
+                next = next + 1u64
+                serial = serial + 1u64
+                continue
+            }
             let user_rects: Vec<Rect> = []
             for r in mark.rects { user_rects.push(sv_user_rect(inv, r)) }
             if user_rects.is_empty() { continue }

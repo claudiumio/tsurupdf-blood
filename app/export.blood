@@ -118,6 +118,15 @@ fn mark_kind_md(kind: MarkKind) -> str {
         MarkKind.Highlight => "destaque",
         MarkKind.Underline => "sublinhado",
         MarkKind.StrikeOut => "riscado",
+        MarkKind.Note => "nota",
+    }
+}
+
+fn mark_note_body(mark: Mark) -> str {
+    if mark.kind != MarkKind.Note { return "".clone() }
+    match mark.note {
+        .Some(raw) => collapse_space(raw),
+        .None => "".clone(),
     }
 }
 
@@ -136,7 +145,12 @@ pub fn marks_markdown(doc_name: str, marks: Vec<Mark>, labels: PageLabels) -> Op
         }
         let quote = collapse_space(mark.text)
         let quoted = if quote.is_empty() { "_(trecho indisponível)_" } else { "\"${md_escape(quote)}\"" }
-        lines.push("- ${page} — ${quoted} _(${mark_kind_md(mark.kind)})_")
+        let note = mark_note_body(mark)
+        if !note.is_empty() {
+            lines.push("- ${page} — ${quoted} — Nota: \"${md_escape(note)}\"")
+        } else {
+            lines.push("- ${page} — ${quoted} _(${mark_kind_md(mark.kind)})_")
+        }
     }
     .Some(std.text.join(lines, "\n"))
 }

@@ -81,6 +81,25 @@ fn sv_marks() -> Vec<SaveMark> {
     marks
 }
 
+test "saving a note writes a Text annotation with its contents" {
+    let doc = sv_doc()
+    let marks = Vec.new<SaveMark>()
+    marks.push(SaveMark {
+        page: 0u64,
+        kind: SaveKind.Note,
+        color: Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 },
+        contents: "Revisar isto".clone(),
+        rects: sv_rect(20.0, 40.0, 80.0, 12.0),
+    })
+    let saved = save_marks(doc.view_of(), marks)?
+    let page0 = page_annotations(saved.view_of(), 0u64)?
+    assert page0.len() == 1u64
+    assert page0[0u64].kind is AnnotKind.Text
+    assert page0[0u64].contents == "Revisar isto"
+    assert page0[0u64].rect.w > 0.0 && page0[0u64].rect.h > 0.0
+    assert page_annotations(saved.view_of(), 1u64)?.is_empty()
+}
+
 test "saving marks appends annotations the engine reads back" {
     let doc = sv_doc()
     let saved = save_marks(doc.view_of(), sv_marks())?

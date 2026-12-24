@@ -307,6 +307,21 @@ pub fn draw_annotations(mut canvas: Canvas, annotations: Vec<Annotation>, page_m
     }
 }
 
+pub const NOTE_MARKER_SIZE: f32 = 16.0
+
+/// Display-space marker for a note: a small sticky square at the top-right of
+/// the first selected line (clamped inside that line).
+pub fn note_marker_rect(rects: Vec<Rect>) -> Option<Rect> {
+    for r in rects {
+        if r.is_empty() { continue }
+        let size = std.num.min(NOTE_MARKER_SIZE, std.num.min(r.w, r.h.max(NOTE_MARKER_SIZE)))
+        let x = std.num.max(r.x, r.x + r.w - size)
+        let y = r.y + std.num.max(0.0, r.h - size) * 0.5
+        return .Some(Rect { x, y, w: size, h: size })
+    }
+    .None
+}
+
 // Maps the appearance BBox (after /Matrix) onto the annotation /Rect in PDF
 // page space, returning the form-to-page matrix.
 fn ad_appearance_matrix(matrix: Matrix, bbox: Rect, rect: Rect) -> Option<Matrix> {

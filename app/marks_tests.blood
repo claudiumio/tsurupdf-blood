@@ -227,7 +227,7 @@ test "save marks map kind, page, colour and rects to the engine model" {
         kind: MarkKind.Underline,
         color: mark_ink(MarkKind.Underline, 2u64),
         text: "Trecho marcado".clone(),
-        rects: mk_rects(4.0, 5.0, 6.0, 7.0),
+        note: .None, rects: mk_rects(4.0, 5.0, 6.0, 7.0),
     })
     let saved = save_marks_of(marks)
     assert saved.len() == 1u64
@@ -244,7 +244,7 @@ test "save copy needs marks and a document path" {
     s.path = "/docs/guia.pdf"
     s.request_save_copy()
     assert s.save_request is .None
-    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), text: "x".clone(), rects: Vec.new<sumi.Rect>() })
+    s.marks.push(Mark { page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64), text: "x".clone(), note: .None, rects: Vec.new<sumi.Rect>() })
     s.request_save_copy()
     match s.take_save_request() {
         .Some(target) => assert target == "/docs/guia-marcado.pdf",

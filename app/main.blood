@@ -92,6 +92,7 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
         theme: upload_icon(mut sh, theme_glyph, roles.label_2, ICON_PX),
         bookmark: upload_icon(mut sh, "bookmark", roles.accent, ICON_PX),
+        note: upload_icon(mut sh, "note", roles.label_2, ICON_PX),
     }
 }
 
