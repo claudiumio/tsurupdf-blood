@@ -1,5 +1,8 @@
 namespace sumi
 
+// Matches pdf.MAX_STREAM_DECODE: decoded samples and derived buffers stay within 128 MiB.
+pub const MAX_IMAGE_BYTES: u64 = 134_217_728u64;
+
 // Decoded image XObject samples in PDF image space: row 0 is the top row,
 // columns run left to right. Samples are 8-bit components, 1-bit packed rows
 // for stencil masks, or packed index_bits-wide indices for Indexed images.
@@ -49,7 +52,12 @@ fn row_bytes(img: ImageData) -> u64 {
 
 pub fn ImageData.valid(img: ImageData) -> bool {
     if img.width == 0u64 || img.height == 0u64 { return false }
-    img.samples.len() >= row_bytes(img) * img.height
+    if img.width > MAX_IMAGE_BYTES || img.height > MAX_IMAGE_BYTES { return false }
+    if img.format == .Indexed && (img.index_bits == 0u64 || img.index_bits > 8u64) { return false }
+    let stride = row_bytes(img)
+    if stride == 0u64 || stride > MAX_IMAGE_BYTES { return false }
+    if img.height > MAX_IMAGE_BYTES / stride { return false }
+    img.samples.len() >= stride * img.height
 }
 
 pub fn unit_byte(v: f32) -> u8 {
@@ -101,15 +109,19 @@ pub fn cmyk_rgba(c: f32, m: f32, y: f32, k: f32) -> Rgba {
     Rgba.rgb(unit_byte(r), unit_byte(g), unit_byte(b))
 }
 
-fn component_unit(img: ImageData, raw: f32, comp: u64) -> f32 {
+pub fn decode_unit(decode: [f32], comp: u64, raw: f32) -> f32 {
     let base = comp * 2u64
     let lo = 0.0f32
     let hi = 1.0f32
-    if img.decode.len() > base + 1u64 {
-        lo = img.decode[base]
-        hi = img.decode[base + 1u64]
+    if decode.len() > base + 1u64 {
+        lo = decode[base]
+        hi = decode[base + 1u64]
     }
     (lo + raw * (hi - lo)).clamp(0.0, 1.0)
+}
+
+fn component_unit(img: ImageData, raw: f32, comp: u64) -> f32 {
+    decode_unit(img.decode.view_of(), comp, raw)
 }
 
 fn packed_bits(samples: [u8], stride: u64, row: u64, col: u64, bits: u64) -> u64 {
@@ -209,6 +221,9 @@ pub fn ImageData.opaque_direct(img: ImageData) -> bool {
 // Row-major premultiplied RGBA8 plane, ready for filtered compositing.
 pub fn ImageData.premul_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
     if !img.valid() { return Vec.new<u8>() }
+    let max_pixels = MAX_IMAGE_BYTES / 4u64
+    if img.width > max_pixels { return Vec.new<u8>() }
+    if img.height > max_pixels / img.width { return Vec.new<u8>() }
     let count = img.width * img.height
     let out = Vec.with_capacity<u8>(count * 4u64)
     let alpha_same = img.alpha.len() >= count

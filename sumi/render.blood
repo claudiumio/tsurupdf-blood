@@ -571,12 +571,13 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     if sw <= 0i64 || sh <= 0i64 || sw.to_u64() != width || sh.to_u64() != height { return empty }
     let bpc = int_field(data, mut doc, soft.dict, "BitsPerComponent", 8i64)?
     if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 { return empty }
+    let bits = bpc.to_u64()
+    let .Some(total) = checked_packed_bytes(width, height, 1u64, bits) else { return empty }
     let decode = decode_array(data, mut doc, soft.dict, 1u64)?
     let raw = data[soft.start..(soft.start + soft.len)]
     let decoded = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
-    let bits = bpc.to_u64()
     let stride = (width * bits + 7u64) / 8u64
-    if decoded.len() < stride * height { return empty }
+    if decoded.len() < total { return empty }
     let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
     let lo = decode[0]
     let hi = decode[1]
@@ -600,29 +601,61 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     out
 }
 
-// Unpacks 1/2/4/16-bit samples into row-major 8-bit components.
-fn normalize_samples(decoded: [u8], width: u64, height: u64, components: u64, bits: u64) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(width * height * components)
+fn checked_image_samples(width: u64, height: u64, components: u64) -> Option<u64> {
+    if width == 0u64 || height == 0u64 || components == 0u64 { return .None }
+    if width > MAX_IMAGE_BYTES || components > MAX_IMAGE_BYTES { return .None }
+    let per_row = width * components
+    if per_row == 0u64 || per_row > MAX_IMAGE_BYTES { return .None }
+    if height > MAX_IMAGE_BYTES / per_row { return .None }
+    .Some(per_row * height)
+}
+
+fn checked_packed_bytes(width: u64, height: u64, components: u64, bits: u64) -> Option<u64> {
+    if width == 0u64 || height == 0u64 || components == 0u64 || bits == 0u64 || bits > 16u64 { return .None }
+    if width > MAX_IMAGE_BYTES || components > MAX_IMAGE_BYTES { return .None }
+    let stride = (width * components * bits + 7u64) / 8u64
+    if stride == 0u64 || stride > MAX_IMAGE_BYTES { return .None }
+    if height > MAX_IMAGE_BYTES / stride { return .None }
+    .Some(stride * height)
+}
+
+// Unpacks 1/2/4/8/16-bit samples into row-major 8-bit components, applying
+// /Decode at the source precision before rounding to bytes.
+fn normalize_samples(
+    decoded: [u8],
+    width: u64,
+    height: u64,
+    components: u64,
+    bits: u64,
+    decode: [f32],
+) -> Vec<u8> {
+    let empty = Vec.new<u8>()
+    if bits != 1u64 && bits != 2u64 && bits != 4u64 && bits != 8u64 && bits != 16u64 { return empty }
+    let .Some(need) = checked_image_samples(width, height, components) else { return empty }
+    let .Some(decoded_bytes) = checked_packed_bytes(width, height, components, bits) else { return empty }
+    if decoded.len() < decoded_bytes { return empty }
+    let out = Vec.with_capacity<u8>(need)
     if bits == 8u64 {
-        let need = width * height * components
-        if decoded.len() < need { return out }
-        for i in 0..need { out.push(decoded[i]) }
+        for i in 0..need {
+            let comp = i % components
+            let raw = decoded[i].to_f32() / 255.0
+            out.push(unit_byte(decode_unit(decode, comp, raw)))
+        }
         return out
     }
     if bits == 16u64 {
-        let need = width * height * components
-        if decoded.len() < need * 2u64 { return out }
         for i in 0..need {
             let hi_byte = decoded[i * 2u64].to_u64()
             let lo_byte = decoded[i * 2u64 + 1u64].to_u64()
             let v = (hi_byte << 8u64) | lo_byte
-            out.push(((v * 255u64 + 32767u64) / 65535u64).to_u8())
+            let comp = i % components
+            out.push(unit_byte(decode_unit(decode, comp, v.to_f32() / 65535.0)))
         }
         return out
     }
     let stride = (width * components * bits + 7u64) / 8u64
-    if decoded.len() < stride * height { return out }
     let max_v = (1u64 << bits.to_u8()) - 1u64
+    let max_f = max_v.to_f32()
     for row in 0..height {
         for col in 0..width {
             for comp in 0..components {
@@ -630,7 +663,7 @@ fn normalize_samples(decoded: [u8], width: u64, height: u64, components: u64, bi
                 let byte = decoded[row * stride + offset / 8u64].to_u64()
                 let shift = (8u64 - bits - (offset % 8u64)).to_u8()
                 let sample = (byte >> shift) & max_v
-                out.push(((sample * 255u64 + max_v / 2u64) / max_v).to_u8())
+                out.push(unit_byte(decode_unit(decode, comp, sample.to_f32() / max_f)))
             }
         }
     }
@@ -641,15 +674,18 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     let w = int_field(data, mut doc, dict, "Width", 0i64)?
     let h = int_field(data, mut doc, dict, "Height", 0i64)?
     if w <= 0i64 || h <= 0i64 { return .None }
+    let width = w.to_u64()
+    let height = h.to_u64()
     let mask = bool_field(data, mut doc, dict, "ImageMask")?
     if mask {
         let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 1i64)?
         if bpc != 1i64 { return .None }
+        let .Some(_) = checked_packed_bytes(width, height, 1u64, 1u64) else { return .None }
         let decode = decode_array(data, mut doc, dict, 1u64)?
         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
         let img = ImageData {
-            width: w.to_u64(),
-            height: h.to_u64(),
+            width,
+            height,
             format: .Mask,
             decode,
             samples: decoded,
@@ -670,24 +706,32 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
         .Rgb => 3u64,
         .Cmyk => 4u64,
     }
+    let bits = bpc.to_u64()
+    if format == .Indexed {
+        let .Some(_) = checked_packed_bytes(width, height, 1u64, bits) else { return .None }
+    } else {
+        let .Some(_) = checked_image_samples(width, height, components) else { return .None }
+        let .Some(_) = checked_packed_bytes(width, height, components, bits) else { return .None }
+    }
     let decode = decode_array(data, mut doc, dict, components)?
     let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
     let samples = if format == .Indexed {
         decoded.view_of().to_vec()
     } else {
-        normalize_samples(decoded.view_of(), w.to_u64(), h.to_u64(), components, bpc.to_u64())
+        normalize_samples(decoded.view_of(), width, height, components, bits, decode.view_of())
     }
     if samples.len() == 0u64 { return .None }
+    let stored_decode = if format == .Indexed { decode } else { default_decode(components) }
     let interpolate = bool_field(data, mut doc, dict, "Interpolate")?
     let img = ImageData {
-        width: w.to_u64(),
-        height: h.to_u64(),
+        width,
+        height,
         format,
-        decode,
+        decode: stored_decode,
         samples,
-        alpha: load_smask(data, mut doc, dict, w.to_u64(), h.to_u64())?,
+        alpha: load_smask(data, mut doc, dict, width, height)?,
         palette: space.palette,
-        index_bits: bpc.to_u64(),
+        index_bits: bits,
         interpolate,
     }
     if !img.valid() { return .None }
@@ -861,10 +905,12 @@ fn draw_image_axis(
         }
         return
     }
+    if src_w > MAX_IMAGE_BYTES / 4u64 { return }
     let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
-    let temp = Vec.with_capacity<u8>(src_w * n_dy * 4u64)
+    let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
+        std.Vec.consume(mut temp, temp.len())
         let ta = yt.off[j]
         let tb = yt.off[j + 1u64]
         for c in 0..src_w {
@@ -885,10 +931,7 @@ fn draw_image_axis(
             temp.push(sb.round().clamp(0.0, 255.0).to_u8())
             temp.push(sa.round().clamp(0.0, 255.0).to_u8())
         }
-    }
-    for j in 0..n_dy {
         let y = y0 + j
-        let row_base = j * src_w * 4u64
         for i in 0..n_dx {
             let x = x0 + i
             let ta = xt.off[i]
@@ -899,7 +942,7 @@ fn draw_image_axis(
             let sa = 0.0f32
             for t in ta..tb {
                 let wt = xt.weight[t]
-                let base = row_base + xt.idx[t] * 4u64
+                let base = xt.idx[t] * 4u64
                 sr = sr + temp[base].to_f32() * wt
                 sg = sg + temp[base + 1u64].to_f32() * wt
                 sb = sb + temp[base + 2u64].to_f32() * wt
@@ -982,6 +1025,7 @@ fn draw_image_axis_opaque(
         }
         return
     }
+    if src_w > MAX_IMAGE_BYTES / 4u64 { return }
     let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
     let x_wsum = Vec.with_capacity<f32>(n_dx)
@@ -996,8 +1040,9 @@ fn draw_image_axis_opaque(
         for t in yt.off[j]..yt.off[j + 1u64] { sum = sum + yt.weight[t] }
         y_wsum.push(sum)
     }
-    let temp = Vec.with_capacity<u8>(src_w * n_dy * 4u64)
+    let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
+        std.Vec.consume(mut temp, temp.len())
         let ta = yt.off[j]
         let tb = yt.off[j + 1u64]
         for c in 0..src_w {
@@ -1026,10 +1071,7 @@ fn draw_image_axis_opaque(
             temp.push(sb.round().clamp(0.0, 255.0).to_u8())
             temp.push(255u8)
         }
-    }
-    for j in 0..n_dy {
         let y = y0 + j
-        let row_base = j * src_w * 4u64
         let ysum = y_wsum[j]
         for i in 0..n_dx {
             let x = x0 + i
@@ -1040,7 +1082,7 @@ fn draw_image_axis_opaque(
             let sb = 0.0f32
             for t in ta..tb {
                 let wt = xt.weight[t]
-                let base = row_base + xt.idx[t] * 4u64
+                let base = xt.idx[t] * 4u64
                 sr = sr + temp[base].to_f32() * wt
                 sg = sg + temp[base + 1u64].to_f32() * wt
                 sb = sb + temp[base + 2u64].to_f32() * wt
@@ -1115,8 +1157,9 @@ fn draw_image_affine(
     let h = img.height
     let wf = w.to_f32()
     let hf = h.to_f32()
-    let sx_rot = (inv.a * inv.a + inv.b * inv.b).sqrt() * wf
-    let sy_rot = (inv.c * inv.c + inv.d * inv.d).sqrt() * hf
+    // Rows of the inverse map device pixels back to image u/v axes.
+    let sx_rot = (inv.a * inv.a + inv.c * inv.c).sqrt() * wf
+    let sy_rot = (inv.b * inv.b + inv.d * inv.d).sqrt() * hf
     let huge_up = sx_rot <= 0.2500001 || sy_rot <= 0.2500001
     let interp = img.interpolate || !huge_up
     for y in y0..y1 {

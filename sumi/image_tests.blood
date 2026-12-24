@@ -186,3 +186,19 @@ test "image premul plane multiplies rgb by alpha" {
     assert plane.len() == 4u64
     assert plane[0] == 128u8 && plane[1] == 0u8 && plane[2] == 0u8 && plane[3] == 128u8
 }
+
+test "image rejects overflowing dimensions" {
+    let samples = Vec.new<u8>()
+    samples.push(0u8)
+    samples.push(0u8)
+    let img = ImageData {
+        width: 6148914691236517206u64,
+        height: 3u64,
+        format: .Gray,
+        decode: default_decode(1u64),
+        samples,
+    }
+    assert !img.valid()
+    let plane = img.premul_plane(Rgba.rgb(0u8, 0u8, 0u8))
+    assert plane.len() == 0u64
+}

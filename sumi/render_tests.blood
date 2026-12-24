@@ -360,3 +360,29 @@ test "render honors ImageMask Decode [1 0]" {
     let clear = rp_pixel(c, 7u64, 5u64)
     assert clear.r == 255u8 && clear.g == 255u8 && clear.b == 255u8
 }
+
+const IMAGE_HUGE_DIMS_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 6148914691236517206 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 5 >>\nstream\n0000>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 25 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000305 00000 n \n0000000433 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n508\n%%EOF\n"
+
+const IMAGE_GRAY16_DECODE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 16 /Decode [0 0.5] /Filter /ASCIIHexDecode /Length 5 >>\nstream\nFFFE>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 25 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000304 00000 n \n0000000432 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n507\n%%EOF\n"
+
+const IMAGE_ROTATED_UPSCALE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 25 >>\nstream\n000000FFFFFF000000FFFFFF>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 52 >>\nstream\nq 8.48528 8.48528 -2.82843 2.82843 4 8 cm /Im1 Do Q\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000307 00000 n \n0000000435 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n537\n%%EOF\n"
+
+test "render skips images with overflowing dimensions" {
+    let c = render_page(IMAGE_HUGE_DIMS_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
+}
+
+test "render applies 16-bit Decode before rounding to bytes" {
+    let c = render_page(IMAGE_GRAY16_DECODE_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 5u64, 5u64)
+    assert p.r == 127u8 && p.g == 127u8 && p.b == 127u8
+}
+
+test "render uses nearest on rotated 4x enlargement" {
+    let c = render_page(IMAGE_ROTATED_UPSCALE_PDF, 0u64, 1.0)?
+    let black = rp_pixel(c, 5u64, 17u64)
+    assert black.r == 0u8 && black.g == 0u8 && black.b == 0u8
+    let white = rp_pixel(c, 6u64, 17u64)
+    assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
+}
