@@ -17,6 +17,20 @@ const ROTATE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\ne
 
 const FORM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 7 >>\nstream\n/Fm1 Do\nendstream\nendobj\n5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Matrix [1 0 0 1 5 0] /Resources << >> /Length 21 >>\nstream\n0 1 0 rg 0 0 5 5 re f\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000299 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n455\n%%EOF\n"
 
+const CIRCLE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 102 >>\nstream\n0 g 9 5 m 9 7.209 7.209 9 5 9 c 2.791 9 1 7.209 1 5 c 1 2.791 2.791 1 5 1 c 7.209 1 9 2.791 9 5 c h f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n369\n%%EOF\n"
+
+test "render flattens curves within tight tolerance" {
+    let c = render_page(CIRCLE_PDF, 0u64, 1.0)?
+    let ink = 0u64
+    for y in 0..c.height {
+        for x in 0..c.width {
+            ink = ink + (255u64 - rp_pixel(c, x, y).r.to_u64())
+        }
+    }
+    // pi * 4^2 * 255 ~ 12818; chords at 0.1 px keep the filled area above 49.4 px^2.
+    assert ink >= 12550u64 && ink <= 12700u64
+}
+
 test "render fills red rectangle at expected pixels" {
     let c = render_page(RECT_PDF, 0u64, 1.0)?
     assert c.width == 10u64 && c.height == 10u64

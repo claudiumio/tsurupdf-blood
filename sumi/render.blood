@@ -7,7 +7,7 @@ namespace sumi
 const PDF_WHITE: Rgba = Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
 const PDF_BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
 const PDF_LETTER: Rect = Rect { x: 0.0, y: 0.0, w: 612.0, h: 792.0 }
-const FLATTEN_TOLERANCE: f32 = 0.25
+const FLATTEN_TOLERANCE: f32 = 0.1
 const MAX_FORM_DEPTH: u64 = 8u64
 
 @derive(Copy)
