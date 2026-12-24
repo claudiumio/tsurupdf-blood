@@ -62,6 +62,15 @@ int tsuro_native_prefers_dark(void) {
 }
 
 
+int tsuro_native_release_start(void) {
+    return -1;
+}
+
+int tsuro_native_release_poll(unsigned char *out, size_t out_cap) {
+    put_text(out, out_cap, "");
+    return -1;
+}
+
 int tsuro_native_set_default_reader(void) {
     HINSTANCE r = ShellExecuteA(NULL, "open", "ms-settings:defaultapps", NULL, NULL,
                                 SW_SHOWNORMAL);

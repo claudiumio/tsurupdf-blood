@@ -104,6 +104,7 @@ pub enum Msg {
     OpenSettings
     SettingsClose
     SetDefaultReader
+    CheckUpdate
     Print
     Sign
     PrintSelect { index: u64 }
@@ -294,6 +295,7 @@ pub struct Screen {
     settings_note: Option<str>
     settings_reader_reply: Option<tsuro.native.DefaultReaderReply>
     default_reader_request: bool
+    update_status: Option<UpdateStatus>
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -422,6 +424,7 @@ pub fn Screen.new(
         settings_note: .None,
         settings_reader_reply: .None,
         default_reader_request: false,
+        update_status: .None,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -803,6 +806,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenSettings => s.open_settings(mut cmds),
         .SettingsClose => s.close_settings(),
         .SetDefaultReader => s.request_default_reader(),
+        .CheckUpdate => s.request_update_check(),
         .Print => s.open_print(mut cmds),
         .Sign => s.open_signatures(mut cmds),
         .PrintSelect { index } => s.select_print(index),
@@ -3133,6 +3137,30 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         v.text("settings_recovery_note", note, v.style(ui.Style {
                             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                             color: .Some(t.green),
+                        }))
+                    }
+                }
+                v.col("settings_update", ui.Box {
+                    w: .Fill, h: .Hug, gap: 6.0,
+                }) { mut v =>
+                    v.text("settings_update_label", t.lang.pick("ATUALIZAÇÃO", "UPDATES"), v.style(ui.Style {
+                        font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                        color: .Some(t.muted),
+                    }))
+                    v.row("settings_update_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+                    }) { mut v =>
+                        v.text("settings_version", "${t.lang.pick("Versão", "Version")} ${APP_VERSION}", v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.ink),
+                        }))
+                        v.spacer("settings_update_push", .Fill, .Fixed(1.0))
+                        settings_text_button(mut v, t, "settings_check_update", t.lang.pick("Verificar atualização…", "Check for updates…"), false, Msg.CheckUpdate)
+                    }
+                    if s.update_status is .Some(status) {
+                        v.text("settings_update_note", update_message(status, t.lang), v.style(ui.Style {
+                            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
                         }))
                     }
                 }

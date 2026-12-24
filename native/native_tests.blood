@@ -56,3 +56,16 @@ test "default reader reply maps native platform codes" {
     assert default_reader_from_code(-1i32) is DefaultReaderReply.Unavailable
     assert default_reader_from_code(9i32) is DefaultReaderReply.Unavailable
 }
+
+test "release redirect yields the tag, an empty list or a failure" {
+    let base = "https://github.com/claudiumio/tsurupdf-blood/releases"
+    let tagged = "${base}/tag/v0.2.0"
+    match parse_release(tagged.len().to_i32(), tagged) {
+        .Published { tag } => assert tag == "v0.2.0",
+        _ => assert false,
+    }
+    assert parse_release(base.len().to_i32(), base) is ReleaseReply.NonePublished
+    assert parse_release(-2i32, "") is ReleaseReply.Running
+    assert parse_release(-1i32, "") is ReleaseReply.Failed
+    assert parse_release(0i32, "") is ReleaseReply.Failed
+}
