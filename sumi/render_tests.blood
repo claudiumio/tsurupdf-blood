@@ -140,10 +140,10 @@ test "render draws DeviceRGB image at transformed rect" {
 
 test "render draws 1-bit ImageMask with fill color" {
     let c = render_page(IMAGE_MASK_PDF, 0u64, 1.0)?
-    let painted = rp_pixel(c, 2u64, 5u64)
-    assert painted.r > 200u8 && painted.g < 30u8 && painted.b < 30u8
-    let clear = rp_pixel(c, 7u64, 5u64)
+    let clear = rp_pixel(c, 2u64, 5u64)
     assert clear.r == 255u8 && clear.g == 255u8 && clear.b == 255u8
+    let painted = rp_pixel(c, 7u64, 5u64)
+    assert painted.r > 200u8 && painted.g < 30u8 && painted.b < 30u8
 }
 
 test "render draws DeviceGray image" {
@@ -287,4 +287,76 @@ test "render ignores missing ExtGState and unsupported blend mode" {
     assert left.r < 30u8 && left.g < 30u8 && left.b < 30u8
     let right = rp_pixel(c, 7u64, 5u64)
     assert right.r > 110u8 && right.r < 145u8 && right.g > 110u8 && right.g < 145u8 && right.b > 110u8 && right.b < 145u8
+}
+const IMAGE_GRAY1_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length 3 >>\nstream\n80>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 25 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000285 00000 n \n0000000413 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n488\n%%EOF\n"
+
+const IMAGE_GRAY4_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 4 /Filter /ASCIIHexDecode /Length 3 >>\nstream\nF0>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 25 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000285 00000 n \n0000000413 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n488\n%%EOF\n"
+
+const IMAGE_GRAY16_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /ASCIIHexDecode /Length 9 >>\nstream\nFFFF0000>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 25 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000292 00000 n \n0000000420 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n495\n%%EOF\n"
+
+const IMAGE_UPSCALE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 25 >>\nstream\n000000FFFFFF000000FFFFFF>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 23 >>\nstream\n4 0 0 4 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000307 00000 n \n0000000433 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n506\n%%EOF\n"
+
+const IMAGE_DOWNSCALE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 97 >>\nstream\n000000FFFFFF000000FFFFFFFFFFFF000000FFFFFF000000000000FFFFFF000000FFFFFFFFFFFF000000FFFFFF000000>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 23 >>\nstream\n1 0 0 1 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000379 00000 n \n0000000505 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n578\n%%EOF\n"
+
+const IMAGE_ALPHA_EDGE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [5 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 4 0 R /Filter /ASCIIHexDecode /Length 25 >>\nstream\nFF00000000FFFF00000000FF>\nendstream\nendobj\n4 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 9 >>\nstream\nFF00FF00>\nendstream\nendobj\n5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 6 0 R >>\nendobj\n6 0 obj\n<< /Length 23 >>\nstream\n4 0 0 4 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000320 00000 n \n0000000496 00000 n \n0000000622 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n695\n%%EOF\n"
+
+const IMAGE_MASK_DECODE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true /BitsPerComponent 1 /Decode [1 0] /Filter /ASCIIHexDecode /Length 3 >>\nstream\n80>\nendstream\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 34 >>\nstream\n1 0 0 rg 10 0 0 10 0 0 cm /Im1 Do\n\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000291 00000 n \n0000000419 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n503\n%%EOF\n"
+
+
+test "render unpacks 1/4/16-bit DeviceGray images" {
+    let c1 = render_page(IMAGE_GRAY1_PDF, 0u64, 1.0)?
+    let left1 = rp_pixel(c1, 2u64, 5u64)
+    assert left1.r == 255u8 && left1.g == 255u8 && left1.b == 255u8
+    let right1 = rp_pixel(c1, 7u64, 5u64)
+    assert right1.r == 0u8 && right1.g == 0u8 && right1.b == 0u8
+    let c4 = render_page(IMAGE_GRAY4_PDF, 0u64, 1.0)?
+    let left4 = rp_pixel(c4, 2u64, 5u64)
+    assert left4.r == 255u8 && left4.g == 255u8 && left4.b == 255u8
+    let right4 = rp_pixel(c4, 7u64, 5u64)
+    assert right4.r == 0u8 && right4.g == 0u8 && right4.b == 0u8
+    let c16 = render_page(IMAGE_GRAY16_PDF, 0u64, 1.0)?
+    let left16 = rp_pixel(c16, 2u64, 5u64)
+    assert left16.r == 255u8 && left16.g == 255u8 && left16.b == 255u8
+    let right16 = rp_pixel(c16, 7u64, 5u64)
+    assert right16.r == 0u8 && right16.g == 0u8 && right16.b == 0u8
+}
+
+test "render bilinear upscales images below 4x" {
+    let c = render_page(IMAGE_UPSCALE_PDF, 0u64, 1.0)?
+    let left_mid = rp_pixel(c, 1u64, 2u64)
+    assert left_mid.r > 40u8 && left_mid.r < 96u8
+    assert left_mid.g > 40u8 && left_mid.g < 96u8
+    assert left_mid.b > 40u8 && left_mid.b < 96u8
+    let right_mid = rp_pixel(c, 2u64, 2u64)
+    assert right_mid.r > 160u8 && right_mid.r < 216u8
+    assert right_mid.g > 160u8 && right_mid.g < 216u8
+    assert right_mid.b > 160u8 && right_mid.b < 216u8
+}
+
+test "render downscales images with box averaging" {
+    let c = render_page(IMAGE_DOWNSCALE_PDF, 0u64, 1.0)?
+    let p = rp_pixel(c, 0u64, 0u64)
+    assert p.r >= 120u8 && p.r <= 136u8
+    assert p.g >= 120u8 && p.g <= 136u8
+    assert p.b >= 120u8 && p.b <= 136u8
+}
+
+test "render bilinear edges keep premultiplied alpha" {
+    let c = render_page(IMAGE_ALPHA_EDGE_PDF, 0u64, 1.0)?
+    let left = rp_pixel(c, 1u64, 2u64)
+    assert left.r > 235u8
+    assert left.g >= 45u8 && left.g <= 85u8
+    assert left.b >= 45u8 && left.b <= 85u8
+    let right = rp_pixel(c, 2u64, 2u64)
+    assert right.r > 235u8
+    assert right.g >= 170u8 && right.g <= 210u8
+    assert right.b >= 170u8 && right.b <= 210u8
+}
+
+test "render honors ImageMask Decode [1 0]" {
+    let c = render_page(IMAGE_MASK_DECODE_PDF, 0u64, 1.0)?
+    let painted = rp_pixel(c, 2u64, 5u64)
+    assert painted.r > 200u8 && painted.g < 30u8 && painted.b < 30u8
+    let clear = rp_pixel(c, 7u64, 5u64)
+    assert clear.r == 255u8 && clear.g == 255u8 && clear.b == 255u8
 }

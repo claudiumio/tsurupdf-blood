@@ -18,6 +18,7 @@ pub struct ImageData {
     pub alpha: Vec<u8> = Vec.new<u8>(),
     pub palette: Vec<u8> = Vec.new<u8>(),
     pub index_bits: u64 = 8u64,
+    pub interpolate: bool = false,
 }
 
 pub fn ImageData.components(img: ImageData) -> u64 {
@@ -55,13 +56,49 @@ pub fn unit_byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round().to_u8()
 }
 
+// Adobe/PDFium/Poppler DeviceCMYK-to-RGB matrix approximation.
 pub fn cmyk_rgba(c: f32, m: f32, y: f32, k: f32) -> Rgba {
-    let kk = 1.0 - k.clamp(0.0, 1.0)
-    Rgba.rgb(
-        unit_byte((1.0 - c.clamp(0.0, 1.0)) * kk),
-        unit_byte((1.0 - m.clamp(0.0, 1.0)) * kk),
-        unit_byte((1.0 - y.clamp(0.0, 1.0)) * kk),
-    )
+    let cc = c.clamp(0.0, 1.0)
+    let mm = m.clamp(0.0, 1.0)
+    let yy = y.clamp(0.0, 1.0)
+    let kk = k.clamp(0.0, 1.0)
+    let c1 = 1.0 - cc
+    let m1 = 1.0 - mm
+    let y1 = 1.0 - yy
+    let k1 = 1.0 - kk
+    let x0 = c1 * m1 * y1 * k1
+    let r = x0
+    let g = x0
+    let b = x0
+    let x = c1 * m1 * y1 * kk
+    r = r + 0.1373 * x; g = g + 0.1216 * x; b = b + 0.1255 * x
+    let x = c1 * m1 * yy * k1
+    r = r + x; g = g + 0.9490 * x
+    let x = c1 * m1 * yy * kk
+    r = r + 0.1098 * x; g = g + 0.1020 * x
+    let x = c1 * mm * y1 * k1
+    r = r + 0.9255 * x; b = b + 0.5490 * x
+    let x = c1 * mm * y1 * kk
+    r = r + 0.1412 * x
+    let x = c1 * mm * yy * k1
+    r = r + 0.9294 * x; g = g + 0.1098 * x; b = b + 0.1412 * x
+    let x = c1 * mm * yy * kk
+    r = r + 0.1333 * x
+    let x = cc * m1 * y1 * k1
+    g = g + 0.6784 * x; b = b + 0.9373 * x
+    let x = cc * m1 * y1 * kk
+    g = g + 0.0588 * x; b = b + 0.1412 * x
+    let x = cc * m1 * yy * k1
+    g = g + 0.6510 * x; b = b + 0.3137 * x
+    let x = cc * m1 * yy * kk
+    g = g + 0.0745 * x
+    let x = cc * mm * y1 * k1
+    r = r + 0.1804 * x; g = g + 0.1922 * x; b = b + 0.5725 * x
+    let x = cc * mm * y1 * kk
+    b = b + 0.0078 * x
+    let x = cc * mm * yy * k1
+    r = r + 0.2118 * x; g = g + 0.2119 * x; b = b + 0.2235 * x
+    Rgba.rgb(unit_byte(r), unit_byte(g), unit_byte(b))
 }
 
 fn component_unit(img: ImageData, raw: f32, comp: u64) -> f32 {
@@ -87,18 +124,14 @@ fn pixel_alpha(img: ImageData, row: u64, col: u64) -> u8 {
     if img.alpha.len() > idx { img.alpha[idx] } else { 255u8 }
 }
 
-// Nearest-neighbor sample at unit-square coordinates (u right, v up).
-pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
-    let col_raw = (u * img.width.to_f32()).floor().to_u64()
-    let row_raw = ((1.0 - v) * img.height.to_f32()).floor().to_u64()
-    let col = if col_raw >= img.width { img.width - 1u64 } else { col_raw }
-    let row = if row_raw >= img.height { img.height - 1u64 } else { row_raw }
+fn pixel_rgba(img: ImageData, row: u64, col: u64, fill: Rgba) -> Rgba {
     let stride = row_bytes(img)
     let opacity = pixel_alpha(img, row, col)
     match img.format {
         .Mask => {
             let bit = packed_bits(img.samples, stride, row, col, 1u64)
-            let alpha = unit_byte(component_unit(img, bit.to_f32(), 0u64))
+            // ImageMask paints where the decoded sample is 0.
+            let alpha = unit_byte(1.0 - component_unit(img, bit.to_f32(), 0u64))
             let combined = ((alpha.to_u32() * opacity.to_u32() + 127u32) / 255u32).to_u8()
             Rgba.with_alpha(fill, ((fill.a.to_f32() * combined.to_f32()) / 255.0).round().to_u8())
         },
@@ -137,4 +170,86 @@ pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
             Rgba.with_alpha(color, opacity)
         },
     }
+}
+
+// Nearest-neighbor sample at unit-square coordinates (u right, v up).
+pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
+    let col_raw = (u * img.width.to_f32()).floor().to_u64()
+    let row_raw = ((1.0 - v) * img.height.to_f32()).floor().to_u64()
+    let col = if col_raw >= img.width { img.width - 1u64 } else { col_raw }
+    let row = if row_raw >= img.height { img.height - 1u64 } else { row_raw }
+    pixel_rgba(img, row, col, fill)
+}
+
+fn push_premul(mut out: Vec<u8>, r: u8, g: u8, b: u8, a: u8) {
+    let aa = a.to_u32()
+    out.push(((r.to_u32() * aa + 127u32) / 255u32).to_u8())
+    out.push(((g.to_u32() * aa + 127u32) / 255u32).to_u8())
+    out.push(((b.to_u32() * aa + 127u32) / 255u32).to_u8())
+    out.push(a)
+}
+
+fn decode_is_identity(decode: [f32], components: u64) -> bool {
+    for c in 0..components {
+        let base = c * 2u64
+        if decode.len() > base + 1u64 {
+            if decode[base] != 0.0f32 || decode[base + 1u64] != 1.0f32 { return false }
+        }
+    }
+    true
+}
+
+// True for opaque Gray/RGB pixels whose samples can be read without unpacking.
+pub fn ImageData.opaque_direct(img: ImageData) -> bool {
+    if img.alpha.len() != 0u64 { return false }
+    if img.format != .Gray && img.format != .Rgb { return false }
+    decode_is_identity(img.decode.view_of(), img.components())
+}
+
+// Row-major premultiplied RGBA8 plane, ready for filtered compositing.
+pub fn ImageData.premul_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
+    if !img.valid() { return Vec.new<u8>() }
+    let count = img.width * img.height
+    let out = Vec.with_capacity<u8>(count * 4u64)
+    let alpha_same = img.alpha.len() >= count
+    let identity = decode_is_identity(img.decode.view_of(), img.components())
+    if img.format == .Rgb && identity {
+        let stride = img.width * 3u64
+        for row in 0..img.height {
+            for col in 0..img.width {
+                let base = row * stride + col * 3u64
+                if alpha_same {
+                    let idx = row * img.width + col
+                    push_premul(mut out, img.samples[base], img.samples[base + 1u64], img.samples[base + 2u64], img.alpha[idx])
+                } else {
+                    out.push(img.samples[base])
+                    out.push(img.samples[base + 1u64])
+                    out.push(img.samples[base + 2u64])
+                    out.push(255u8)
+                }
+            }
+        }
+        return out
+    }
+    if img.format == .Gray && identity {
+        for row in 0..img.height {
+            for col in 0..img.width {
+                let idx = row * img.width + col
+                let c = img.samples[idx]
+                if alpha_same {
+                    push_premul(mut out, c, c, c, img.alpha[idx])
+                } else {
+                    out.push(c); out.push(c); out.push(c); out.push(255u8)
+                }
+            }
+        }
+        return out
+    }
+    for row in 0..img.height {
+        for col in 0..img.width {
+            let p = pixel_rgba(img, row, col, fill)
+            push_premul(mut out, p.r, p.g, p.b, p.a)
+        }
+    }
+    out
 }

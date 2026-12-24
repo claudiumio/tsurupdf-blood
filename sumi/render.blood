@@ -570,7 +570,7 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     let sh = int_field(data, mut doc, soft.dict, "Height", 0i64)?
     if sw <= 0i64 || sh <= 0i64 || sw.to_u64() != width || sh.to_u64() != height { return empty }
     let bpc = int_field(data, mut doc, soft.dict, "BitsPerComponent", 8i64)?
-    if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 { return empty }
+    if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 { return empty }
     let decode = decode_array(data, mut doc, soft.dict, 1u64)?
     let raw = data[soft.start..(soft.start + soft.len)]
     let decoded = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
@@ -583,12 +583,55 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     let out = Vec.new<u8>()
     for row in 0..height {
         for col in 0..width {
-            let offset = col * bits
-            let byte = decoded[row * stride + offset / 8u64].to_u64()
-            let shift = (8u64 - bits - (offset % 8u64)).to_u8()
-            let sample = ((byte >> shift) & ((1u64 << bits.to_u8()) - 1u64)).to_f32()
-            let unit = if bits == 8u64 { sample / 255.0 } else { sample / max_v }
+            let sample = if bits == 16u64 {
+                let hi_byte = decoded[row * stride + col * 2u64].to_u64()
+                let lo_byte = decoded[row * stride + col * 2u64 + 1u64].to_u64()
+                ((hi_byte << 8u64) | lo_byte).to_f32()
+            } else {
+                let offset = col * bits
+                let byte = decoded[row * stride + offset / 8u64].to_u64()
+                let shift = (8u64 - bits - (offset % 8u64)).to_u8()
+                ((byte >> shift) & ((1u64 << bits.to_u8()) - 1u64)).to_f32()
+            }
+            let unit = sample / max_v
             out.push(unit_byte((lo + unit * (hi - lo)).clamp(0.0, 1.0)))
+        }
+    }
+    out
+}
+
+// Unpacks 1/2/4/16-bit samples into row-major 8-bit components.
+fn normalize_samples(decoded: [u8], width: u64, height: u64, components: u64, bits: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(width * height * components)
+    if bits == 8u64 {
+        let need = width * height * components
+        if decoded.len() < need { return out }
+        for i in 0..need { out.push(decoded[i]) }
+        return out
+    }
+    if bits == 16u64 {
+        let need = width * height * components
+        if decoded.len() < need * 2u64 { return out }
+        for i in 0..need {
+            let hi_byte = decoded[i * 2u64].to_u64()
+            let lo_byte = decoded[i * 2u64 + 1u64].to_u64()
+            let v = (hi_byte << 8u64) | lo_byte
+            out.push(((v * 255u64 + 32767u64) / 65535u64).to_u8())
+        }
+        return out
+    }
+    let stride = (width * components * bits + 7u64) / 8u64
+    if decoded.len() < stride * height { return out }
+    let max_v = (1u64 << bits.to_u8()) - 1u64
+    for row in 0..height {
+        for col in 0..width {
+            for comp in 0..components {
+                let offset = (col * components + comp) * bits
+                let byte = decoded[row * stride + offset / 8u64].to_u64()
+                let shift = (8u64 - bits - (offset % 8u64)).to_u8()
+                let sample = (byte >> shift) & max_v
+                out.push(((sample * 255u64 + max_v / 2u64) / max_v).to_u8())
+            }
         }
     }
     out
@@ -619,7 +662,7 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     let bpc = int_field(data, mut doc, dict, "BitsPerComponent", if format == .Indexed { 1i64 } else { 8i64 })?
     if format == .Indexed {
         if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 { return .None }
-    } else if bpc != 8i64 {
+    } else if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 {
         return .None
     }
     let components = match format {
@@ -629,18 +672,485 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     }
     let decode = decode_array(data, mut doc, dict, components)?
     let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+    let samples = if format == .Indexed {
+        decoded.view_of().to_vec()
+    } else {
+        normalize_samples(decoded.view_of(), w.to_u64(), h.to_u64(), components, bpc.to_u64())
+    }
+    if samples.len() == 0u64 { return .None }
+    let interpolate = bool_field(data, mut doc, dict, "Interpolate")?
     let img = ImageData {
         width: w.to_u64(),
         height: h.to_u64(),
         format,
         decode,
-        samples: decoded,
+        samples,
         alpha: load_smask(data, mut doc, dict, w.to_u64(), h.to_u64())?,
         palette: space.palette,
         index_bits: bpc.to_u64(),
+        interpolate,
     }
     if !img.valid() { return .None }
     .Some(img)
+}
+
+fn blend_premul(mut canvas: Canvas, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8, coverage: f32) {
+    if x >= canvas.width || y >= canvas.height { return }
+    let cov = coverage.clamp(0.0, 1.0)
+    let sa = (a.to_f32() / 255.0) * cov
+    if sa <= 0.0 { return }
+    let i = (y * canvas.width + x) * 4u64
+    let keep = 1.0 - sa
+    canvas.rgba[i] = ((r.to_f32() * cov + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 1u64] = ((g.to_f32() * cov + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    canvas.rgba[i + 2u64] = ((b.to_f32() * cov + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
+    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
+    let oa = sa + da * keep
+    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
+}
+
+@derive(Copy, Eq)
+enum FilterMode { Nearest, Bilinear, Box }
+
+struct AxisTaps {
+    idx: Vec<u64>,
+    weight: Vec<f32>,
+    off: Vec<u64>,
+}
+
+// Per-destination-column source taps along one axis. `step` is the source
+// span covered by one destination pixel (signed, nonzero when scale != 0).
+fn axis_taps(first_center: f32, step: f32, count: u64, len: u64, mode: FilterMode) -> AxisTaps {
+    let idx = Vec.new<u64>()
+    let weight = Vec.new<f32>()
+    let off = Vec.new<u64>()
+    let len_f = len.to_f32()
+    let step_abs = step.abs()
+    for i in 0..count {
+        off.push(idx.len())
+        let center = first_center + step * i.to_f32()
+        match mode {
+            .Nearest => {
+                if len > 0u64 {
+                    idx.push(center.floor().max(0.0).min(len_f - 1.0).to_u64())
+                    weight.push(1.0)
+                }
+            },
+            .Bilinear => {
+                if len == 0u64 { continue }
+                let f = center - 0.5
+                let low = f.floor()
+                let frac = f - low
+                let base = low.to_i64()
+                let i0 = if base < 0i64 { 0u64 } else if base >= len.to_i64() { len - 1u64 } else { base.to_u64() }
+                let next = base + 1i64
+                let i1 = if next < 0i64 { 0u64 } else if next >= len.to_i64() { len - 1u64 } else { next.to_u64() }
+                if i0 == i1 || frac <= 0.000001 {
+                    idx.push(i0)
+                    weight.push(1.0)
+                } else if frac >= 0.999999 {
+                    idx.push(i1)
+                    weight.push(1.0)
+                } else {
+                    idx.push(i0)
+                    weight.push(1.0 - frac)
+                    idx.push(i1)
+                    weight.push(frac)
+                }
+            },
+            .Box => {
+                let half = step_abs * 0.5
+                let a = (center - half).max(0.0).min(len_f)
+                let b = (center + half).max(0.0).min(len_f)
+                if b > a && step_abs > 0.0 {
+                    let start = a.floor().to_u64()
+                    let end = std.num.min<u64>(b.ceil().to_u64(), len)
+                    for s in start..end {
+                        let lo = a.max(s.to_f32())
+                        let hi = b.min((s + 1u64).to_f32())
+                        if hi > lo {
+                            idx.push(s)
+                            weight.push((hi - lo) / step_abs)
+                        }
+                    }
+                }
+            },
+        }
+    }
+    off.push(idx.len())
+    AxisTaps { idx, weight, off }
+}
+
+struct AxisPlan {
+    cx0: f32,
+    cy0: f32,
+    step_x: f32,
+    step_y: f32,
+    kind_x: FilterMode,
+    kind_y: FilterMode,
+}
+
+fn axis_plan(img: ImageData, m: Matrix, inv: Matrix, x0: u64, y0: u64) -> AxisPlan {
+    let wf = img.width.to_f32()
+    let hf = img.height.to_f32()
+    let step_x_signed = inv.a * wf
+    let step_y_signed = -inv.d * hf
+    let down_x = step_x_signed.abs() > 1.0001
+    let down_y = step_y_signed.abs() > 1.0001
+    // Match Poppler: skip interpolation when either axis enlarges >= 4x,
+    // unless the image dictionary asks for /Interpolate.
+    let big_up = m.a.abs() >= 4.0 * wf || m.d.abs() >= 4.0 * hf
+    let interp = img.interpolate || !big_up
+    let kind_x = if down_x { FilterMode.Box } else if interp { FilterMode.Bilinear } else { FilterMode.Nearest }
+    let kind_y = if down_y { FilterMode.Box } else if interp { FilterMode.Bilinear } else { FilterMode.Nearest }
+    let cx0 = (inv.a * (x0.to_f32() + 0.5) + inv.e) * wf
+    let cy0 = (1.0 - (inv.d * (y0.to_f32() + 0.5) + inv.f)) * hf
+    AxisPlan { cx0, cy0, step_x: step_x_signed, step_y: step_y_signed, kind_x, kind_y }
+}
+
+fn axis_aligned_1to1(plan: AxisPlan) -> bool {
+    (plan.step_x.abs() - 1.0).abs() < 0.001
+        && (plan.step_y.abs() - 1.0).abs() < 0.001
+        && ((plan.cx0 - 0.5) - (plan.cx0 - 0.5).round()).abs() < 0.001
+        && ((plan.cy0 - 0.5) - (plan.cy0 - 0.5).round()).abs() < 0.001
+}
+
+fn draw_image_axis(
+    mut canvas: Canvas,
+    clip: [u8],
+    img: ImageData,
+    plane: [u8],
+    m: Matrix,
+    inv: Matrix,
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    alpha_scale: f32,
+) {
+    let src_w = img.width
+    let src_h = img.height
+    let plan = axis_plan(img, m, inv, x0, y0)
+    let n_dx = x1 - x0
+    let n_dy = y1 - y0
+    if axis_aligned_1to1(plan) {
+        for j in 0..n_dy {
+            let y = y0 + j
+            let row_i = (plan.cy0 - 0.5 + plan.step_y * j.to_f32()).round().to_i64()
+            if row_i < 0i64 || row_i >= src_h.to_i64() { continue }
+            let row = row_i.to_u64()
+            for i in 0..n_dx {
+                let x = x0 + i
+                let col_i = (plan.cx0 - 0.5 + plan.step_x * i.to_f32()).round().to_i64()
+                if col_i < 0i64 || col_i >= src_w.to_i64() { continue }
+                let base = (row * src_w + col_i.to_u64()) * 4u64
+                let a = plane[base + 3u64]
+                if a == 0u8 { continue }
+                let cov = if clip.is_empty() {
+                    alpha_scale
+                } else {
+                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+                }
+                if cov > 0.0 {
+                    blend_premul(
+                        mut canvas, x, y,
+                        plane[base], plane[base + 1u64], plane[base + 2u64], a, cov,
+                    )
+                }
+            }
+        }
+        return
+    }
+    let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
+    let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
+    let temp = Vec.with_capacity<u8>(src_w * n_dy * 4u64)
+    for j in 0..n_dy {
+        let ta = yt.off[j]
+        let tb = yt.off[j + 1u64]
+        for c in 0..src_w {
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            let sa = 0.0f32
+            for t in ta..tb {
+                let wt = yt.weight[t]
+                let base = (yt.idx[t] * src_w + c) * 4u64
+                sr = sr + plane[base].to_f32() * wt
+                sg = sg + plane[base + 1u64].to_f32() * wt
+                sb = sb + plane[base + 2u64].to_f32() * wt
+                sa = sa + plane[base + 3u64].to_f32() * wt
+            }
+            temp.push(sr.round().clamp(0.0, 255.0).to_u8())
+            temp.push(sg.round().clamp(0.0, 255.0).to_u8())
+            temp.push(sb.round().clamp(0.0, 255.0).to_u8())
+            temp.push(sa.round().clamp(0.0, 255.0).to_u8())
+        }
+    }
+    for j in 0..n_dy {
+        let y = y0 + j
+        let row_base = j * src_w * 4u64
+        for i in 0..n_dx {
+            let x = x0 + i
+            let ta = xt.off[i]
+            let tb = xt.off[i + 1u64]
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            let sa = 0.0f32
+            for t in ta..tb {
+                let wt = xt.weight[t]
+                let base = row_base + xt.idx[t] * 4u64
+                sr = sr + temp[base].to_f32() * wt
+                sg = sg + temp[base + 1u64].to_f32() * wt
+                sb = sb + temp[base + 2u64].to_f32() * wt
+                sa = sa + temp[base + 3u64].to_f32() * wt
+            }
+            let a = sa.round().clamp(0.0, 255.0).to_u8()
+            if a != 0u8 {
+                let cov = if clip.is_empty() {
+                    alpha_scale
+                } else {
+                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+                }
+                if cov > 0.0 {
+                    blend_premul(
+                        mut canvas, x, y,
+                        sr.round().clamp(0.0, 255.0).to_u8(),
+                        sg.round().clamp(0.0, 255.0).to_u8(),
+                        sb.round().clamp(0.0, 255.0).to_u8(),
+                        a, cov,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Opaque identity Gray/RGB images read their samples directly, skipping the
+// premultiplied RGBA plane (large win on big downscaled scans and photos).
+fn draw_image_axis_opaque(
+    mut canvas: Canvas,
+    clip: [u8],
+    img: ImageData,
+    m: Matrix,
+    inv: Matrix,
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    alpha_scale: f32,
+) {
+    let src_w = img.width
+    let src_h = img.height
+    let plan = axis_plan(img, m, inv, x0, y0)
+    let n_dx = x1 - x0
+    let n_dy = y1 - y0
+    let rgb = img.format == .Rgb
+    let samples = img.samples
+    if axis_aligned_1to1(plan) {
+        for j in 0..n_dy {
+            let y = y0 + j
+            let row_i = (plan.cy0 - 0.5 + plan.step_y * j.to_f32()).round().to_i64()
+            if row_i < 0i64 || row_i >= src_h.to_i64() { continue }
+            let row = row_i.to_u64()
+            for i in 0..n_dx {
+                let x = x0 + i
+                let col_i = (plan.cx0 - 0.5 + plan.step_x * i.to_f32()).round().to_i64()
+                if col_i < 0i64 || col_i >= src_w.to_i64() { continue }
+                let c = col_i.to_u64()
+                let r = 0u8
+                let g = 0u8
+                let b = 0u8
+                if rgb {
+                    let base = (row * src_w + c) * 3u64
+                    r = samples[base]
+                    g = samples[base + 1u64]
+                    b = samples[base + 2u64]
+                } else {
+                    let v = samples[row * src_w + c]
+                    r = v; g = v; b = v
+                }
+                let cov = if clip.is_empty() {
+                    alpha_scale
+                } else {
+                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+                }
+                if cov > 0.0 {
+                    blend_premul(mut canvas, x, y, r, g, b, 255u8, cov)
+                }
+            }
+        }
+        return
+    }
+    let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
+    let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
+    let x_wsum = Vec.with_capacity<f32>(n_dx)
+    for i in 0..n_dx {
+        let sum = 0.0f32
+        for t in xt.off[i]..xt.off[i + 1u64] { sum = sum + xt.weight[t] }
+        x_wsum.push(sum)
+    }
+    let y_wsum = Vec.with_capacity<f32>(n_dy)
+    for j in 0..n_dy {
+        let sum = 0.0f32
+        for t in yt.off[j]..yt.off[j + 1u64] { sum = sum + yt.weight[t] }
+        y_wsum.push(sum)
+    }
+    let temp = Vec.with_capacity<u8>(src_w * n_dy * 4u64)
+    for j in 0..n_dy {
+        let ta = yt.off[j]
+        let tb = yt.off[j + 1u64]
+        for c in 0..src_w {
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            if rgb {
+                for t in ta..tb {
+                    let wt = yt.weight[t]
+                    let base = (yt.idx[t] * src_w + c) * 3u64
+                    sr = sr + samples[base].to_f32() * wt
+                    sg = sg + samples[base + 1u64].to_f32() * wt
+                    sb = sb + samples[base + 2u64].to_f32() * wt
+                }
+            } else {
+                for t in ta..tb {
+                    let wt = yt.weight[t]
+                    let v = samples[yt.idx[t] * src_w + c].to_f32() * wt
+                    sr = sr + v
+                    sg = sg + v
+                    sb = sb + v
+                }
+            }
+            temp.push(sr.round().clamp(0.0, 255.0).to_u8())
+            temp.push(sg.round().clamp(0.0, 255.0).to_u8())
+            temp.push(sb.round().clamp(0.0, 255.0).to_u8())
+            temp.push(255u8)
+        }
+    }
+    for j in 0..n_dy {
+        let y = y0 + j
+        let row_base = j * src_w * 4u64
+        let ysum = y_wsum[j]
+        for i in 0..n_dx {
+            let x = x0 + i
+            let ta = xt.off[i]
+            let tb = xt.off[i + 1u64]
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            for t in ta..tb {
+                let wt = xt.weight[t]
+                let base = row_base + xt.idx[t] * 4u64
+                sr = sr + temp[base].to_f32() * wt
+                sg = sg + temp[base + 1u64].to_f32() * wt
+                sb = sb + temp[base + 2u64].to_f32() * wt
+            }
+            let a = (255.0 * x_wsum[i] * ysum).round().clamp(0.0, 255.0).to_u8()
+            if a != 0u8 {
+                let cov = if clip.is_empty() {
+                    alpha_scale
+                } else {
+                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+                }
+                if cov > 0.0 {
+                    blend_premul(
+                        mut canvas, x, y,
+                        sr.round().clamp(0.0, 255.0).to_u8(),
+                        sg.round().clamp(0.0, 255.0).to_u8(),
+                        sb.round().clamp(0.0, 255.0).to_u8(),
+                        a, cov,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn sample_premul_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u8, u8, u8) {
+    let max_x = (w - 1u64).to_f32()
+    let max_y = (h - 1u64).to_f32()
+    let fx = cx.max(0.0).min(max_x)
+    let fy = cy.max(0.0).min(max_y)
+    let x0i = fx.floor().to_u64()
+    let y0i = fy.floor().to_u64()
+    let x1i = if x0i + 1u64 >= w { w - 1u64 } else { x0i + 1u64 }
+    let y1i = if y0i + 1u64 >= h { h - 1u64 } else { y0i + 1u64 }
+    let tx = fx - x0i.to_f32()
+    let ty = fy - y0i.to_f32()
+    let w00 = (1.0 - tx) * (1.0 - ty)
+    let w10 = tx * (1.0 - ty)
+    let w01 = (1.0 - tx) * ty
+    let w11 = tx * ty
+    let i00 = (y0i * w + x0i) * 4u64
+    let i10 = (y0i * w + x1i) * 4u64
+    let i01 = (y1i * w + x0i) * 4u64
+    let i11 = (y1i * w + x1i) * 4u64
+    let out = (0u8, 0u8, 0u8, 0u8)
+    let ch0 = plane[i00].to_f32() * w00 + plane[i10].to_f32() * w10 + plane[i01].to_f32() * w01 + plane[i11].to_f32() * w11
+    let ch1 = plane[i00 + 1u64].to_f32() * w00 + plane[i10 + 1u64].to_f32() * w10 + plane[i01 + 1u64].to_f32() * w01 + plane[i11 + 1u64].to_f32() * w11
+    let ch2 = plane[i00 + 2u64].to_f32() * w00 + plane[i10 + 2u64].to_f32() * w10 + plane[i01 + 2u64].to_f32() * w01 + plane[i11 + 2u64].to_f32() * w11
+    let ch3 = plane[i00 + 3u64].to_f32() * w00 + plane[i10 + 3u64].to_f32() * w10 + plane[i01 + 3u64].to_f32() * w01 + plane[i11 + 3u64].to_f32() * w11
+    out = (
+        ch0.round().clamp(0.0, 255.0).to_u8(),
+        ch1.round().clamp(0.0, 255.0).to_u8(),
+        ch2.round().clamp(0.0, 255.0).to_u8(),
+        ch3.round().clamp(0.0, 255.0).to_u8(),
+    )
+    out
+}
+
+fn draw_image_affine(
+    mut canvas: Canvas,
+    clip: [u8],
+    img: ImageData,
+    plane: [u8],
+    inv: Matrix,
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    alpha_scale: f32,
+) {
+    let w = img.width
+    let h = img.height
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let sx_rot = (inv.a * inv.a + inv.b * inv.b).sqrt() * wf
+    let sy_rot = (inv.c * inv.c + inv.d * inv.d).sqrt() * hf
+    let huge_up = sx_rot <= 0.2500001 || sy_rot <= 0.2500001
+    let interp = img.interpolate || !huge_up
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            if q.x < 0.0 || q.x >= 1.0 || q.y < 0.0 || q.y >= 1.0 { continue }
+            let cov = if clip.is_empty() {
+                alpha_scale
+            } else {
+                (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+            }
+            if cov <= 0.0 { continue }
+            if interp {
+                let (r, g, b, a) = sample_premul_bilinear(
+                    plane, w, h,
+                    q.x * wf - 0.5,
+                    (1.0 - q.y) * hf - 0.5,
+                )
+                if a != 0u8 {
+                    blend_premul(mut canvas, x, y, r, g, b, a, cov)
+                }
+            } else {
+                let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
+                let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
+                let base = (row * w + col) * 4u64
+                if plane[base + 3u64] != 0u8 {
+                    blend_premul(
+                        mut canvas, x, y,
+                        plane[base], plane[base + 1u64], plane[base + 2u64], plane[base + 3u64], cov,
+                    )
+                }
+            }
+        }
+    }
 }
 
 fn draw_image(mut canvas: Canvas, clip: [u8], img: ImageData, gs: GfxState, page_matrix: Matrix) {
@@ -661,21 +1171,20 @@ fn draw_image(mut canvas: Canvas, clip: [u8], img: ImageData, gs: GfxState, page
     let x1 = max_x.max(0.0).min(wf).ceil().to_u64()
     let y0 = min_y.max(0.0).min(hf).floor().to_u64()
     let y1 = max_y.max(0.0).min(hf).ceil().to_u64()
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
-            if q.x >= 0.0 && q.x < 1.0 && q.y >= 0.0 && q.y < 1.0 {
-                let px = with_alpha(img.pixel_at(q.x, q.y, gs.fill), gs.fill_alpha)
-                if px.a != 0u8 {
-                    let cov = if clip.is_empty() {
-                        1.0
-                    } else {
-                        clip[(y * canvas.width + x)].to_f32() / 255.0
-                    }
-                    blend_at(mut canvas, x, y, px, cov)
-                }
-            }
-        }
+    if x1 <= x0 || y1 <= y0 { return }
+    let alpha_scale = gs.fill_alpha.clamp(0.0, 1.0)
+    if alpha_scale <= 0.0 { return }
+    let axis_aligned = m.b == 0.0 && m.c == 0.0 && m.a != 0.0 && m.d != 0.0
+    if axis_aligned && img.opaque_direct() {
+        draw_image_axis_opaque(mut canvas, clip, img, m, inv, x0, x1, y0, y1, alpha_scale)
+        return
+    }
+    let plane = img.premul_plane(gs.fill)
+    if plane.len() == 0u64 { return }
+    if axis_aligned {
+        draw_image_axis(mut canvas, clip, img, plane.view_of(), m, inv, x0, x1, y0, y1, alpha_scale)
+    } else {
+        draw_image_affine(mut canvas, clip, img, plane.view_of(), inv, x0, x1, y0, y1, alpha_scale)
     }
 }
 
