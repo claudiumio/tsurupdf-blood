@@ -40,7 +40,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     screen.mark_color = parse_color_pref(prefs_raw)
     screen.channel_pref = parse_channel_pref(prefs_raw)
     screen.install_dir = running_install_dir()
-    recover_update_stages(screen.install_dir)
+    let _ = recover_update_stages(screen.install_dir)
     screen.app_version = installed_version(screen.install_dir)
     screen.request_startup_update_check()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
