@@ -57,15 +57,22 @@ extracted="$tmp/out/TsuruPDF-blood-$version"
 [[ -f "$extracted/assets/icons/ori/catalog.tsv" ]]
 [[ -f "$extracted/samples/guia-folio.pdf" ]]
 
-resolved="$(LD_LIBRARY_PATH="$extracted" ldd "$extracted/tsuro-app.bin" | awk '/libwgpu_native\.so/ { print $3 }')"
-[[ "$resolved" == "$extracted/libwgpu_native.so" ]]
+mkdir -p "$tmp/elsewhere"
+launcher_log="$tmp/launcher.log"
+(
+  cd "$tmp/elsewhere" || exit 1
+  LD_DEBUG=libs timeout 5 "$extracted/tsuro-app" >/dev/null 2>"$launcher_log"
+) || true
+grep -qF "search path=$extracted" "$launcher_log"
+grep -qF "calling init: $extracted/libwgpu_native.so" "$launcher_log"
 
 if [[ -n "${DISPLAY:-}" ]] && command -v xdotool >/dev/null 2>&1; then
   home="$tmp/home"
+  xauthority="${XAUTHORITY:-$HOME/.Xauthority}"
   mkdir -p "$home"
   (
     cd "$extracted" || exit 1
-    exec env HOME="$home" "$extracted/tsuro-app" samples/guia-folio.pdf
+    exec env HOME="$home" XAUTHORITY="$xauthority" "$extracted/tsuro-app" samples/guia-folio.pdf
   ) > "$tmp/app.log" 2>&1 &
   app_pid=$!
   window=""
