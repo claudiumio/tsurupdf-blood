@@ -1,0 +1,176 @@
+namespace tsuro
+
+struct AnchorRun { rect: ui.Rect, size: f32 }
+
+fn anchor_step(mut w: ui.Scene<Msg>, s: Screen) -> ui.Window {
+    let sh = ui.Window.headless(.Dark)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, app_paint)
+    sh
+}
+
+fn anchor_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(rect) = w.rect_of(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    rect
+}
+
+/// Text runs the renderer receives whose origin falls inside `at`.
+fn anchor_runs(sh: ui.Window, at: ui.Rect) -> Vec<AnchorRun> {
+    let out = Vec.new<AnchorRun>()
+    for run in sh.core.fb.runs {
+        let r = std.simd.f32x4.to_array(run.rect)
+        if r[0] >= at.x && r[0] < at.x + at.w && r[1] >= at.y - 0.5 && r[1] < at.y + at.h {
+            out.push(AnchorRun { rect: ui.Rect.new(r[0], r[1], r[2], r[3]), size: run.size_milli.to_f32() / 16.0 })
+        }
+    }
+    out
+}
+
+/// One line centered in `at`: short enough for the renderer to center, never wrapped.
+fn assert_centered(sh: ui.Window, at: ui.Rect, count: u64) {
+    let runs = anchor_runs(sh, at)
+    assert runs.len() == count
+    for run in runs {
+        assert run.rect.h <= run.size * 2.2
+        assert (run.rect.y + run.rect.h * 0.5 - at.y - at.h * 0.5).abs() <= 0.5
+        assert run.rect.x + run.rect.w <= at.x + at.w + 0.5
+    }
+}
+
+fn assert_caret_centered(sh: ui.Window, at: ui.Rect, line_h: f32) {
+    let seen = 0u64
+    for q in sh.core.fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        if (r[2] - 1.5).abs() < 0.05 && r[0] >= at.x && r[0] <= at.x + at.w && r[1] >= at.y && r[1] < at.y + at.h {
+            seen = seen + 1u64
+            assert (r[3] - line_h).abs() < 0.05
+            assert (r[1] + r[3] * 0.5 - at.y - at.h * 0.5).abs() <= 0.5
+        }
+    }
+    assert seen == 1u64
+}
+
+fn anchor_type(mut w: ui.Scene<Msg>, mut s: Screen, text: str) {
+    for c in text.chars() {
+        let ch: u32 = c
+        w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch }, mods: ui.Mods {} })
+    }
+}
+
+fn anchor_chord(mut w: ui.Scene<Msg>, mut s: Screen, ch: u32) {
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch }, mods: ui.Mods { cmd: true } })
+}
+
+fn palette_input_id() -> ui.Id {
+    ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_input")
+}
+
+test "line insets leave exactly one centered line" {
+    for h in [24.0f32, 26.0, 32.0] {
+        let pad = line_insets(8.0, h, TEXT_LINE_H)
+        assert pad.left == 8.0 && pad.top == pad.bottom
+        assert (h - pad.top - pad.bottom - TEXT_LINE_H).abs() < 0.001
+    }
+    assert line_insets(2.0, 10.0, TEXT_LINE_H).top == 0.0
+}
+
+test "palette placeholder, query and caret are centered in the field" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    anchor_chord(mut w, mut s, 107u32)
+    let empty = anchor_step(mut w, s)
+    let at = anchor_rect(w, palette_input_id())
+    assert_centered(empty, at, 1u64)
+    assert_caret_centered(empty, at, TEXT_LINE_H)
+    anchor_type(mut w, mut s, "zoom")
+    let typed = anchor_step(mut w, s)
+    assert_centered(typed, at, 1u64)
+    assert_caret_centered(typed, at, TEXT_LINE_H)
+}
+
+test "find placeholder, query, caret, count and close share one center line" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    let pill = ui.key("window").child("content").child("topbar").child("search_pill")
+    let idle = anchor_step(mut w, s)
+    assert_centered(idle, anchor_rect(w, pill), 1u64)
+    anchor_chord(mut w, mut s, 102u32)
+    let _ = anchor_step(mut w, s)
+    anchor_type(mut w, mut s, "hello")
+    let sh = anchor_step(mut w, s)
+    assert_centered(sh, anchor_rect(w, pill), 3u64)
+    assert_caret_centered(sh, anchor_rect(w, pill.child("find_input")), TEXT_LINE_H)
+    let input = anchor_rect(w, pill.child("find_input"))
+    let status = anchor_rect(w, pill.child("find_status"))
+    let close = anchor_rect(w, pill.child("find_close"))
+    let outer = anchor_rect(w, pill)
+    assert input.x + input.w <= status.x && status.x + status.w <= close.x
+    assert close.x + close.w <= outer.x + outer.w
+}
+
+test "long palette rows stay on one line and never cover the detail" {
+    let s = sel_screen()
+    s.marks.push(Mark {
+        page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64),
+        text: "zebra com um trecho muito comprido que antes quebrava em duas linhas e saia da altura da propria linha".clone(),
+        note: .None, rects: Vec.new<sumi.Rect>(),
+    })
+    let w = sel_scene(s)
+    anchor_chord(mut w, mut s, 107u32)
+    let _ = anchor_step(mut w, s)
+    anchor_type(mut w, mut s, "zebra")
+    let sh = anchor_step(mut w, s)
+    assert s.palette_items().len() == 1u64
+    let row = palette_list_id().index(0u64)
+    assert_centered(sh, anchor_rect(w, row), 2u64)
+    let label = anchor_rect(w, row.child("palette_item_label"))
+    let detail = anchor_rect(w, row.child("palette_item_detail"))
+    assert label.h == TEXT_LINE_H && label.x + label.w <= detail.x
+}
+
+test "note and print range fields center their text" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.note_open = true
+    s.note_field.set("Revisar")
+    let sh = anchor_step(mut w, s)
+    let note = ui.key("window").child("note_overlay").child("note_center").child("note_panel").child("note_input")
+    assert_centered(sh, anchor_rect(w, note), 1u64)
+    let pad = line_insets(6.0, PRINT_FIELD_H, SMALL_LINE_H)
+    assert PRINT_FIELD_H - pad.top - pad.bottom <= SMALL_PT * 2.2
+}
+
+test "list follow offset moves only when the row leaves the viewport" {
+    assert list_follow_offset(0u64, 34.0, 2.0, 286.0, 0.0) == 0.0
+    assert list_follow_offset(7u64, 34.0, 2.0, 286.0, 0.0) == 0.0
+    assert list_follow_offset(8u64, 34.0, 2.0, 286.0, 0.0) == 36.0
+    assert list_follow_offset(5u64, 34.0, 2.0, 286.0, 36.0) == 36.0
+    assert list_follow_offset(0u64, 34.0, 2.0, 286.0, 36.0) == 0.0
+}
+
+test "palette keeps the keyboard selection visible and shows whole rows" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    anchor_chord(mut w, mut s, 107u32)
+    let _ = anchor_step(mut w, s)
+    follow_list_selection(mut w, mut s)
+    let list = anchor_rect(w, palette_list_id())
+    let last = anchor_rect(w, palette_list_id().index(7u64))
+    assert (last.y + last.h - list.y - list.h).abs() < 0.5
+    let total = s.palette_items().len()
+    assert total > 9u64
+    for _ in 0..9u64 {
+        w.input(mut s, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+        follow_list_selection(mut w, mut s)
+        let _ = anchor_step(mut w, s)
+    }
+    assert s.palette_selected == 9u64
+    assert w.scroll_of(palette_list_id()) == list_follow_offset(9u64, PALETTE_ROW_H, LIST_GAP, list.h, 0.0)
+    anchor_type(mut w, mut s, "a")
+    let _ = anchor_step(mut w, s)
+    follow_list_selection(mut w, mut s)
+    assert s.palette_selected == 0u64 && w.scroll_of(palette_list_id()) == 0.0
+}

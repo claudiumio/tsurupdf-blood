@@ -1,0 +1,51 @@
+namespace tsuro
+
+// Text anchoring and list following. The renderer centers a run only when its
+// box is at most 2.2 times the font size; taller boxes wrap from the top. Every
+// single-line label and field therefore uses a box of one line height.
+
+pub const TEXT_LINE_H: f32 = 18.0
+pub const SMALL_LINE_H: f32 = 16.0
+
+/// Insets that center one text line of `line_h` in a control `height` tall.
+pub fn line_insets(pad_x: f32, height: f32, line_h: f32) -> ui.Insets {
+    ui.Insets.xy(pad_x, ((height - line_h) * 0.5).max(0.0))
+}
+
+/// Smallest scroll change that keeps row `index` fully inside the list viewport.
+pub fn list_follow_offset(index: u64, row_h: f32, gap: f32, view_h: f32, current: f32) -> f32 {
+    let top = index.to_f32() * (row_h + gap)
+    let bottom = top + row_h
+    if top < current { return top }
+    if bottom > current + view_h { return bottom - view_h }
+    current
+}
+
+pub fn palette_list_id() -> ui.Id {
+    ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_list")
+}
+
+pub fn open_list_id() -> ui.Id {
+    ui.key("window").child("open_overlay").child("open_center").child("open_panel").child("open_list")
+}
+
+/// Scrolls the visible list to its keyboard selection once it has been laid out.
+pub fn follow_list_selection(mut scene: ui.Scene<Msg>, mut s: Screen) {
+    if !s.list_follow { return }
+    if !s.palette_open && !s.open_dialog {
+        s.list_follow = false
+        return
+    }
+    let id = if s.palette_open { palette_list_id() } else { open_list_id() }
+    let .Some(rect) = scene.rect_of(id) else { return }
+    s.list_follow = false
+    let index = if s.palette_open { s.palette_selected } else { s.open_selected }
+    let row_h = if s.palette_open { PALETTE_ROW_H } else { OPEN_ROW_H }
+    let current = scene.scroll_of(id)
+    let delta = list_follow_offset(index, row_h, LIST_GAP, rect.h, current) - current
+    if delta.abs() < 0.5 { return }
+    scene.input(mut s, ui.Input.Wheel {
+        x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5, dy: delta, dx: 0.0,
+        phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false,
+    })
+}
