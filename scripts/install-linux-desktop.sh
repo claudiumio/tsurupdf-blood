@@ -72,6 +72,11 @@ escaped_app="${escaped_app//\"/\\\"}"
 escaped_app="${escaped_app//\`/\\\`}"
 escaped_app="${escaped_app//\$/\\\$}"
 escaped_app="${escaped_app//%/%%}"
+exec_app="\"$escaped_app\""
+# xdg-mime cannot resolve a quoted Exec, so quote only paths that need it.
+if [[ "$app" =~ ^[A-Za-z0-9/._+-]+$ ]]; then
+  exec_app="$app"
+fi
 escaped_root="${root//\\/\\\\}"
 icon="$root/assets/brand/tsuru-blood-icon-1024.png"
 escaped_icon="${icon//\\/\\\\}"
@@ -84,7 +89,7 @@ trap 'rm -f "$tmp"' EXIT
   echo "Type=Application"
   echo "Name=TsuruPDF"
   echo "Comment=Fast, lean PDF reader"
-  echo "Exec=\"$escaped_app\" %F"
+  echo "Exec=$exec_app %F"
   echo "Path=$escaped_root"
   echo "Icon=$escaped_icon"
   echo "Terminal=false"

@@ -48,4 +48,8 @@ grep -qFx "$marker" "$desktop"
 
 "$installer" "$app" >/dev/null
 
+ln -s /bin/true "$tmp/tsuro-app"
+"$installer" "$tmp/tsuro-app" >/dev/null
+grep -qFx "Exec=$tmp/tsuro-app %F" "$desktop"
+
 echo "ok install-linux-desktop.sh"
