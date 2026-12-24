@@ -4,11 +4,12 @@ namespace tsuro
 pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.settings_open = true
+    s.settings_scroll_update = false
     s.settings_forget_ask = false
     s.settings_note = .None
     s.settings_reader_reply = .None
     s.default_reader_request = false
-    if !(s.update_busy() || s.update_status is .Some(.Checking)) { s.update_status = .None }
+    if !(s.update_busy() || s.update_status is .Some(.Checking) || s.update_status is .Some(.Available { .. })) { s.update_status = .None }
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -16,6 +17,7 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 pub fn Screen.close_settings(mut s: Screen) {
     if !s.settings_open { return }
     s.settings_open = false
+    s.settings_scroll_update = false
     s.settings_forget_ask = false
     s.settings_note = .None
     s.settings_reader_reply = .None

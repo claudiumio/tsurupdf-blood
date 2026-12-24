@@ -38,6 +38,8 @@ const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const SETTINGS_W: f32 = 448.0
 const SETTINGS_BODY_H: f32 = 430.0
+const UPDATE_BADGE_PT: f32 = 12.0
+const UPDATE_BADGE_ICON: f32 = 14.0
 const PRINT_W: f32 = 840.0
 const SIGN_W: f32 = 540.0
 const HISTORY_CAP: u64 = 64
@@ -102,6 +104,7 @@ pub enum Msg {
     ForgetRecoveryCancel
     ForgetRecoveryConfirm
     OpenSettings
+    OpenUpdateSettings
     SettingsClose
     SetDefaultReader
     CheckUpdate
@@ -150,6 +153,7 @@ pub struct Icons {
     pub print: ui.ImageId
     pub sign: ui.ImageId
     pub more: ui.ImageId
+    pub update: ui.ImageId
     pub prev: ui.ImageId
     pub next: ui.ImageId
     pub zoom_out: ui.ImageId
@@ -251,6 +255,7 @@ pub struct Screen {
     palette_cache_key: str
     palette_cache_items: Vec<PaletteItem>
     settings_open: bool
+    settings_scroll_update: bool
     print_open: bool
     print_loading: bool
     print_spooling: bool
@@ -384,6 +389,7 @@ pub fn Screen.new(
         palette_cache_key: "",
         palette_cache_items: Vec.new<PaletteItem>(),
         settings_open: false,
+        settings_scroll_update: false,
         print_open: false,
         print_loading: false,
         print_spooling: false,
@@ -815,6 +821,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ForgetRecoveryCancel => s.forget_recovery_cancel(),
         .ForgetRecoveryConfirm => s.forget_recovery_confirm(),
         .OpenSettings => s.open_settings(mut cmds),
+        .OpenUpdateSettings => s.open_update_settings(mut cmds),
         .SettingsClose => s.close_settings(),
         .SetDefaultReader => s.request_default_reader(),
         .CheckUpdate => s.request_update_check(),
@@ -1875,7 +1882,70 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
             t.lang.pick("Tema claro", "Light theme")
         }
         icon_button(mut v, t, "theme", s.icons.theme, theme_tip, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
+        update_badge(mut v, t, s)
         icon_button(mut v, t, "more", s.icons.more, t.lang.pick("Configurações (,)", "Settings (,)"), true, s.settings_open, BUTTON_BOX, ICON_BOX, Msg.OpenSettings)
+    }
+}
+
+/// Update offer in the topbar: glyph, offer verb and version. Drops the verb on
+/// a compact window and keeps only the glyph on a narrow one.
+fn update_badge(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
+    let .Some(status) = s.update_status else { return }
+    let .Available { version } = status else { return }
+    let (prefix, tag) = update_badge_text(version, s.app_version, t.lang)
+    let mode = update_badge_mode(s.viewport.width, s.pages > 0u64, s.tabs.len())
+    let surface = if s.light { t.accent_bg } else { t.elevated }
+    let style = v.style(ui.Style {
+        bg: .Some(surface),
+        border_w: 1.0,
+        border: .Some(t.accent.with_alpha(0.3)),
+        hover_border: .Some(t.accent),
+        pressed_border: .Some(t.accent),
+        radius: 999.0,
+    })
+    let description = "${prefix} ${tag}"
+    if mode is UpdateBadgeMode.IconOnly {
+        v.row("update_badge", ui.Box {
+            style: style,
+            w: .Fixed(CONTROL_H),
+            h: .Fixed(CONTROL_H),
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.on_click(Msg.OpenUpdateSettings)
+            v.describe(0u8, description)
+            v.image("update_icon", ui.Size { w: UPDATE_BADGE_ICON, h: UPDATE_BADGE_ICON }, s.icons.update)
+        }
+        return
+    }
+    v.row("update_badge", ui.Box {
+        style: style,
+        w: .Hug,
+        h: .Fixed(CONTROL_H),
+        pad: ui.Insets.xy(10.0, 0.0),
+        gap: 5.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.OpenUpdateSettings)
+        v.describe(0u8, description)
+        v.image("update_icon", ui.Size { w: UPDATE_BADGE_ICON, h: UPDATE_BADGE_ICON }, s.icons.update)
+        v.row("update_words", ui.Box {
+            w: .Hug,
+            h: .Hug,
+            gap: 4.0,
+            align: .Center,
+        }) { mut v =>
+            if mode is UpdateBadgeMode.Full {
+                v.text("update_badge_label", prefix, v.style(ui.Style {
+                    font: ui.Font.sized(UPDATE_BADGE_PT, FACE_SEMIBOLD),
+                    color: .Some(t.ink),
+                }))
+            }
+            v.text("update_badge_version", tag, v.style(ui.Style {
+                font: ui.Font.sized(UPDATE_BADGE_PT, FACE_MEDIUM),
+                color: .Some(t.muted),
+            }))
+        }
     }
 }
 
@@ -2960,6 +3030,10 @@ fn settings_shortcut_row(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, k
             color: .Some(t.muted),
         }))
     }
+}
+
+pub fn settings_body_id() -> ui.Id {
+    ui.key("window").child("settings_overlay").child("settings_center").child("settings_panel").child("settings_body")
 }
 
 fn settings_modal(mut v: ui.View<Msg>, s: Screen) {

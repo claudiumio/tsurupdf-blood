@@ -201,6 +201,42 @@ pub fn update_status(reply: tsuro.native.ReleaseReply, current: str) -> UpdateSt
     }
 }
 
+@derive(Copy, Eq)
+pub enum UpdateBadgeMode {
+    Full
+    Compact
+    IconOnly
+}
+
+/// Topbar room needed for the update indicator to keep its words: the full
+/// pill first loses its offer verb, then its text and keeps the icon. The
+/// document reserve covers the search pill and dividers, and each extra tab
+/// adds a fixed chip.
+pub const UPDATE_BADGE_FULL_MIN_W: f32 = 700.0
+pub const UPDATE_BADGE_COMPACT_MIN_W: f32 = 600.0
+const UPDATE_DOC_RESERVE_W: f32 = 300.0
+const UPDATE_TAB_RESERVE_W: f32 = 120.0
+
+pub fn update_badge_mode(viewport_width: f32, has_doc: bool, tab_count: u64) -> UpdateBadgeMode {
+    let extra_tabs = if tab_count > 1u64 { (tab_count - 1u64).to_f32() * UPDATE_TAB_RESERVE_W } else { 0.0 }
+    let doc = if has_doc { UPDATE_DOC_RESERVE_W } else { 0.0 }
+    let room = viewport_width - extra_tabs - doc
+    if room < UPDATE_BADGE_COMPACT_MIN_W { UpdateBadgeMode.IconOnly }
+    else if room < UPDATE_BADGE_FULL_MIN_W { UpdateBadgeMode.Compact }
+    else { UpdateBadgeMode.Full }
+}
+
+/// Prefix and version tag of the topbar update indicator. A nightly heading
+/// back to stable says "Voltar para"/"Switch to".
+pub fn update_badge_text(version: str, current: str, lang: Lang) -> (str, str) {
+    let prefix = if is_step_back(current, version) {
+        lang.pick("Voltar para", "Switch to")
+    } else {
+        lang.pick("Nova versão", "New version")
+    }
+    (prefix, "v${version}")
+}
+
 pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
     match error {
         UpdateError.Unsupported => lang.pick(
@@ -252,6 +288,22 @@ pub fn Screen.request_update_check(mut s: Screen) {
     s.update_return = false
     s.update_status = .Some(UpdateStatus.Requested)
     s.dirty = true
+}
+
+/// One check per session when the build can install updates; Settings checks
+/// again on demand.
+pub fn Screen.request_startup_update_check(mut s: Screen) {
+    if s.install_dir.is_empty() { return }
+    s.request_update_check()
+}
+
+/// Opens Settings scrolled to the update section, as the topbar indicator does.
+pub fn Screen.open_update_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
+    s.open_settings(mut cmds)
+    if s.settings_open {
+        s.settings_scroll_update = true
+        s.dirty = true
+    }
 }
 
 pub fn Screen.take_update_request(mut s: Screen) -> bool {

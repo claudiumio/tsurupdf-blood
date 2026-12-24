@@ -41,6 +41,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     screen.channel_pref = parse_channel_pref(prefs_raw)
     screen.install_dir = running_install_dir()
     screen.app_version = installed_version(screen.install_dir)
+    screen.request_startup_update_check()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
@@ -105,6 +106,9 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
             scene.invalidate()
         }
         present(mut sh, mut scene, screen)
+        if scroll_settings_to_update(mut scene, mut screen) {
+            present(mut sh, mut scene, screen)
+        }
         let open = {
             let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
             sh.poll_inputs(POLL_MS, mut evs, mut scene, mut screen, ui.OutlineText {})
@@ -126,6 +130,7 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
         sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
         more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
+        update: upload_icon(mut sh, "download", roles.accent, ICON_PX),
         continuous: upload_icon(mut sh, "continuous", roles.label_2, ICON_PX),
         page_single: upload_icon(mut sh, "page-single", roles.label_2, ICON_PX),
         prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
@@ -614,6 +619,22 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
 fn stage_scroll_id() -> ui.Id {
     ui.key("window").child("content").child("body").child("stage")
+}
+
+/// Scrolls the Settings body to the update section once the modal is laid out.
+fn scroll_settings_to_update(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
+    if !s.settings_scroll_update { return false }
+    if !s.settings_open {
+        s.settings_scroll_update = false
+        return false
+    }
+    let id = settings_body_id()
+    let .Some(area) = ui.Scene.rect_of(scene, id) else { return false }
+    let x = area.x + area.w * 0.5
+    let y = area.y + area.h * 0.5
+    scene.input(mut s, ui.Input.Wheel { x, y, dy: 10000.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    s.settings_scroll_update = false
+    true
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.

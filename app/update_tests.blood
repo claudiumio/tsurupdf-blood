@@ -304,6 +304,197 @@ test "swapping in a bundle without VERSION drops the stale version file" {
     }
 }
 
+test "update badge text and width modes localize the offer" {
+    let (prefix, tag) = update_badge_text("0.2.0", "0.1.0", Lang.Pt)
+    assert prefix == "Nova versão" && tag == "v0.2.0"
+    let (prefix_en, tag_en) = update_badge_text("0.2.0", "0.1.0", Lang.En)
+    assert prefix_en == "New version" && tag_en == "v0.2.0"
+    let (back, back_tag) = update_badge_text("0.1.0", "0.1.1-nightly.20261224.1", Lang.Pt)
+    assert back == "Voltar para" && back_tag == "v0.1.0"
+    let (back_en, _) = update_badge_text("0.1.0", "0.1.1-nightly.20261224.1", Lang.En)
+    assert back_en == "Switch to"
+    assert update_badge_mode(1120.0, true, 1u64) == UpdateBadgeMode.Full
+    assert update_badge_mode(1000.0, true, 1u64) == UpdateBadgeMode.Full
+    assert update_badge_mode(900.0, true, 1u64) == UpdateBadgeMode.Compact
+    assert update_badge_mode(899.0, true, 1u64) == UpdateBadgeMode.IconOnly
+    assert update_badge_mode(720.0, false, 1u64) == UpdateBadgeMode.Full
+    assert update_badge_mode(640.0, false, 1u64) == UpdateBadgeMode.Compact
+    assert update_badge_mode(599.0, false, 1u64) == UpdateBadgeMode.IconOnly
+    assert update_badge_mode(1120.0, true, 3u64) == UpdateBadgeMode.IconOnly
+}
+
+test "startup checks updates only when the install can update itself" {
+    let s = bare_screen()
+    s.install_dir = ""
+    s.request_startup_update_check()
+    assert s.update_status is .None
+    s.install_dir = "/opt/tsuru"
+    s.request_startup_update_check()
+    assert s.update_status is .Some(.Requested)
+    assert s.take_update_request()
+}
+
+test "update badge opens Settings on the update section and keeps the offer" {
+    let s = sel_screen()
+    s.filename = "guia-folio.pdf"
+    s.install_dir = "/opt/tsuru"
+    s.viewport = Viewport { width: 1120.0, height: 720.0 }
+    s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+    let w = ui.Scene.open<Msg>(128u64, 1120.0, 720.0)
+    sel_step(mut w, s)
+
+    let topbar = ui.key("window").child("content").child("topbar")
+    let badge = topbar.child("update_badge")
+    let .Some(rect) = w.rect_of(badge) else {
+        assert false
+        return
+    }
+    assert rect.h == CONTROL_H
+    let icon = badge.child("update_icon")
+    let words = badge.child("update_words")
+    let label = words.child("update_badge_label")
+    let version = words.child("update_badge_version")
+    let .Some(icon_rect) = w.rect_of(icon) else { assert false; return }
+    let .Some(label_rect) = w.rect_of(label) else { assert false; return }
+    let .Some(version_rect) = w.rect_of(version) else { assert false; return }
+    let middle = rect.y + rect.h * 0.5
+    assert icon_rect.x >= rect.x && label_rect.x > icon_rect.x + icon_rect.w
+    assert version_rect.x > label_rect.x + label_rect.w
+    assert (icon_rect.y + icon_rect.h * 0.5 - middle).abs() < 1.0
+    assert (label_rect.y + label_rect.h * 0.5 - middle).abs() < 1.0
+    assert (version_rect.y + version_rect.h * 0.5 - middle).abs() < 1.0
+
+    app_click(mut w, mut s, badge)
+    assert s.settings_open
+    assert s.settings_scroll_update
+    match s.update_status {
+        .Some(.Available { version: offered }) => assert offered == "0.2.0",
+        _ => assert false,
+    }
+
+    sel_step(mut w, s)
+    assert scroll_settings_to_update(mut w, mut s)
+    assert !s.settings_scroll_update
+    sel_step(mut w, s)
+    let body = settings_body_id()
+    assert w.scroll_of(body) > 0.0
+    let .Some(body_rect) = w.rect_of(body) else { assert false; return }
+    let update = body.child("settings_update")
+    let .Some(note_rect) = w.rect_of(update.child("settings_update_note")) else { assert false; return }
+    assert note_rect.y >= body_rect.y && note_rect.y + note_rect.h <= body_rect.y + body_rect.h
+    assert w.rect_of(update.child("settings_update_actions").child("settings_install_update")) is .Some(_)
+
+    s.close_settings()
+    assert s.update_status is .Some(.Available { .. })
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    assert s.update_status is .Some(.Available { .. })
+}
+
+test "update badge is hidden without an available release" {
+    let s = sel_screen()
+    s.viewport = Viewport { width: 1120.0, height: 720.0 }
+    let w = ui.Scene.open<Msg>(128u64, 1120.0, 720.0)
+    sel_step(mut w, s)
+    let badge = ui.key("window").child("content").child("topbar").child("update_badge")
+    assert w.rect_of(badge) is .None
+
+    s.update_status = .Some(UpdateStatus.UpToDate)
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .None
+
+    s.update_status = .Some(UpdateStatus.Downloading { version: "0.2.0" })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .None
+
+    s.update_status = .Some(UpdateStatus.Failed)
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .None
+
+    s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+    w.invalidate()
+    sel_step(mut w, s)
+    assert w.rect_of(badge) is .Some(_)
+}
+
+test "update badge shrinks to keep the topbar inside a narrow window" {
+    let widths: [f32] = [1120.0, 1000.0, 900.0, 840.0, 720.0, 640.0]
+    for width in widths {
+        let s = sel_screen()
+        s.filename = "guia-folio.pdf"
+        s.viewport = Viewport { width, height: 600.0 }
+        s.update_status = .Some(UpdateStatus.Available { version: "0.1.1-nightly.20261224.1" })
+        let w = ui.Scene.open<Msg>(128u64, width, 600.0)
+        sel_step(mut w, s)
+        let topbar = ui.key("window").child("content").child("topbar")
+        let badge = topbar.child("update_badge")
+        let .Some(badge_rect) = w.rect_of(badge) else {
+            assert false
+            return
+        }
+        let .Some(more_rect) = w.rect_of(topbar.child("more")) else {
+            assert false
+            return
+        }
+        assert badge_rect.x >= 0.0 && badge_rect.x + badge_rect.w <= width
+        assert more_rect.x >= 0.0 && more_rect.x + more_rect.w <= width
+        assert badge_rect.x + badge_rect.w <= more_rect.x
+        assert w.rect_of(badge.child("update_icon")) is .Some(_)
+        let label = badge.child("update_words").child("update_badge_label")
+        let version = badge.child("update_words").child("update_badge_version")
+        let mode = update_badge_mode(width, true, s.tabs.len())
+        if mode is UpdateBadgeMode.Full {
+            assert w.rect_of(label) is .Some(_)
+            assert w.rect_of(version) is .Some(_)
+        } else if mode is UpdateBadgeMode.Compact {
+            assert w.rect_of(label) is .None
+            assert w.rect_of(version) is .Some(_)
+        } else {
+            assert w.rect_of(label) is .None
+            assert w.rect_of(version) is .None
+        }
+    }
+}
+
+test "update badge keeps its words on the empty screen when narrow" {
+    let widths: [f32] = [720.0, 640.0, 560.0]
+    for width in widths {
+        let s = bare_screen()
+        s.viewport = Viewport { width, height: 600.0 }
+        s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+        let w = ui.Scene.open<Msg>(128u64, width, 600.0)
+        sel_step(mut w, s)
+        let topbar = ui.key("window").child("content").child("topbar")
+        let badge = topbar.child("update_badge")
+        let .Some(badge_rect) = w.rect_of(badge) else {
+            assert false
+            return
+        }
+        let .Some(more_rect) = w.rect_of(topbar.child("more")) else {
+            assert false
+            return
+        }
+        assert badge_rect.x >= 0.0 && badge_rect.x + badge_rect.w <= width
+        assert more_rect.x >= 0.0 && more_rect.x + more_rect.w <= width
+        assert badge_rect.x + badge_rect.w <= more_rect.x
+        let mode = update_badge_mode(width, false, s.tabs.len())
+        let label = badge.child("update_words").child("update_badge_label")
+        let version = badge.child("update_words").child("update_badge_version")
+        if mode is UpdateBadgeMode.Full {
+            assert w.rect_of(label) is .Some(_)
+            assert w.rect_of(version) is .Some(_)
+        } else if mode is UpdateBadgeMode.Compact {
+            assert w.rect_of(label) is .None
+            assert w.rect_of(version) is .Some(_)
+        } else {
+            assert w.rect_of(label) is .None
+            assert w.rect_of(version) is .None
+        }
+    }
+}
+
 test "a failed swap puts the replaced files back" {
     provide { std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("tsuro-swap")?
