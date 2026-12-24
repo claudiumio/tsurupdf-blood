@@ -54,7 +54,7 @@ pub fn parse_zoom(token: str) -> Option<Zoom> {
     .Some(Zoom.Manual(ZoomFactor.new(f)))
 }
 
-fn escape_pos_path(path: str) -> str {
+pub fn escape_field(path: str) -> str {
     let out = ""
     for c in path.chars() {
         if c == 92u32 {
@@ -70,7 +70,7 @@ fn escape_pos_path(path: str) -> str {
     out
 }
 
-fn unescape_pos_path(raw: str) -> str {
+pub fn unescape_field(raw: str) -> str {
     let out = ""
     let escaped = false
     for c in raw.chars() {
@@ -104,7 +104,7 @@ pub fn parse_positions(text: str) -> Vec<ReadingPos> {
         if fields.len() != 3u64 { continue }
         let page = try { std.num.parse_u64(fields[0u64].trim())? } catch { _ => continue }
         let .Some(zoom) = parse_zoom(fields[1u64].trim()) else { continue }
-        let path = unescape_pos_path(fields[2u64])
+        let path = unescape_field(fields[2u64])
         if path.is_empty() { continue }
         out.push(ReadingPos { path, page, zoom: zoom_token(zoom) })
     }
@@ -117,7 +117,7 @@ pub fn positions_text(positions: Vec<ReadingPos>) -> str {
     for i in 0..n {
         if i > 0u64 { out.push("\n") }
         let p = positions[i]
-        out.push("${p.page}\t${p.zoom}\t${escape_pos_path(p.path)}")
+        out.push("${p.page}\t${p.zoom}\t${escape_field(p.path)}")
     }
     out
 }

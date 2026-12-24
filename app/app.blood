@@ -66,6 +66,8 @@ pub enum Msg {
     ExportMarks
     SaveCopy
     OpenRecent { index: u64 }
+    ToggleBookmark
+    DeleteBookmark { page: u64 }
     ToggleTheme
     Print
     Sign
@@ -105,6 +107,7 @@ pub struct Icons {
     pub strike: ui.ImageId
     pub save_copy: ui.ImageId
     pub theme: ui.ImageId
+    pub bookmark: ui.ImageId
 }
 
 @derive(Copy)
@@ -170,6 +173,8 @@ pub struct Screen {
     outline: Vec<sumi.OutlineItem>
     positions: Vec<ReadingPos>
     positions_request: Option<str>
+    bookmarks: Vec<BookmarkEntry>
+    bookmarks_request: Option<str>
     history: Vec<NavSpot>
     history_at: u64
 }
@@ -235,6 +240,8 @@ pub fn Screen.new(
         outline: Vec.new<sumi.OutlineItem>(),
         positions: Vec.new<ReadingPos>(),
         positions_request: .None,
+        bookmarks: Vec.new<BookmarkEntry>(),
+        bookmarks_request: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
     }
@@ -316,6 +323,37 @@ pub fn Screen.remember_position(mut s: Screen) {
 
 pub fn Screen.take_positions_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.positions_request, .None)
+}
+
+pub fn Screen.take_bookmarks_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.bookmarks_request, .None)
+}
+
+/// Bookmarks of the open document in stored order.
+pub fn Screen.document_bookmarks(s: Screen) -> Vec<BookmarkEntry> {
+    doc_bookmarks(s.bookmarks, s.path)
+}
+
+pub fn Screen.is_bookmarked(s: Screen) -> bool {
+    if s.path.is_empty() || s.pages == 0u64 { return false }
+    has_bookmark(s.bookmarks, s.path, s.page.index().to_u64())
+}
+
+/// Adds or removes a bookmark on the current page and asks to persist the list.
+pub fn Screen.toggle_bookmark(mut s: Screen) {
+    if s.path.is_empty() || s.pages == 0u64 { return }
+    let page = s.page.index().to_u64()
+    let marked = has_bookmark(s.bookmarks, s.path, page)
+    s.bookmarks = toggle_bookmark_in(s.bookmarks, s.path, page)
+    s.bookmarks_request = .Some(bookmarks_text(s.bookmarks))
+    s.note_status(if marked { "Marcador removido." } else { "Página marcada." })
+}
+
+pub fn Screen.delete_bookmark(mut s: Screen, page: u64) {
+    if s.path.is_empty() { return }
+    s.bookmarks = remove_bookmark_in(s.bookmarks, s.path, page)
+    s.bookmarks_request = .Some(bookmarks_text(s.bookmarks))
+    s.note_status("Marcador removido.")
 }
 
 /// Applies a stored reading position for `path`, if any, and starts a fresh history.
@@ -432,6 +470,8 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ExportMarks => s.request_export_marks(),
         .SaveCopy => s.request_save_copy(),
         .OpenRecent { index } => s.open_recent(index),
+        .ToggleBookmark => s.toggle_bookmark(),
+        .DeleteBookmark { page } => s.delete_bookmark(page),
         .ToggleTheme => s.toggle_theme(),
         _ => ()
     }
@@ -837,6 +877,7 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 101u32 }, cmd, Msg.ExportMarks)
     v.key(ui.KeyIn.Char { ch: 101u32 }, ctrl, Msg.ExportMarks)
     v.key(ui.KeyIn.Char { ch: 109u32 }, plain, Msg.CopyMarks)
+    v.key(ui.KeyIn.Char { ch: 98u32 }, plain, Msg.ToggleBookmark)
     v.key(ui.KeyIn.Escape, plain, Msg.ClearSelection)
     v.key(ui.KeyIn.Char { ch: 104u32 }, plain, Msg.MarkHighlight)
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
@@ -1024,6 +1065,8 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         }
         v.spacer("push", .Fill, .Fixed(1.0))
         icon_button(mut v, t, "save", s.icons.save_copy, "Salvar cópia com marcações", s.marks.len() > 0u64, false, BUTTON_BOX, ICON_BOX, Msg.SaveCopy)
+        let marked = s.is_bookmarked()
+        icon_button(mut v, t, "bookmark", s.icons.bookmark, if marked { "Remover marcador (B)" } else { "Marcar página (B)" }, has_doc, marked, BUTTON_BOX, ICON_BOX, Msg.ToggleBookmark)
         icon_button(mut v, t, "print", s.icons.print, "Imprimir (em breve)", false, false, BUTTON_BOX, ICON_BOX, Msg.Print)
         let pages_icon = if s.pages_open { s.icons.pages_active } else { s.icons.pages }
         icon_button(mut v, t, "pages", pages_icon, "Mostrar ou ocultar páginas", has_doc, s.pages_open, BUTTON_BOX, ICON_BOX, Msg.TogglePages)
@@ -1205,8 +1248,79 @@ fn side_tab(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, selected: bool
 fn thumb_list(mut v: ui.View<Msg>, s: Screen) {
     let t = s.tokens
     v.scroll("thumb_list", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        let marks = s.document_bookmarks()
+        if marks.len() > 0u64 {
+            bookmark_list(mut v, t, s, marks)
+        }
         for i in 0..s.pages {
             thumb_row(mut v, t, s, i)
+        }
+    }
+}
+
+fn bookmark_list(mut v: ui.View<Msg>, t: Tokens, s: Screen, marks: Vec<BookmarkEntry>) {
+    v.col("bookmark_section", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("bookmarks_cap", "MARCADORES", v.style(ui.Style {
+            font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+            color: .Some(t.muted),
+        }))
+        v.col("bookmark_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            for i in 0..marks.len() {
+                bookmark_row(mut v, t, s, marks[i])
+            }
+        }
+        v.rect("bookmark_rule", ui.Box {
+            style: v.style(ui.Style { bg: .Some(t.hairline) }),
+            w: .Fill,
+            h: .Fixed(1.0),
+        })
+    }
+}
+
+fn bookmark_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, entry: BookmarkEntry) {
+    let selected = s.path == entry.path && s.page.index().to_u64() == entry.page
+    let page_label = s.labels.titled(PageNo.from_index(entry.page.to_u32()))
+    v.row_ix(entry.page, ui.Box {
+        style: v.style(ui.Style {
+            bg: if selected { .Some(t.accent_bg) } else { .None },
+            hover_bg: .Some(t.hover),
+            pressed_bg: .Some(t.line),
+            radius: 6.0,
+        }),
+        w: .Fill,
+        h: .Fixed(28.0),
+        pad: ui.Insets.xy(8.0, 0.0),
+        gap: 6.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.OpenPage { index: entry.page })
+        v.describe(if selected { ui.SELECTED } else { 0u8 }, "Marcador página ${page_label}")
+        v.text("bookmark_page", "Página ${page_label}", v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, if selected { FACE_SEMIBOLD } else { FACE_MEDIUM }),
+            color: .Some(if selected { t.ink } else { t.muted }),
+        }))
+        if entry.note is .Some(note) {
+            v.text("bookmark_note", mark_snippet(note, MARK_TEXT_CAP), v.style(ui.Style {
+                font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                color: .Some(t.faint),
+            }))
+        }
+        v.spacer("bookmark_push", .Fill, .Fixed(1.0))
+        v.row("bookmark_delete", ui.Box {
+            style: v.style(ui.Style {
+                hover_bg: .Some(t.hover),
+                pressed_bg: .Some(t.line),
+                radius: 4.0,
+            }),
+            w: .Fixed(18.0), h: .Fixed(18.0),
+            align: .Center, justify: .Center,
+        }) { mut v =>
+            v.on_click(Msg.DeleteBookmark { page: entry.page })
+            v.describe(0u8, "Remover marcador")
+            v.text("bookmark_delete_label", "×", v.style(ui.Style {
+                font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                color: .Some(t.muted),
+            }))
         }
     }
 }

@@ -20,6 +20,7 @@ fn empty_icons() -> Icons {
         strike: ui.ImageId.none(),
         save_copy: ui.ImageId.none(),
         theme: ui.ImageId.none(),
+        bookmark: ui.ImageId.none(),
     }
 }
 

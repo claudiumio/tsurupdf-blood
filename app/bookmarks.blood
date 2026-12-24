@@ -1,0 +1,88 @@
+namespace tsuro
+
+// Personal page bookmarks, newest first across documents, stored as
+// `<page>\t<escaped note>\t<escaped path>` lines. The filesystem lives in
+// main.blood; path is the only identity. Toggling a bookmarked page removes it.
+
+pub const BOOKMARKS_CAP: u64 = 50
+
+pub struct BookmarkEntry {
+    pub path: str,
+    pub page: u64
+    pub note: Option<str>
+}
+
+/// Parses the bookmarks file; malformed lines are skipped, never an error.
+pub fn parse_bookmarks(text: str) -> Vec<BookmarkEntry> {
+    let out = Vec.new<BookmarkEntry>()
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        if fields.len() != 3u64 { continue }
+        let page = try { std.num.parse_u64(fields[0u64].trim())? } catch { _ => continue }
+        let path = unescape_field(fields[2u64])
+        if path.is_empty() { continue }
+        let raw_note = unescape_field(fields[1u64]).trim()
+        let note: Option<str> = if raw_note.is_empty() { Option.None } else { Option.Some(raw_note.clone()) }
+        out.push(BookmarkEntry { path, page, note })
+    }
+    out
+}
+
+pub fn bookmarks_text(entries: Vec<BookmarkEntry>) -> str {
+    let out = ""
+    let n = std.num.min(entries.len(), BOOKMARKS_CAP)
+    for i in 0..n {
+        if i > 0u64 { out.push("\n") }
+        let e = entries[i]
+        let note = match e.note {
+            .Some(text) => escape_field(text),
+            .None => "".clone(),
+        }
+        out.push("${e.page}\t${note}\t${escape_field(e.path)}")
+    }
+    out
+}
+
+pub fn has_bookmark(entries: Vec<BookmarkEntry>, path: str, page: u64) -> bool {
+    for e in entries {
+        if e.path == path && e.page == page { return true }
+    }
+    false
+}
+
+/// Adds `page` to the front unless already bookmarked, in which case removes it.
+pub fn toggle_bookmark_in(entries: Vec<BookmarkEntry>, path: str, page: u64) -> Vec<BookmarkEntry> {
+    let keep_count = entries.len()
+    let kept = remove_bookmark_in(entries, path, page)
+    if kept.len() < keep_count { return kept }
+    let out = Vec.new<BookmarkEntry>()
+    out.push(BookmarkEntry { path: path.clone(), page, note: .None })
+    for i in 0..kept.len() {
+        if out.len() >= BOOKMARKS_CAP { break }
+        let e = kept[i]
+        out.push(BookmarkEntry { path: e.path.clone(), page: e.page, note: e.note.clone() })
+    }
+    out
+}
+
+pub fn remove_bookmark_in(entries: Vec<BookmarkEntry>, path: str, page: u64) -> Vec<BookmarkEntry> {
+    let out = Vec.new<BookmarkEntry>()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.path == path && e.page == page { continue }
+        out.push(BookmarkEntry { path: e.path.clone(), page: e.page, note: e.note.clone() })
+    }
+    out
+}
+
+/// Bookmarks of one document, in stored order (newest first).
+pub fn doc_bookmarks(entries: Vec<BookmarkEntry>, path: str) -> Vec<BookmarkEntry> {
+    let out = Vec.new<BookmarkEntry>()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.path != path { continue }
+        out.push(BookmarkEntry { path: e.path.clone(), page: e.page, note: e.note.clone() })
+    }
+    out
+}

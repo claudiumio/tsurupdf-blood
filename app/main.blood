@@ -29,6 +29,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
     screen.positions = parse_positions(read_positions())
+    screen.bookmarks = parse_bookmarks(read_bookmarks())
     let prefs_raw = read_prefs()
     screen.apply_theme(parse_prefs(prefs_raw) is ThemePref.Light)
     screen.mark_color = parse_color_pref(prefs_raw)
@@ -45,6 +46,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
         service_export(mut screen)
         service_recents(mut screen)
         service_positions(mut screen)
+        service_bookmarks(mut screen)
         service_theme(mut sh, mut screen)
         service_title(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -89,6 +91,7 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
         save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
         theme: upload_icon(mut sh, theme_glyph, roles.label_2, ICON_PX),
+        bookmark: upload_icon(mut sh, "bookmark", roles.accent, ICON_PX),
     }
 }
 
@@ -210,6 +213,30 @@ fn read_positions() -> str needs { std.sys.Fs, std.sys.Env } {
 fn service_positions(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
     let .Some(text) = s.take_positions_request() else { return }
     let path = positions_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+}
+
+/// `$TSURO_BOOKMARKS`, else `~/.local/share/tsurupdf/bookmarks.txt`.
+fn bookmarks_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_BOOKMARKS")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "bookmarks.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/bookmarks.txt")
+}
+
+fn read_bookmarks() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = bookmarks_path()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+    text
+}
+
+/// Persists the bookmarks file after a bookmark is added or removed.
+fn service_bookmarks(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(text) = s.take_bookmarks_request() else { return }
+    let path = bookmarks_path()
     let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
     let _ = try { std.sys.write_text(path, text)? } catch { _ => () }

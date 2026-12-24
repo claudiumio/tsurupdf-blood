@@ -1,0 +1,72 @@
+namespace tsuro
+
+test "bookmark entries roundtrip notes and escaped paths" {
+    let entries = parse_bookmarks("2\tRevisar\t/docs/a\\tb.pdf\n0\t\t/docs/x\\\\y.pdf\nbad\n3\tnota\t\n")
+    assert entries.len() == 2u64
+    assert entries[0u64].path == "/docs/a\tb.pdf" && entries[0u64].page == 2u64
+    match entries[0u64].note {
+        .Some(note) => assert note == "Revisar",
+        .None => assert false,
+    }
+    assert entries[1u64].path == "/docs/x\\y.pdf" && entries[1u64].note is .None
+    let text = bookmarks_text(entries)
+    assert text == "2\tRevisar\t/docs/a\\tb.pdf\n0\t\t/docs/x\\\\y.pdf"
+    let again = parse_bookmarks(text)
+    assert again.len() == 2u64 && again[0u64].path == "/docs/a\tb.pdf"
+}
+
+test "toggle adds newest first per page removes and caps" {
+    let list = Vec.new<BookmarkEntry>()
+    let list = toggle_bookmark_in(list, "/docs/a.pdf", 2u64)
+    let list = toggle_bookmark_in(list, "/docs/a.pdf", 0u64)
+    let list = toggle_bookmark_in(list, "/docs/b.pdf", 1u64)
+    assert list.len() == 3u64
+    assert has_bookmark(list, "/docs/a.pdf", 2u64)
+    assert doc_bookmarks(list, "/docs/a.pdf").len() == 2u64
+    assert doc_bookmarks(list, "/docs/b.pdf").len() == 1u64
+    let removed = toggle_bookmark_in(list, "/docs/a.pdf", 2u64)
+    assert removed.len() == 2u64 && !has_bookmark(removed, "/docs/a.pdf", 2u64)
+    assert has_bookmark(removed, "/docs/a.pdf", 0u64) && has_bookmark(removed, "/docs/b.pdf", 1u64)
+
+    let many = loop (n: u64 = 0u64, cur: Vec<BookmarkEntry> = Vec.new<BookmarkEntry>()) {
+        if n >= BOOKMARKS_CAP + 5u64 { break cur }
+        continue(n + 1u64, toggle_bookmark_in(cur, "/docs/many.pdf", n))
+    }
+    assert many.len() == BOOKMARKS_CAP
+    assert has_bookmark(many, "/docs/many.pdf", BOOKMARKS_CAP + 4u64)
+    assert !has_bookmark(many, "/docs/many.pdf", 0u64)
+}
+
+test "B toggles a page bookmark, the sidebar row jumps and delete removes it" {
+    let s = sel_screen()
+    s.pages = 3u64
+    s.path = "/docs/guia.pdf".clone()
+    s.go_page(PageNo.from_index(2))
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 98u32 }, mods: ui.Mods {} })
+    assert s.is_bookmarked() && s.bookmarks.len() == 1u64
+    match s.take_bookmarks_request() {
+        .Some(raw) => assert raw == "2\t\t/docs/guia.pdf",
+        .None => assert false,
+    }
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 98u32 }, mods: ui.Mods {} })
+    assert !s.is_bookmarked() && s.bookmarks.is_empty()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 98u32 }, mods: ui.Mods {} })
+    assert s.is_bookmarked()
+    let _ = s.take_bookmarks_request()
+
+    s.go_page(PageNo.first())
+    sel_step(mut w, s)
+    let list = ui.key("window").child("content").child("body").child("sidebar").child("thumb_list").child("bookmark_section").child("bookmark_list")
+    app_click(mut w, mut s, list.index(2u64))
+    assert s.page.index() == 2u32
+    sel_step(mut w, s)
+    app_click(mut w, mut s, list.index(2u64).child("bookmark_delete"))
+    assert s.bookmarks.is_empty() && !s.is_bookmarked()
+    match s.take_bookmarks_request() {
+        .Some(raw) => assert raw.is_empty(),
+        .None => assert false,
+    }
+}
