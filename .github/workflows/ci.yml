@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
 
+permissions:
+  contents: read
+
 jobs:
   check-and-test:
     runs-on: ubuntu-24.04
@@ -12,7 +15,7 @@ jobs:
 
       - name: Install Blood 0.0.19
         run: |
-          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
           sh install.sh --version 0.0.19
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
