@@ -22,6 +22,7 @@ fn empty_icons() -> Icons {
         theme: ui.ImageId.none(),
         bookmark: ui.ImageId.none(),
         note: ui.ImageId.none(),
+        rotate: ui.ImageId.none(),
     }
 }
 

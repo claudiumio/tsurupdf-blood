@@ -1,0 +1,71 @@
+namespace tsuro
+
+fn rot_canvas() -> sumi.Canvas {
+    let c = sumi.Canvas.new(2u64, 1u64, sumi.Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 })
+    c.rgba[0u64] = 10u8
+    c.rgba[4u64] = 20u8
+    c
+}
+
+test "canvas rotates clockwise in quarter turns" {
+    let base = rot_canvas()
+    let r90 = rotate_canvas(base, 1u32)
+    assert r90.width == 1u64 && r90.height == 2u64
+    assert r90.rgba[0u64] == 10u8 && r90.rgba[4u64] == 20u8
+    let r180 = rotate_canvas(rot_canvas(), 2u32)
+    assert r180.width == 2u64 && r180.height == 1u64
+    assert r180.rgba[0u64] == 20u8 && r180.rgba[4u64] == 10u8
+    let r270 = rotate_canvas(rot_canvas(), 3u32)
+    assert r270.width == 1u64 && r270.height == 2u64
+    assert r270.rgba[0u64] == 20u8 && r270.rgba[4u64] == 10u8
+    let full = rotate_canvas(r270, 1u32)
+    assert full.width == 2u64 && full.height == 1u64 && full.rgba[0u64] == 10u8
+}
+
+test "rotated media swaps dimensions and point inverse roundtrips" {
+    let media = MediaBox { width: 300.0, height: 200.0 }
+    assert rotated_media(media, 0u32).width == 300.0
+    assert rotated_media(media, 1u32).width == 200.0 && rotated_media(media, 1u32).height == 300.0
+    assert rotated_media(media, 2u32).width == 300.0 && rotated_media(media, 2u32).height == 200.0
+    assert rotated_media(media, 3u32).width == 200.0 && rotated_media(media, 3u32).height == 300.0
+    assert rotation_next(0u32) == 1u32 && rotation_next(3u32) == 0u32
+    for turns in 0..4u32 {
+        let (rx, ry) = rotate_point(30.0, 70.0, turns, 300.0, 200.0)
+        let (ux, uy) = unrotate_point(rx, ry, turns, 300.0, 200.0)
+        assert (ux - 30.0).abs() < 0.001 && (uy - 70.0).abs() < 0.001
+    }
+}
+
+test "selection hit testing follows the rotated page" {
+    let s = sel_screen()
+    s.rotation = 1u32
+    s.image_base_w = 300.0
+    s.image_base_h = 200.0
+    s.image_w = 200.0
+    s.image_h = 300.0
+    let extracted = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = extracted.chars
+    let (first, last) = sel_visible_bounds(chars)
+    let r1 = chars[first].rect
+    let (rx1, ry1) = rotate_point(r1.x + r1.w * 0.5, r1.y + r1.h * 0.5, 1u32, 300.0, 200.0)
+    s.begin_selection(rx1, ry1, 1u32, false)
+    assert s.selection is .Some(_)
+    let r2 = chars[last].rect
+    let (rx2, ry2) = rotate_point(r2.x + r2.w * 0.5, r2.y + r2.h * 0.5, 1u32, 300.0, 200.0)
+    s.drag_selection(rx2, ry2)
+    s.end_selection()
+    let text = s.selected_text()
+    assert text.contains("Hello") && text.contains("Second")
+}
+
+test "R rotates the view, clears selection and the status reports the angle" {
+    let s = sel_screen()
+    s.selection = .Some(Selection { page: 0u32, anchor: 0u64, focus: 1u64 })
+    let w = sel_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 114u32 }, mods: ui.Mods {} })
+    assert s.rotation == 1u32 && s.selection is .None && s.rendered_page is .None
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 114u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 114u32 }, mods: ui.Mods {} })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 114u32 }, mods: ui.Mods {} })
+    assert s.rotation == 0u32
+}

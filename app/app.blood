@@ -87,6 +87,7 @@ pub enum Msg {
     ZoomOut
     FitPage
     FitWidth
+    Rotate
     TogglePages
     SideTab { tab: u64 }
     OpenPage { index: u64 }
@@ -114,6 +115,7 @@ pub struct Icons {
     pub theme: ui.ImageId
     pub bookmark: ui.ImageId
     pub note: ui.ImageId
+    pub rotate: ui.ImageId
 }
 
 @derive(Copy)
@@ -136,9 +138,12 @@ pub struct Screen {
     zoom: Zoom
     media: MediaBox
     factor: f32
+    rotation: u32
     image: ui.ImageId
     image_w: f32
     image_h: f32
+    image_base_w: f32
+    image_base_h: f32
     rendered_page: Option<PageNo>
     rendered_scale: Scale
     dirty: bool
@@ -210,9 +215,12 @@ pub fn Screen.new(
         zoom: Zoom.Page,
         media: MediaBox { width: 612.0, height: 792.0 },
         factor: 0.0,
+        rotation: 0u32,
         image: ui.ImageId.none(),
         image_w: 0.0,
         image_h: 0.0,
+        image_base_w: 0.0,
+        image_base_h: 0.0,
         rendered_page: .None,
         rendered_scale: Scale.from_factor(1.0),
         dirty: false,
@@ -300,6 +308,15 @@ pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
         s.push_history()
         s.remember_position()
     }
+}
+
+/// Rotates the current page 90° clockwise for display; marks and saving keep PDF coordinates.
+pub fn Screen.rotate_page(mut s: Screen) {
+    if s.pages == 0u64 { return }
+    s.rotation = rotation_next(s.rotation)
+    s.selection = .None
+    s.select_dragging = false
+    s.invalidate_render()
 }
 
 fn nav_spot_same(a: NavSpot, b: NavSpot) -> bool {
@@ -444,6 +461,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .FitPage => s.go_zoom(Zoom.Page),
         .FitWidth => s.go_zoom(Zoom.Width),
+        .Rotate => s.rotate_page(),
         .TogglePages => {
             s.pages_open = !s.pages_open
             s.dirty = true
@@ -534,6 +552,12 @@ fn Screen.ensure_select_chars(mut s: Screen) -> bool {
     true
 }
 
+/// Converts an image pointer position through display rotation into unrotated display points.
+fn selection_point(s: Screen, x: f32, y: f32) -> sumi.Point {
+    let (ux, uy) = unrotate_point(x, y, s.rotation, s.image_base_w, s.image_base_h)
+    display_point(ux, uy, s.factor)
+}
+
 /// Starts a pointer selection on the current page at image-local `(x, y)`:
 /// a single click starts a char drag, double-click selects the word, triple-click
 /// the line, and Shift-click extends the existing selection to the hit char.
@@ -543,7 +567,7 @@ pub fn Screen.begin_selection(mut s: Screen, x: f32, y: f32, clicks: u32, extend
         s.clear_selection()
         return
     }
-    let pt = display_point(x, y, s.factor)
+    let pt = selection_point(s, x, y)
     let .Some(index) = hit_char(s.select_chars, pt) else {
         if !extend { s.clear_selection() }
         return
@@ -915,6 +939,9 @@ pub fn Screen.adopt_document(
     s.page = PageNo.first()
     s.media = MediaBox { width: 612.0, height: 792.0 }
     s.factor = 0.0
+    s.rotation = 0u32
+    s.image_base_w = 0.0
+    s.image_base_h = 0.0
     s.rendered_page = .None
     s.find_open = false
     s.find_field.set("")
@@ -1011,6 +1038,7 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 117u32 }, plain, Msg.MarkUnderline)
     v.key(ui.KeyIn.Char { ch: 115u32 }, plain, Msg.MarkStrikeOut)
     v.key(ui.KeyIn.Char { ch: 110u32 }, plain, Msg.MarkNote)
+    v.key(ui.KeyIn.Char { ch: 114u32 }, plain, Msg.Rotate)
     v.key(ui.KeyIn.Char { ch: 49u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Yellow) })
     v.key(ui.KeyIn.Char { ch: 50u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Blue) })
     v.key(ui.KeyIn.Char { ch: 51u32 }, plain, Msg.MarkColor { color: .Some(MarkColor.Green) })
@@ -1184,6 +1212,8 @@ fn command_row(mut v: ui.View<Msg>, s: Screen) {
         divider(mut v, t, "sep_pager")
         zoom_pill(mut v, s, has_doc)
         divider(mut v, t, "sep_zoom")
+        icon_button(mut v, t, "rotate", s.icons.rotate, "Girar página 90° (R)", has_doc, s.rotation != 0u32, BUTTON_BOX, ICON_BOX, Msg.Rotate)
+        divider(mut v, t, "sep_rotate")
         mark_tools(mut v, t, s.icons, has_sel)
         mark_swatches(mut v, t, s)
         if !has_sel {
@@ -2151,7 +2181,9 @@ fn status_bar(mut v: ui.View<Msg>, s: Screen) {
                 font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))
-            v.text("status_size", "· ${s.media.width.round().to_i32()} × ${s.media.height.round().to_i32()} pt", v.style(ui.Style {
+            let shown = rotated_media(s.media, s.rotation)
+            let angle = if s.rotation == 0u32 { "".clone() } else { " · ${s.rotation * 90u32}°" }
+            v.text("status_size", "· ${shown.width.round().to_i32()} × ${shown.height.round().to_i32()} pt${angle}", v.style(ui.Style {
                 font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                 color: .Some(t.muted),
             }))

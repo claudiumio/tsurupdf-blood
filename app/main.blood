@@ -93,6 +93,7 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         theme: upload_icon(mut sh, theme_glyph, roles.label_2, ICON_PX),
         bookmark: upload_icon(mut sh, "bookmark", roles.accent, ICON_PX),
         note: upload_icon(mut sh, "note", roles.label_2, ICON_PX),
+        rotate: upload_icon(mut sh, "rotate", roles.label_2, ICON_PX),
     }
 }
 
@@ -345,7 +346,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
         return
     } }
     s.media = MediaBox { width: size.0, height: size.1 }
-    let scale = viewer_scale(s.zoom, window, s.media, s.sidebar_visible())
+    let scale = viewer_scale(s.zoom, window, rotated_media(s.media, s.rotation), s.sidebar_visible())
     s.factor = scale.factor()
     let unchanged = match s.rendered_page {
         .Some(p) => p == s.page && s.rendered_scale == scale && !s.image.is_none(),
@@ -371,9 +372,12 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
         }
     }
     paint_marks(mut canvas, s.marks, idx.to_u32(), scale.factor())
-    s.image = sh.replace_image(s.image, canvas.rgba.view_of(), canvas.width, canvas.height)
-    s.image_w = canvas.width.to_f32()
-    s.image_h = canvas.height.to_f32()
+    s.image_base_w = canvas.width.to_f32()
+    s.image_base_h = canvas.height.to_f32()
+    let rotated = rotate_canvas(move canvas, s.rotation)
+    s.image = sh.replace_image(s.image, rotated.rgba.view_of(), rotated.width, rotated.height)
+    s.image_w = rotated.width.to_f32()
+    s.image_h = rotated.height.to_f32()
     s.rendered_page = .Some(s.page)
     s.rendered_scale = scale
 }
