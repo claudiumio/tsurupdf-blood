@@ -7,6 +7,32 @@ fn pr_names() -> Vec<str> {
     names
 }
 
+fn pr_panel() -> ui.Id {
+    ui.key("window")
+        .child("print_overlay")
+        .child("print_center")
+        .child("print_panel")
+}
+
+fn pr_controls() -> ui.Id {
+    pr_panel().child("print_body").child("print_controls")
+}
+
+fn pr_scene(s: Screen) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    w
+}
+
+fn pr_open(mut w: ui.Scene<Msg>, mut s: Screen) {
+    app_click(mut w, mut s, ui.key("window").child("content").child("command").child("print"))
+    assert s.print_open && s.print_list_request
+    assert s.take_print_list_request()
+    s.finish_print_list(move pr_names(), 0u64)
+    w.invalidate()
+    sel_step(mut w, s)
+}
+
 test "print modal lists, selects, submits and closes on done" {
     let s = sel_screen()
     s.filename = "doc.pdf".clone()
@@ -17,11 +43,10 @@ test "print modal lists, selects, submits and closes on done" {
     assert s.print_error is .None
     sel_step(mut w, s)
 
-    let panel = ui.key("window")
-        .child("print_overlay")
-        .child("print_center")
-        .child("print_panel")
+    let panel = pr_panel()
     assert w.rect_of(panel) is .Some(_)
+    assert w.rect_of(panel.child("print_body").child("print_preview_col").child("print_preview_frame")) is .Some(_)
+    assert w.rect_of(pr_controls()) is .Some(_)
 
     // An empty CUPS listing leaves the modal open; Enter reports an inline error and does not spool.
     assert s.take_print_list_request()
@@ -30,10 +55,17 @@ test "print modal lists, selects, submits and closes on done" {
     sel_step(mut w, s)
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
     assert s.print_spool_request is .None && s.print_error is .Some(_)
-
+    w.invalidate()
     sel_step(mut w, s)
+    let error_rect = w.rect_of(panel.child("print_error"))
+    assert error_rect is .Some(_)
     assert w.rect_of(panel.child("print_footer")) is .Some(_)
     assert w.rect_of(panel.child("print_footer").child("print_refresh")) is .Some(_)
+    let panel_rect = w.rect_of(panel)
+    match panel_rect {
+        .Some(r) => assert r.y >= 0.0 && r.y + r.h <= 600.0,
+        .None => assert false,
+    }
     app_click(mut w, mut s, panel.child("print_footer").child("print_refresh"))
     assert s.print_loading && s.print_list_request
     assert s.take_print_list_request()
@@ -42,14 +74,21 @@ test "print modal lists, selects, submits and closes on done" {
     assert !s.print_loading && s.print_selected == 1u64 && s.print_error is .None
     w.invalidate()
     sel_step(mut w, s)
-    app_click(mut w, mut s, panel.child("print_list").index(0u64))
+    let list = pr_controls().child("print_list")
+    app_click(mut w, mut s, list.index(0u64))
     assert s.print_selected == 0u64
 
     sel_step(mut w, s)
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
-    assert s.print_spooling && s.print_spool_request is .Some("Impressora A")
+    assert s.print_spooling && s.print_spool_request is .Some(_)
     match s.take_print_spool_request() {
-        .Some(name) => assert name == "Impressora A",
+        .Some(job) => {
+            assert job.printer == "Impressora A"
+            assert job.pages.len() == 1u64 && job.pages[0u64] == 0u64
+            assert job.copies == 1u32
+            assert job.orientation is sumi.PrintOrientation.Auto
+            assert job.marks is PrintMarks.Include
+        },
         .None => assert false,
     }
     s.fail_print("CUPS indisponível")
@@ -57,9 +96,13 @@ test "print modal lists, selects, submits and closes on done" {
 
     w.invalidate()
     sel_step(mut w, s)
+    assert w.rect_of(panel.child("print_footer").child("print_submit")) is .Some(_)
     app_click(mut w, mut s, panel.child("print_footer").child("print_submit"))
     assert s.print_spooling
-    assert s.take_print_spool_request() is .Some("Impressora A")
+    match s.take_print_spool_request() {
+        .Some(job) => assert job.printer == "Impressora A",
+        .None => assert false,
+    }
     s.finish_print(42u64)
     assert !s.print_open && !s.print_spooling
     match s.status_note {
@@ -89,12 +132,397 @@ test "print modal is a no-op without a document and cancel closes it" {
     w2.input(mut d, ui.Input.Key { key: ui.KeyIn.Char { ch: 112u32 }, mods: ui.Mods { cmd: true } })
     assert d.print_open
     sel_step(mut w2, d)
-    let cancel = ui.key("window")
-        .child("print_overlay")
-        .child("print_center")
-        .child("print_panel")
-        .child("print_footer")
-        .child("print_cancel")
+    let cancel = pr_panel().child("print_footer").child("print_cancel")
     app_click(mut w2, mut d, cancel)
     assert !d.print_open
+}
+
+test "print ranges resolve all, current and custom with localized problems" {
+    assert print_range_problem(PrintRangeMode.All, 0u64, "", "", 0u64) is .Some(PrintRangeProblem.EmptyDocument)
+    assert print_range_problem(PrintRangeMode.All, 2u64, "9", "1", 4u64) is .None
+    assert print_range_problem(PrintRangeMode.Current, 4u64, "", "", 4u64) is .Some(PrintRangeProblem.InvalidPage)
+    assert print_range_problem(PrintRangeMode.Custom, 0u64, "0", "2", 4u64) is .Some(PrintRangeProblem.InvalidPage)
+    assert print_range_problem(PrintRangeMode.Custom, 0u64, "1", "5", 4u64) is .Some(PrintRangeProblem.InvalidPage)
+    assert print_range_problem(PrintRangeMode.Custom, 0u64, "x", "2", 4u64) is .Some(PrintRangeProblem.InvalidPage)
+    assert print_range_problem(PrintRangeMode.Custom, 0u64, "", "2", 4u64) is .Some(PrintRangeProblem.InvalidPage)
+    assert print_range_problem(PrintRangeMode.Custom, 0u64, "3", "2", 4u64) is .Some(PrintRangeProblem.Reversed)
+
+    let all = print_range_pages(PrintRangeMode.All, 2u64, "9", "1", 4u64)
+    assert all.len() == 4u64 && all[0u64] == 0u64 && all[3u64] == 3u64
+    let current = print_range_pages(PrintRangeMode.Current, 2u64, "", "", 4u64)
+    assert current.len() == 1u64 && current[0u64] == 2u64
+    let custom = print_range_pages(PrintRangeMode.Custom, 0u64, "2", "4", 4u64)
+    assert custom.len() == 3u64 && custom[0u64] == 1u64 && custom[2u64] == 3u64
+    assert print_range_pages(PrintRangeMode.Custom, 0u64, "4", "2", 4u64).is_empty()
+    assert print_range_pages(PrintRangeMode.Current, 4u64, "", "", 4u64).is_empty()
+
+    let invalid_pt = print_range_message(PrintRangeProblem.InvalidPage, 4u64, Lang.Pt)
+    let invalid_en = print_range_message(PrintRangeProblem.InvalidPage, 4u64, Lang.En)
+    assert invalid_pt.contains("1 até 4") && invalid_en.contains("1 to 4")
+    let reversed_pt = print_range_message(PrintRangeProblem.Reversed, 4u64, Lang.Pt)
+    let reversed_en = print_range_message(PrintRangeProblem.Reversed, 4u64, Lang.En)
+    assert reversed_pt.contains("De") && reversed_en.contains("From")
+
+    assert print_summary_text(1u64, 1u32, Lang.Pt) == "1 página · 1 cópia"
+    assert print_summary_text(2u64, 3u32, Lang.Pt) == "2 páginas · 3 cópias · 6 no total"
+    assert print_summary_text(2u64, 3u32, Lang.En) == "2 pages · 3 copies · 6 in total"
+}
+
+test "print choices persist for the same document and reset for a new one" {
+    let s = sel_screen()
+    s.pages = 4u64
+    s.filename = "doc.pdf".clone()
+    s.marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: mark_ink(MarkKind.Highlight, 0u64),
+        text: "x".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_print(mut cmds)
+    assert s.print_open && s.take_print_list_request()
+    s.finish_print_list(move pr_names(), 0u64)
+    s.set_print_range(PrintRangeMode.Custom)
+    s.print_from.set("2")
+    s.print_to.set("3")
+    s.print_fields_changed()
+    s.set_print_copies_delta(2i64)
+    s.set_print_orientation(sumi.PrintOrientation.Landscape)
+    s.set_print_marks(PrintMarks.Omit)
+    s.close_print()
+    assert !s.print_open && s.print_prefs is .Some(_)
+
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_print(mut cmds)
+    assert s.print_range_mode is PrintRangeMode.Custom
+    assert s.print_from.value == "2" && s.print_to.value == "3"
+    assert s.print_copies == 3u32
+    assert s.print_orientation is sumi.PrintOrientation.Landscape
+    assert s.print_marks is PrintMarks.Omit
+    assert s.print_preview_index == 0u64
+    assert s.take_print_list_request()
+    s.finish_print_list(move pr_names(), 0u64)
+    s.finish_print(9u64)
+    assert !s.print_open && s.print_prefs is .Some(_)
+
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_print(mut cmds)
+    assert s.print_range_mode is PrintRangeMode.Custom && s.print_copies == 3u32
+    s.close_print()
+
+    let data = pt_doc()
+    s.adopt_document("novo.pdf", move data, 2u64, PageLabels.empty())
+    assert s.print_prefs is .None
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_print(mut cmds)
+    assert s.print_range_mode is PrintRangeMode.All
+    assert s.print_from.value == "1" && s.print_to.value == "1"
+    assert s.print_copies == 1u32
+    assert s.print_orientation is sumi.PrintOrientation.Auto
+    assert s.print_marks is PrintMarks.Include
+    assert s.print_preview_index == 0u64
+}
+
+test "print dialog defaults to all pages and guards invalid submissions" {
+    let s = sel_screen()
+    s.pages = 4u64
+    s.page = PageNo.from_index(2)
+    s.filename = "doc.pdf".clone()
+    let w = pr_scene(s)
+    app_click(mut w, mut s, ui.key("window").child("content").child("command").child("print"))
+    assert s.print_open && !s.print_spooling
+    assert s.print_range_mode is PrintRangeMode.All
+    assert s.print_from.value == "3" && s.print_to.value == "3"
+    assert s.print_current_page == 2u64 && s.print_preview_index == 2u64
+    assert s.print_preview_pages().len() == 4u64 && s.print_preview_target() == 2u64
+    assert s.print_copies == 1u32
+    assert s.print_orientation is sumi.PrintOrientation.Auto
+    assert s.print_marks is PrintMarks.Include
+
+    assert s.take_print_list_request()
+    s.finish_print_list(Vec.new<str>(), 0u64)
+    s.request_print()
+    assert s.print_error is .Some("Nenhuma impressora disponível para imprimir.")
+    assert s.print_spool_request is .None && !s.print_spooling
+
+    s.set_print_copies_delta(-1i64)
+    assert s.print_copies == 1u32
+    s.set_print_copies_delta(1i64)
+    assert s.print_copies == 2u32
+    s.set_print_copies_delta(-1i64)
+    assert s.print_copies == 1u32
+    s.set_print_copies_delta(200i64)
+    assert s.print_copies == PRINT_COPIES_MAX
+    s.set_print_copies_delta(1i64)
+    assert s.print_copies == PRINT_COPIES_MAX
+
+    s.set_print_orientation(sumi.PrintOrientation.Landscape)
+    assert s.print_orientation is sumi.PrintOrientation.Landscape && s.print_error is .None
+    s.set_print_orientation(sumi.PrintOrientation.Portrait)
+    assert s.print_orientation is sumi.PrintOrientation.Portrait
+
+    // Without session marks the policy cannot switch and stays Include.
+    s.set_print_marks(PrintMarks.Omit)
+    assert s.print_marks is PrintMarks.Include
+
+    s.refresh_print()
+    assert s.print_loading && s.print_list_request
+    s.fail_print_list("sem CUPS")
+    assert !s.print_loading && s.print_error is .Some("sem CUPS")
+}
+
+test "print modal custom range, pager, copies, orientation and marks update" {
+    let s = sel_screen()
+    s.pages = 4u64
+    s.marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: mark_ink(MarkKind.Highlight, 0u64),
+        text: "x".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    let w = pr_scene(s)
+    pr_open(mut w, mut s)
+    let panel = pr_panel()
+    let controls = pr_controls()
+    let preview = panel.child("print_body").child("print_preview_col")
+
+    assert w.rect_of(controls.child("print_range_seg").child("print_range_custom")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_range_seg").child("print_range_custom"))
+    assert s.print_range_mode is PrintRangeMode.Custom
+    assert s.print_preview_index == 0u64
+    assert s.print_preview_pages().len() == 1u64
+    sel_step(mut w, s)
+    assert w.rect_of(controls.child("print_custom_row").child("print_from_input")) is .Some(_)
+    assert w.rect_of(controls.child("print_custom_row").child("print_to_input")) is .Some(_)
+
+    s.print_from.set("2")
+    s.print_to.set("4")
+    s.print_fields_changed()
+    w.invalidate()
+    sel_step(mut w, s)
+    assert s.print_preview_pages().len() == 3u64
+    assert s.print_preview_target() == 1u64
+
+    let next = preview.child("print_preview_pager").child("print_preview_next")
+    let prev = preview.child("print_preview_pager").child("print_preview_prev")
+    assert w.rect_of(next) is .Some(_)
+    app_click(mut w, mut s, next)
+    assert s.print_preview_index == 1u64 && s.print_preview_target() == 2u64
+    sel_step(mut w, s)
+    assert w.rect_of(next) is .Some(_)
+    app_click(mut w, mut s, next)
+    assert s.print_preview_index == 2u64 && s.print_preview_target() == 3u64
+    sel_step(mut w, s)
+    assert w.rect_of(next) is .Some(_)
+    app_click(mut w, mut s, next)
+    assert s.print_preview_index == 2u64
+    sel_step(mut w, s)
+    assert w.rect_of(prev) is .Some(_)
+    app_click(mut w, mut s, prev)
+    assert s.print_preview_index == 1u64 && s.print_preview_target() == 2u64
+    sel_step(mut w, s)
+
+    s.print_from.set("4")
+    s.print_to.set("2")
+    s.print_fields_changed()
+    w.invalidate()
+    sel_step(mut w, s)
+    assert s.print_range_error() is .Some(_)
+    assert w.rect_of(controls.child("print_range_error")) is .Some(_)
+    assert w.rect_of(controls.child("print_summary")) is .None
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert s.print_spool_request is .None && !s.print_spooling
+
+    s.print_from.set("2")
+    s.print_to.set("3")
+    s.print_fields_changed()
+    w.invalidate()
+    sel_step(mut w, s)
+    assert s.print_range_error() is .None
+    assert w.rect_of(controls.child("print_summary")) is .Some(_)
+    assert s.print_preview_pages().len() == 2u64
+
+    assert w.rect_of(controls.child("print_copies_row").child("print_copies_plus")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_copies_row").child("print_copies_plus"))
+    assert s.print_copies == 2u32
+    sel_step(mut w, s)
+    assert w.rect_of(controls.child("print_copies_row").child("print_copies_minus")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_copies_row").child("print_copies_minus"))
+    assert s.print_copies == 1u32
+    sel_step(mut w, s)
+    assert w.rect_of(controls.child("print_copies_row").child("print_copies_plus")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_copies_row").child("print_copies_plus"))
+    assert s.print_copies == 2u32
+    sel_step(mut w, s)
+
+    assert w.rect_of(controls.child("print_orientation_seg").child("print_orient_landscape")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_orientation_seg").child("print_orient_landscape"))
+    assert s.print_orientation is sumi.PrintOrientation.Landscape
+    sel_step(mut w, s)
+    assert w.rect_of(controls.child("print_marks_seg").child("print_marks_omit")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_marks_seg").child("print_marks_omit"))
+    assert s.print_marks is PrintMarks.Omit
+    sel_step(mut w, s)
+    assert w.rect_of(controls.child("print_marks_seg").child("print_marks_include")) is .Some(_)
+    app_click(mut w, mut s, controls.child("print_marks_seg").child("print_marks_include"))
+    assert s.print_marks is PrintMarks.Include
+    sel_step(mut w, s)
+
+    assert w.rect_of(panel.child("print_footer").child("print_submit")) is .Some(_)
+    app_click(mut w, mut s, panel.child("print_footer").child("print_submit"))
+    assert s.print_spooling && s.print_spool_request is .Some(_)
+    match s.take_print_spool_request() {
+        .Some(job) => {
+            assert job.printer == "Impressora A"
+            assert job.pages.len() == 2u64 && job.pages[0u64] == 1u64 && job.pages[1u64] == 2u64
+            assert job.copies == 2u32
+            assert job.orientation is sumi.PrintOrientation.Landscape
+            assert job.marks is PrintMarks.Include
+        },
+        .None => assert false,
+    }
+    s.finish_print(7u64)
+    assert !s.print_open
+}
+
+fn pt_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn pt_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        let digits = std.text.show(offsets[i]).len()
+        for _ in 0..(10u64 - digits) { out.push_byte(48u8) }
+        out.push_u64(offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two rectangle pages: red 20×10 landscape and blue 10×20 portrait.
+fn pt_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(pt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(pt_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(pt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Resources << >> /Contents 5 0 R >>"))
+    objs.push(pt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] /Resources << >> /Contents 6 0 R >>"))
+    objs.push(pt_obj("<< /Length 24 >>\nstream\n1 0 0 rg 0 0 20 10 re f\n\nendstream"))
+    objs.push(pt_obj("<< /Length 24 >>\nstream\n0 0 1 rg 0 0 10 20 re f\n\nendstream"))
+    pt_pdf(objs)
+}
+
+test "print preview renders selected page, rotates orientation and skips stale keys" {
+    let doc = pt_doc()
+    let empty = Vec.new<u8>()
+    let auto = render_print_preview(doc.view_of(), 0u64, empty.view_of(), empty.view_of(), sumi.PrintOrientation.Auto)
+    assert auto is .Some(_)
+    match auto {
+        .Some(c) => assert c.width == 232u64 && c.height == 116u64,
+        .None => assert false,
+    }
+    let portrait = render_print_preview(doc.view_of(), 0u64, empty.view_of(), empty.view_of(), sumi.PrintOrientation.Portrait)
+    match portrait {
+        .Some(c) => assert c.width == 152u64 && c.height == 304u64,
+        .None => assert false,
+    }
+    let tall = render_print_preview(doc.view_of(), 1u64, empty.view_of(), empty.view_of(), sumi.PrintOrientation.Auto)
+    match tall {
+        .Some(c) => assert c.width == 152u64 && c.height == 304u64,
+        .None => assert false,
+    }
+    assert render_print_preview(doc.view_of(), 9u64, empty.view_of(), empty.view_of(), sumi.PrintOrientation.Auto) is .None
+
+    let s = bare_screen()
+    s.data = doc
+    s.pages = 2u64
+    s.print_open = true
+    s.print_loading = false
+    s.print_preview_index = 0u64
+    s.print_current_page = 0u64
+    s.print_from.set("1")
+    s.print_to.set("1")
+    let key = s.print_preview_key()
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        service_print_preview(mut sh, mut s)
+        assert s.print_preview_rendered_key == key
+        assert s.print_preview_w == 232.0 && s.print_preview_h == 116.0
+        assert s.dirty
+
+        s.dirty = false
+        service_print_preview(mut sh, mut s)
+        assert !s.dirty
+
+        s.set_print_orientation(sumi.PrintOrientation.Portrait)
+        service_print_preview(mut sh, mut s)
+        assert s.print_preview_w == 152.0 && s.print_preview_h == 304.0
+        assert s.print_preview_rendered_key != key
+
+        s.set_print_orientation(sumi.PrintOrientation.Auto)
+        s.step_print_preview(1i64)
+        service_print_preview(mut sh, mut s)
+        assert s.print_preview_index == 1u64
+        assert s.print_preview_w == 152.0 && s.print_preview_h == 304.0
+    }
+    s.close_print()
+
+    let m = bare_screen()
+    m.data = pt_doc()
+    m.pages = 2u64
+    m.print_open = true
+    m.print_loading = false
+    m.print_current_page = 0u64
+    m.print_preview_index = 0u64
+    m.print_from.set("1")
+    m.print_to.set("1")
+    m.marks.push(Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: mark_ink(MarkKind.Highlight, 0u64),
+        text: "x".clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    })
+    m.print_marks = PrintMarks.Include
+    let marked_key = m.print_preview_key()
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        service_print_preview(mut sh, mut m)
+        assert m.print_preview_rendered_key == marked_key
+        assert m.print_preview_w == 232.0 && m.print_preview_h == 116.0
+        assert m.print_error is .None
+        m.set_print_marks(PrintMarks.Omit)
+        let plain_key = m.print_preview_key()
+        assert plain_key != marked_key
+        service_print_preview(mut sh, mut m)
+        assert m.print_preview_rendered_key == plain_key
+        assert m.print_preview_w == 232.0 && m.print_preview_h == 116.0
+        assert m.print_error is .None
+    }
 }

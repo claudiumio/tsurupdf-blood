@@ -25,9 +25,92 @@ fn bind_print_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, plain, Msg.PrintSubmit)
 }
 
+fn print_from_changed(move change: ui.FieldChange) -> Msg {
+    Msg.PrintFromChanged { change: move change }
+}
+
+fn print_to_changed(move change: ui.FieldChange) -> Msg {
+    Msg.PrintToChanged { change: move change }
+}
+
+fn print_field_style(mut v: ui.View<Msg>, t: Tokens, key: str) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+        color: .Some(t.ink),
+        bg: .Some(t.fill_1),
+        border_w: 1.0,
+        border: .Some(t.line),
+        radius: 6.0,
+        pad: ui.Insets.xy(6.0, 0.0),
+        focus_for: v.scope_id().child(key),
+    })
+}
+
+fn print_field_label(mut v: ui.View<Msg>, t: Tokens, key: str, label: str) {
+    v.row(key, ui.Box {
+        w: .Fill, h: .Hug, gap: 8.0, align: .Center,
+    }) { mut v =>
+        v.text("print_field_label_text", label, v.style(ui.Style {
+            font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+            color: .Some(t.muted),
+        }))
+        v.rect("print_field_rule", ui.Box {
+            style: v.style(ui.Style { bg: .Some(t.hairline_soft) }),
+            w: .Fill, h: .Fixed(1.0),
+        })
+    }
+}
+
+fn print_seg(
+    mut v: ui.View<Msg>,
+    t: Tokens,
+    key: str,
+    label: str,
+    active: bool,
+    enabled: bool,
+    move msg: Msg,
+) {
+    v.row(key, ui.Box {
+        style: v.style(ui.Style {
+            bg: .Some(if active { t.elevated } else { t.fill_3 }),
+            hover_bg: .Some(t.hover),
+            pressed_bg: .Some(t.line),
+            border_w: 1.0,
+            border: .Some(if active { t.line_elevated } else { t.fill_3 }),
+            radius: 6.0,
+            opacity: if enabled { 1.0 } else { 0.45 },
+        }),
+        w: .Fill, h: .Fixed(26.0),
+        align: .Center, justify: .Center,
+    }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        let flags = if !enabled { ui.DISABLED } else if active { ui.SELECTED } else { 0u8 }
+        v.describe(flags, label)
+        v.text("print_seg_label", label, v.style(ui.Style {
+            font: ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_MEDIUM }),
+            color: .Some(if active { t.ink } else { t.muted }),
+        }))
+    }
+}
+
 fn print_modal(mut v: ui.View<Msg>, s: Screen) {
     let t = s.tokens
-    let can_print = !s.print_loading && !s.print_spooling && s.print_printers.len() > 0u64
+    let busy = s.print_spooling
+    let range_error = s.print_range_error()
+    let can_submit = !s.print_loading && !busy && !s.print_printers.is_empty() && range_error is .None
+    let preview_pages = s.print_preview_pages()
+    let preview_count = preview_pages.len()
+    let preview_index = if preview_count > 0u64 {
+        std.num.min(s.print_preview_index, preview_count - 1u64)
+    } else { 0u64 }
+    let shown_index = preview_index + 1u64
+    let doc_page = if preview_count > 0u64 { preview_pages[preview_index] } else { s.print_current_page }
+    let can_prev = !busy && preview_index > 0u64
+    let can_next = !busy && preview_index + 1u64 < preview_count
+    let preview_key = s.print_preview_key()
+    let preview_ready = !s.print_preview_image.is_none()
+        && s.print_preview_w > 0.0
+        && s.print_preview_rendered_key == preview_key
     let overlay = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -61,99 +144,339 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                 bind_print_keys(mut v)
                 v.describe_dialog()
                 v.row("print_header", ui.Box {
-                    w: .Fill, h: .Hug, align: .Center,
+                    w: .Fill, h: .Hug, align: .Center, gap: 8.0,
                 }) { mut v =>
-                    v.text("print_title", t.lang.pick("Imprimir", "Print"), v.style(ui.Style {
-                        font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
-                        color: .Some(t.ink),
-                    }))
-                    v.spacer("print_header_push", .Fill, .Fixed(1.0))
-                    modal_close_button(mut v, t, "print_close", t.lang.pick("Fechar impressão (Esc)", "Close print (Esc)"), Msg.PrintClose)
-                }
-                let notes = if s.marks.len() == 0u64 {
-                    t.lang.pick("O PDF será enviado sem marcações adicionais.", "The PDF will be sent without extra marks.")
-                } else if s.marks.len() == 1u64 {
-                    t.lang.pick("O PDF será enviado com 1 marcação desta sessão.", "The PDF will be sent with 1 mark from this session.")
-                } else {
-                    t.lang.pick("O PDF será enviado com ${s.marks.len()} marcações desta sessão.", "The PDF will be sent with ${s.marks.len()} marks from this session.")
-                }
-                v.text("print_subtitle", notes, v.style(ui.Style {
-                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
-                    color: .Some(t.muted),
-                }))
-                if s.print_loading {
-                    v.col("print_loading_box", ui.Box {
-                        w: .Fill, h: .Fixed(72.0), align: .Center, justify: .Center,
+                    v.col("print_header_text", ui.Box {
+                        w: .Fill, h: .Hug, gap: 2.0,
                     }) { mut v =>
-                        v.text("print_loading", t.lang.pick("Buscando impressoras…", "Looking for printers…"), v.style(ui.Style {
-                            font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                        v.text("print_title", t.lang.pick("Imprimir", "Print"), v.style(ui.Style {
+                            font: ui.Font.sized(TITLE_SM, FACE_SEMIBOLD),
+                            color: .Some(t.ink),
+                        }))
+                        let doc_name = if s.filename.is_empty() { WINDOW_TITLE.clone() } else { s.filename.clone() }
+                        let pages_label = if s.pages == 1u64 {
+                            t.lang.pick("página", "page")
+                        } else {
+                            t.lang.pick("páginas", "pages")
+                        }
+                        v.text("print_subtitle", "${doc_name} · ${s.pages} ${pages_label}", v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                             color: .Some(t.muted),
                         }))
                     }
-                } else if s.print_printers.is_empty() {
-                    v.col("print_empty", ui.Box {
-                        w: .Fill, h: .Fixed(72.0), align: .Center, justify: .Center, gap: 4.0,
+                    modal_close_button(mut v, t, "print_close", t.lang.pick("Fechar impressão (Esc)", "Close print (Esc)"), Msg.PrintClose)
+                }
+                v.row("print_body", ui.Box {
+                    w: .Fill, h: .Fixed(PRINT_BODY_H), gap: 18.0, align: .Center,
+                }) { mut v =>
+                    v.col("print_preview_col", ui.Box {
+                        w: .Fixed(PRINT_PREVIEW_COL_W),
+                        h: .Fixed(PRINT_BODY_H),
+                        align: .Center, justify: .Center,
+                        gap: 8.0,
                     }) { mut v =>
-                        if s.print_error is .Some(message) {
-                            v.text("print_error", message, v.style(ui.Style {
-                                font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
-                                color: .Some(t.danger_ink),
+                        v.col("print_preview_frame", ui.Box {
+                            style: v.style(ui.Style {
+                                bg: .Some(t.bg),
+                                border_w: 1.0,
+                                border: .Some(t.line),
+                                radius: 12.0,
+                                pad: ui.Insets.all(12.0),
+                            }),
+                            w: .Fixed(PRINT_PREVIEW_FRAME_W),
+                            h: .Fixed(PRINT_PREVIEW_FRAME_H),
+                            align: .Center, justify: .Center,
+                        }) { mut v =>
+                            if preview_ready {
+                                v.image("print_preview_image", ui.Size { w: s.print_preview_w, h: s.print_preview_h }, s.print_preview_image)
+                            } else {
+                                v.text("print_preview_loading", t.lang.pick("Gerando prévia…", "Rendering preview…"), v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                            }
+                        }
+                        v.row("print_preview_pager", ui.Box {
+                            w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 8.0,
+                        }) { mut v =>
+                            v.row("print_preview_prev", ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.fill_3),
+                                    hover_bg: .Some(t.hover),
+                                    pressed_bg: .Some(t.line),
+                                    radius: 6.0,
+                                    opacity: if can_prev { 1.0 } else { 0.35 },
+                                }),
+                                w: .Fixed(26.0), h: .Fixed(26.0),
+                                align: .Center, justify: .Center,
+                            }) { mut v =>
+                                if can_prev { v.on_click(Msg.PrintPreviewPrev) }
+                                v.describe(if can_prev { 0u8 } else { ui.DISABLED }, t.lang.pick("Página anterior", "Previous page"))
+                                v.text("print_preview_prev_label", "‹", v.style(ui.Style {
+                                    font: ui.Font.sized(TITLE_SM, FACE_MEDIUM),
+                                    color: .Some(if can_prev { t.ink } else { t.faint }),
+                                }))
+                            }
+                            v.text("print_preview_pos", t.lang.pick("Página ${shown_index} de ${preview_count}", "Page ${shown_index} of ${preview_count}"), v.style(ui.Style {
+                                font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
+                                color: .Some(t.ink),
                             }))
-                        } else {
-                            v.text("print_empty_label", t.lang.pick("Nenhuma impressora encontrada neste sistema.", "No printers found on this system."), v.style(ui.Style {
-                                font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
+                            v.row("print_preview_next", ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.fill_3),
+                                    hover_bg: .Some(t.hover),
+                                    pressed_bg: .Some(t.line),
+                                    radius: 6.0,
+                                    opacity: if can_next { 1.0 } else { 0.35 },
+                                }),
+                                w: .Fixed(26.0), h: .Fixed(26.0),
+                                align: .Center, justify: .Center,
+                            }) { mut v =>
+                                if can_next { v.on_click(Msg.PrintPreviewNext) }
+                                v.describe(if can_next { 0u8 } else { ui.DISABLED }, t.lang.pick("Próxima página", "Next page"))
+                                v.text("print_preview_next_label", "›", v.style(ui.Style {
+                                    font: ui.Font.sized(TITLE_SM, FACE_MEDIUM),
+                                    color: .Some(if can_next { t.ink } else { t.faint }),
+                                }))
+                            }
+                        }
+                        if preview_count < s.pages && preview_count > 0u64 {
+                            v.text("print_preview_docpage", t.lang.pick("página ${doc_page + 1u64} do documento", "document page ${doc_page + 1u64}"), v.style(ui.Style {
+                                font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
                                 color: .Some(t.muted),
                             }))
                         }
                     }
-                } else {
-                    let list_h = if s.print_printers.len() > 4u64 {
-                        176.0
-                    } else {
-                        s.print_printers.len().to_f32() * 38.0
-                    }
-                    v.scroll("print_list", ui.Box {
-                        w: .Fill, h: .Fixed(list_h), gap: 3.0,
+                    v.scroll("print_controls", ui.Box {
+                        w: .Fill, h: .Fixed(PRINT_BODY_H), gap: 10.0,
                     }) { mut v =>
-                        for i in 0..s.print_printers.len() {
-                            let name = s.print_printers[i].clone()
-                            let selected = i == s.print_selected
-                            let row_style = v.style(ui.Style {
-                                bg: .Some(if selected { t.accent_bg } else { t.fill_1 }),
-                                border_w: 1.0,
-                                border: .Some(if selected { t.accent } else { t.line }),
-                                hover_bg: .Some(t.hover),
-                                pressed_bg: .Some(t.line),
-                                radius: 7.0,
-                            })
-                            v.row_ix(i, ui.Box {
-                                style: row_style,
-                                w: .Fill,
-                                h: .Fixed(34.0),
-                                pad: ui.Insets.xy(10.0, 0.0),
-                                gap: 8.0,
-                                align: .Center,
+                        print_field_label(mut v, t, "print_printer_label", t.lang.pick("Impressora", "Printer"))
+                        if s.print_loading {
+                            v.col("print_loading_box", ui.Box {
+                                w: .Fill, h: .Fixed(44.0), align: .Center, justify: .Center,
                             }) { mut v =>
-                                v.on_click(Msg.PrintSelect { index: i })
-                                v.describe(if selected { ui.SELECTED } else { 0u8 }, name)
-                                v.rect("print_radio", ui.Box {
-                                    style: v.style(ui.Style {
-                                        bg: .Some(if selected { t.accent } else { t.pop }),
-                                        border_w: 2.0,
+                                v.text("print_loading", t.lang.pick("Buscando impressoras…", "Looking for printers…"), v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                            }
+                        } else if s.print_printers.is_empty() {
+                            v.col("print_empty", ui.Box {
+                                w: .Fill, h: .Fixed(44.0), align: .Center, justify: .Center,
+                            }) { mut v =>
+                                v.text("print_empty_label", t.lang.pick("Nenhuma impressora encontrada neste sistema.", "No printers found on this system."), v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                    color: .Some(t.danger_ink),
+                                }))
+                            }
+                        } else {
+                            let visible = std.num.min(s.print_printers.len(), 3u64)
+                            let list_h = visible.to_f32() * 30.0 + (visible - 1u64).to_f32() * 3.0
+                            v.scroll("print_list", ui.Box {
+                                w: .Fill, h: .Fixed(list_h), gap: 3.0,
+                            }) { mut v =>
+                                for i in 0..s.print_printers.len() {
+                                    let name = s.print_printers[i].clone()
+                                    let selected = i == s.print_selected
+                                    let row_style = v.style(ui.Style {
+                                        bg: .Some(if selected { t.accent_bg } else { t.fill_1 }),
+                                        border_w: 1.0,
                                         border: .Some(if selected { t.accent } else { t.line }),
+                                        hover_bg: .Some(t.hover),
+                                        pressed_bg: .Some(t.line),
                                         radius: 7.0,
-                                    }),
-                                    w: .Fixed(14.0), h: .Fixed(14.0),
-                                })
-                                v.text("print_name", name, v.style(ui.Style {
-                                    font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
-                                    color: .Some(t.ink),
+                                        opacity: if busy { 0.55 } else { 1.0 },
+                                    })
+                                    v.row_ix(i, ui.Box {
+                                        style: row_style,
+                                        w: .Fill,
+                                        h: .Fixed(30.0),
+                                        pad: ui.Insets.xy(8.0, 0.0),
+                                        gap: 8.0,
+                                        align: .Center,
+                                    }) { mut v =>
+                                        if !busy { v.on_click(Msg.PrintSelect { index: i }) }
+                                        v.describe(if selected { ui.SELECTED } else { 0u8 }, name)
+                                        v.rect("print_radio", ui.Box {
+                                            style: v.style(ui.Style {
+                                                bg: .Some(if selected { t.accent } else { t.pop }),
+                                                border_w: 2.0,
+                                                border: .Some(if selected { t.accent } else { t.line }),
+                                                radius: 6.0,
+                                            }),
+                                            w: .Fixed(12.0), h: .Fixed(12.0),
+                                        })
+                                        v.text("print_name", name, v.style(ui.Style {
+                                            font: ui.Font.sized(SMALL_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+                                            color: .Some(t.ink),
+                                        }))
+                                    }
+                                }
+                            }
+                        }
+
+                        print_field_label(mut v, t, "print_pages_label", t.lang.pick("Páginas", "Pages"))
+                        v.row("print_range_seg", ui.Box {
+                            w: .Fill, h: .Hug, gap: 3.0, align: .Center,
+                        }) { mut v =>
+                            print_seg(mut v, t, "print_range_all", t.lang.pick("Todas", "All"), s.print_range_mode is PrintRangeMode.All, !busy, Msg.PrintSetRange { mode: PrintRangeMode.All })
+                            print_seg(mut v, t, "print_range_current", t.lang.pick("Atual", "Current"), s.print_range_mode is PrintRangeMode.Current, !busy, Msg.PrintSetRange { mode: PrintRangeMode.Current })
+                            print_seg(mut v, t, "print_range_custom", t.lang.pick("De–Até", "From–To"), s.print_range_mode is PrintRangeMode.Custom, !busy, Msg.PrintSetRange { mode: PrintRangeMode.Custom })
+                        }
+                        if s.print_range_mode is PrintRangeMode.Custom {
+                            v.row("print_custom_row", ui.Box {
+                                w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                            }) { mut v =>
+                                v.text("print_from_label", t.lang.pick("De", "From"), v.style(ui.Style {
+                                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                                let from_st = print_field_style(mut v, t, "print_from_input")
+                                v.text_field("print_from_input", t.lang.pick("De", "From"), s.print_from, ui.FieldSpec {
+                                    w: ui.Sizing.Fixed { pt: 48.0 },
+                                    h: ui.Sizing.Fixed { pt: 26.0 },
+                                    style: from_st,
+                                }, print_from_changed)
+                                v.text("print_to_label", t.lang.pick("até", "to"), v.style(ui.Style {
+                                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                                    color: .Some(t.muted),
+                                }))
+                                let to_st = print_field_style(mut v, t, "print_to_input")
+                                v.text_field("print_to_input", t.lang.pick("Até", "To"), s.print_to, ui.FieldSpec {
+                                    w: ui.Sizing.Fixed { pt: 48.0 },
+                                    h: ui.Sizing.Fixed { pt: 26.0 },
+                                    style: to_st,
+                                }, print_to_changed)
+                                v.spacer("print_custom_push", .Fill, .Fixed(1.0))
+                                v.text("print_custom_total", t.lang.pick("de ${s.pages}", "of ${s.pages}"), v.style(ui.Style {
+                                    font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                                    color: .Some(t.faint),
                                 }))
                             }
                         }
+                        if range_error is .Some(message) {
+                            v.text("print_range_error", message, v.style(ui.Style {
+                                font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                color: .Some(t.danger_ink),
+                            }))
+                        } else if preview_count > 0u64 {
+                            v.text("print_summary", print_summary_text(preview_count, sumi.print_clamp_copies(s.print_copies), t.lang), v.style(ui.Style {
+                                font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                color: .Some(t.muted),
+                            }))
+                        }
+
+                        v.row("print_copies_row", ui.Box {
+                            w: .Fill, h: .Hug, align: .Center, gap: 8.0,
+                        }) { mut v =>
+                            v.text("print_copies_label", t.lang.pick("Cópias", "Copies"), v.style(ui.Style {
+                                font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
+                                color: .Some(t.muted),
+                            }))
+                            v.spacer("print_copies_push", .Fill, .Fixed(1.0))
+                            let can_minus = !busy && s.print_copies > 1u32
+                            let can_plus = !busy && s.print_copies < PRINT_COPIES_MAX
+                            v.row("print_copies_minus", ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.fill_3),
+                                    hover_bg: .Some(t.hover),
+                                    pressed_bg: .Some(t.line),
+                                    border_w: 1.0,
+                                    border: .Some(t.line),
+                                    radius: 6.0,
+                                    opacity: if can_minus { 1.0 } else { 0.4 },
+                                }),
+                                w: .Fixed(26.0), h: .Fixed(26.0),
+                                align: .Center, justify: .Center,
+                            }) { mut v =>
+                                if can_minus { v.on_click(Msg.PrintCopiesMinus) }
+                                v.describe(if can_minus { 0u8 } else { ui.DISABLED }, t.lang.pick("Menos uma cópia", "One copy fewer"))
+                                v.text("print_copies_minus_label", "−", v.style(ui.Style {
+                                    font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                                    color: .Some(if can_minus { t.ink } else { t.faint }),
+                                }))
+                            }
+                            v.row("print_copies_value", ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.pop),
+                                    border_w: 1.0,
+                                    border: .Some(t.line),
+                                    radius: 6.0,
+                                }),
+                                w: .Fixed(34.0), h: .Fixed(26.0),
+                                align: .Center, justify: .Center,
+                            }) { mut v =>
+                                v.describe_u64(0u8, s.print_copies.to_u64())
+                                v.text("print_copies_value_label", "${s.print_copies}", v.style(ui.Style {
+                                    font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
+                                    color: .Some(t.ink),
+                                }))
+                            }
+                            v.row("print_copies_plus", ui.Box {
+                                style: v.style(ui.Style {
+                                    bg: .Some(t.fill_3),
+                                    hover_bg: .Some(t.hover),
+                                    pressed_bg: .Some(t.line),
+                                    border_w: 1.0,
+                                    border: .Some(t.line),
+                                    radius: 6.0,
+                                    opacity: if can_plus { 1.0 } else { 0.4 },
+                                }),
+                                w: .Fixed(26.0), h: .Fixed(26.0),
+                                align: .Center, justify: .Center,
+                            }) { mut v =>
+                                if can_plus { v.on_click(Msg.PrintCopiesPlus) }
+                                v.describe(if can_plus { 0u8 } else { ui.DISABLED }, t.lang.pick("Mais uma cópia", "One copy more"))
+                                v.text("print_copies_plus_label", "+", v.style(ui.Style {
+                                    font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
+                                    color: .Some(if can_plus { t.ink } else { t.faint }),
+                                }))
+                            }
+                        }
+
+                        print_field_label(mut v, t, "print_orientation_label", t.lang.pick("Orientação", "Orientation"))
+                        v.row("print_orientation_seg", ui.Box {
+                            w: .Fill, h: .Hug, gap: 3.0, align: .Center,
+                        }) { mut v =>
+                            print_seg(mut v, t, "print_orient_auto", t.lang.pick("Automática", "Automatic"), s.print_orientation is sumi.PrintOrientation.Auto, !busy, Msg.PrintSetOrientation { orientation: sumi.PrintOrientation.Auto })
+                            print_seg(mut v, t, "print_orient_portrait", t.lang.pick("Retrato", "Portrait"), s.print_orientation is sumi.PrintOrientation.Portrait, !busy, Msg.PrintSetOrientation { orientation: sumi.PrintOrientation.Portrait })
+                            print_seg(mut v, t, "print_orient_landscape", t.lang.pick("Paisagem", "Landscape"), s.print_orientation is sumi.PrintOrientation.Landscape, !busy, Msg.PrintSetOrientation { orientation: sumi.PrintOrientation.Landscape })
+                        }
+
+                        print_field_label(mut v, t, "print_marks_label", t.lang.pick("Marcações da sessão", "Session marks"))
+                        let has_marks = !s.marks.is_empty()
+                        let can_marks = has_marks && !busy
+                        v.row("print_marks_seg", ui.Box {
+                            w: .Fill, h: .Hug, gap: 3.0, align: .Center,
+                        }) { mut v =>
+                            print_seg(mut v, t, "print_marks_include", t.lang.pick("Incluir", "Include"), s.print_marks is PrintMarks.Include, can_marks, Msg.PrintSetMarks { marks: PrintMarks.Include })
+                            print_seg(mut v, t, "print_marks_omit", t.lang.pick("Omitir", "Omit"), s.print_marks is PrintMarks.Omit, can_marks, Msg.PrintSetMarks { marks: PrintMarks.Omit })
+                        }
+                        let marks_hint = if !has_marks {
+                            t.lang.pick("Sem marcações nesta sessão.", "No marks in this session.")
+                        } else if s.print_marks is PrintMarks.Include {
+                            t.lang.pick("Anotações padrão do PDF e marcas já achatadas na página continuam na impressão.", "Standard PDF annotations and marks already flattened into the page stay in the print.")
+                        } else {
+                            t.lang.pick("As marcações ficam só nesta sessão; a impressão sai sem elas.", "Session marks stay out of the print.")
+                        }
+                        v.text("print_marks_hint", marks_hint, v.style(ui.Style {
+                            font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
+                            color: .Some(t.faint),
+                        }))
                     }
-                    if s.print_error is .Some(message) {
-                        v.text("print_error", message, v.style(ui.Style {
+                }
+                if s.print_error is .Some(message) {
+                    v.row("print_error", ui.Box {
+                        style: v.style(ui.Style {
+                            bg: .Some(t.danger.with_alpha(0.12)),
+                            border_w: 1.0,
+                            border: .Some(t.danger),
+                            radius: 7.0,
+                            pad: ui.Insets.xy(10.0, 6.0),
+                        }),
+                        w: .Fill, h: .Hug,
+                    }) { mut v =>
+                        v.text("print_error_label", t.lang.pick("Não foi possível imprimir: ${message}", "Could not print: ${message}"), v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                             color: .Some(t.danger_ink),
                         }))
@@ -162,7 +485,7 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                 v.row("print_footer", ui.Box {
                     w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                 }) { mut v =>
-                    let hint = if s.print_spooling {
+                    let hint = if busy {
                         t.lang.pick("Enviando para a impressora…", "Sending to the printer…")
                     } else {
                         t.lang.pick("Enter imprimir · Esc fechar", "Enter to print · Esc to close")
@@ -178,14 +501,14 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                             hover_bg: .Some(t.hover),
                             pressed_bg: .Some(t.line),
                             radius: 6.0,
-                            opacity: if s.print_loading || s.print_spooling { 0.35 } else { 1.0 },
+                            opacity: if s.print_loading || busy { 0.35 } else { 1.0 },
                         }),
                         w: .Hug, h: .Fixed(CONTROL_H),
                         pad: ui.Insets.xy(12.0, 0.0),
                         align: .Center, justify: .Center,
                     }) { mut v =>
-                        if !s.print_loading && !s.print_spooling { v.on_click(Msg.PrintRefresh) }
-                        v.describe(if s.print_loading || s.print_spooling { ui.DISABLED } else { 0u8 }, t.lang.pick("Atualizar lista de impressoras", "Refresh printer list"))
+                        if !s.print_loading && !busy { v.on_click(Msg.PrintRefresh) }
+                        v.describe(if s.print_loading || busy { ui.DISABLED } else { 0u8 }, t.lang.pick("Atualizar lista de impressoras", "Refresh printer list"))
                         v.text("print_refresh_label", t.lang.pick("Atualizar", "Refresh"), v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
@@ -197,14 +520,14 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                             hover_bg: .Some(t.hover),
                             pressed_bg: .Some(t.line),
                             radius: 6.0,
-                            opacity: if s.print_spooling { 0.35 } else { 1.0 },
+                            opacity: if busy { 0.35 } else { 1.0 },
                         }),
                         w: .Hug, h: .Fixed(CONTROL_H),
                         pad: ui.Insets.xy(14.0, 0.0),
                         align: .Center, justify: .Center,
                     }) { mut v =>
-                        if !s.print_spooling { v.on_click(Msg.PrintClose) }
-                        v.describe(if s.print_spooling { ui.DISABLED } else { 0u8 }, t.lang.pick("Cancelar", "Cancel"))
+                        if !busy { v.on_click(Msg.PrintClose) }
+                        v.describe(if busy { ui.DISABLED } else { 0u8 }, t.lang.pick("Cancelar", "Cancel"))
                         v.text("print_cancel_label", t.lang.pick("Cancelar", "Cancel"), v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_MEDIUM),
                             color: .Some(t.ink),
@@ -212,25 +535,25 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                     }
                     v.row("print_submit", ui.Box {
                         style: v.style(ui.Style {
-                            bg: .Some(if can_print { t.accent } else { t.fill_3 }),
-                            hover_bg: if can_print { .Some(t.accent_bg) } else { .None },
-                            pressed_bg: if can_print { .Some(t.line) } else { .None },
+                            bg: .Some(if can_submit { t.accent } else { t.fill_3 }),
+                            hover_bg: if can_submit { .Some(t.accent_bg) } else { .None },
+                            pressed_bg: if can_submit { .Some(t.line) } else { .None },
                             radius: 6.0,
                         }),
                         w: .Hug, h: .Fixed(CONTROL_H),
                         pad: ui.Insets.xy(14.0, 0.0),
                         align: .Center, justify: .Center,
                     }) { mut v =>
-                        if can_print { v.on_click(Msg.PrintSubmit) }
-                        let action_label = if s.print_spooling {
+                        if can_submit { v.on_click(Msg.PrintSubmit) }
+                        let action_label = if busy {
                             t.lang.pick("Enviando…", "Sending…")
                         } else {
                             t.lang.pick("Imprimir", "Print")
                         }
-                        v.describe(if can_print { 0u8 } else { ui.DISABLED }, action_label)
+                        v.describe(if can_submit { 0u8 } else { ui.DISABLED }, action_label)
                         v.text("print_submit_label", action_label, v.style(ui.Style {
                             font: ui.Font.sized(TEXT_PT, FACE_SEMIBOLD),
-                            color: .Some(if can_print { t.accent_contrast } else { t.muted }),
+                            color: .Some(if can_submit { t.accent_contrast } else { t.muted }),
                         }))
                     }
                 }

@@ -1,0 +1,117 @@
+namespace sumi
+
+fn pr_test_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn pr_test_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        let digits = std.text.show(offsets[i]).len()
+        for _ in 0..(10u64 - digits) { out.push_byte(48u8) }
+        out.push_u64(offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two pages: red landscape 20×10 and blue portrait 10×20.
+fn pr_test_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(pr_test_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(pr_test_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(pr_test_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Resources << >> /Contents 5 0 R >>"))
+    objs.push(pr_test_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] /Resources << >> /Contents 6 0 R >>"))
+    objs.push(pr_test_obj("<< /Length 24 >>\nstream\n1 0 0 rg 0 0 20 10 re f\n\nendstream"))
+    objs.push(pr_test_obj("<< /Length 24 >>\nstream\n0 0 1 rg 0 0 10 20 re f\n\nendstream"))
+    pr_test_pdf(objs)
+}
+
+fn pr_test_pixel(c: Canvas, x: u64, y: u64) -> Rgba {
+    let i = (y * c.width + x) * 4u64
+    Rgba { r: c.rgba[i], g: c.rgba[i + 1u64], b: c.rgba[i + 2u64], a: c.rgba[i + 3u64] }
+}
+
+fn pr_test_pages(indices: [u64]) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in indices { out.push(i) }
+    out
+}
+
+test "print pdf repeats selected pages in copy runs" {
+    let src = pr_test_doc()
+    let empty = Vec.new<u8>()
+    let out = print_pdf(src.view_of(), pr_test_pages([0u64, 1u64]), 2u32, PrintOrientation.Auto, empty.view_of(), empty.view_of())?
+    assert page_count(out.view_of())? == 4u64
+    let sizes = page_sizes(out.view_of())?
+    assert sizes[0u64].width == 20.0 && sizes[0u64].height == 10.0
+    assert sizes[1u64].width == 20.0 && sizes[1u64].height == 10.0
+    assert sizes[2u64].width == 10.0 && sizes[2u64].height == 20.0
+    assert sizes[3u64].width == 10.0 && sizes[3u64].height == 20.0
+    let red = pr_test_pixel(render_page(out.view_of(), 1u64, 1.0)?, 5u64, 5u64)
+    assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
+    let blue = pr_test_pixel(render_page(out.view_of(), 3u64, 1.0)?, 5u64, 5u64)
+    assert blue.b > 200u8 && blue.r < 40u8 && blue.g < 40u8
+}
+
+test "print orientation rotates landscape and portrait pages as requested" {
+    let src = pr_test_doc()
+    let empty = Vec.new<u8>()
+    let portrait = print_pdf(src.view_of(), pr_test_pages([0u64]), 1u32, PrintOrientation.Portrait, empty.view_of(), empty.view_of())?
+    let ps = page_sizes(portrait.view_of())?
+    assert ps[0u64].width == 10.0 && ps[0u64].height == 20.0
+    let p0 = pr_test_pixel(render_page(portrait.view_of(), 0u64, 1.0)?, 5u64, 5u64)
+    assert p0.r > 200u8 && p0.g < 40u8
+
+    let landscape = print_pdf(src.view_of(), pr_test_pages([1u64]), 1u32, PrintOrientation.Landscape, empty.view_of(), empty.view_of())?
+    let ls = page_sizes(landscape.view_of())?
+    assert ls[0u64].width == 20.0 && ls[0u64].height == 10.0
+
+    let auto = print_pdf(src.view_of(), pr_test_pages([0u64]), 1u32, PrintOrientation.Auto, empty.view_of(), empty.view_of())?
+    let asz = page_sizes(auto.view_of())?
+    assert asz[0u64].width == 20.0 && asz[0u64].height == 10.0
+}
+
+test "print copies clamp and invalid selections fail" {
+    assert print_clamp_copies(0u32) == 1u32
+    assert print_clamp_copies(7u32) == 7u32
+    assert print_clamp_copies(120u32) == 99u32
+    assert (print_scale() - 2.7777778).abs() < 0.001
+    let src = pr_test_doc()
+    let empty = Vec.new<u8>()
+    let one = print_pdf(src.view_of(), pr_test_pages([0u64]), 0u32, PrintOrientation.Auto, empty.view_of(), empty.view_of())?
+    assert page_count(one.view_of())? == 1u64
+    let empty_pages = Vec.new<u64>()
+    let empty_ok = try { print_pdf(src.view_of(), empty_pages, 1u32, PrintOrientation.Auto, empty.view_of(), empty.view_of())?; true } catch { _ => false }
+    assert !empty_ok
+    let out_of_range = write_pages_bad()
+    let bad_ok = try { print_pdf(src.view_of(), out_of_range, 1u32, PrintOrientation.Auto, empty.view_of(), empty.view_of())?; true } catch { _ => false }
+    assert !bad_ok
+}
+
+fn write_pages_bad() -> Vec<u64> {
+    let out = Vec.new<u64>()
+    out.push(9u64)
+    out
+}

@@ -1,10 +1,170 @@
 namespace tsuro
 
-// Print dialog state. The modal is painted in app.blood; main.blood performs
-// the native CUPS listing and spooling through tsuro.native.
+// Print dialog state. The modal is painted in print_modal.blood; main.blood
+// lists printers, renders the preview and spools the prepared selection PDF.
+
+pub const PRINT_BODY_H: f32 = 420.0;
+pub const PRINT_PREVIEW_COL_W: f32 = 264.0;
+pub const PRINT_PREVIEW_FRAME_W: f32 = 256.0;
+pub const PRINT_PREVIEW_FRAME_H: f32 = 328.0;
+pub const PRINT_PREVIEW_BOX_W: f32 = 232.0;
+pub const PRINT_PREVIEW_BOX_H: f32 = 304.0;
+pub const PRINT_COPIES_MAX: u32 = sumi.MAX_PRINT_COPIES;
+
+@derive(Copy, Eq)
+pub enum PrintRangeMode {
+    All
+    Current
+    Custom
+}
+
+@derive(Copy, Eq)
+pub enum PrintMarks {
+    Include
+    Omit
+}
+
+@derive(Copy, Eq)
+pub enum PrintRangeProblem {
+    EmptyDocument
+    InvalidPage
+    Reversed
+}
+
+pub struct PrintJob {
+    pub printer: str
+    pub pages: Vec<u64>
+    pub copies: u32
+    pub orientation: sumi.PrintOrientation
+    pub marks: PrintMarks
+}
+
+pub struct PrintDialogPrefs {
+    pub range_mode: PrintRangeMode
+    pub from_input: str
+    pub to_input: str
+    pub copies: u32
+    pub orientation: sumi.PrintOrientation
+    pub marks: PrintMarks
+}
+
+fn print_marks_tag(marks: PrintMarks) -> str {
+    match marks {
+        PrintMarks.Include => "include",
+        PrintMarks.Omit => "omit",
+    }
+}
+
+fn print_orientation_tag(o: sumi.PrintOrientation) -> str {
+    match o {
+        sumi.PrintOrientation.Auto => "auto",
+        sumi.PrintOrientation.Portrait => "portrait",
+        sumi.PrintOrientation.Landscape => "landscape",
+    }
+}
+
+fn print_page_input(raw: str, pages: u64) -> Option<u64> {
+    let text = raw.trim()
+    if text.is_empty() || pages == 0u64 { return .None }
+    let value = try { std.num.parse_u64(text)? } catch { _ => return .None }
+    if value < 1u64 || value > pages { return .None }
+    .Some(value - 1u64)
+}
+
+fn print_custom_bounds(from_raw: str, to_raw: str, pages: u64) -> Option<(u64, u64)> {
+    let from = print_page_input(from_raw, pages)?
+    let to = print_page_input(to_raw, pages)?
+    .Some((from, to))
+}
+
+pub fn print_range_problem(
+    mode: PrintRangeMode,
+    current: u64,
+    from_raw: str,
+    to_raw: str,
+    pages: u64,
+) -> Option<PrintRangeProblem> {
+    if pages == 0u64 { return .Some(PrintRangeProblem.EmptyDocument) }
+    match mode {
+        PrintRangeMode.All => .None,
+        PrintRangeMode.Current => if current < pages { .None } else { .Some(PrintRangeProblem.InvalidPage) },
+        PrintRangeMode.Custom => {
+            let .Some((from, to)) = print_custom_bounds(from_raw, to_raw, pages) else {
+                return .Some(PrintRangeProblem.InvalidPage)
+            }
+            if from > to { .Some(PrintRangeProblem.Reversed) } else { .None }
+        },
+    }
+}
+
+pub fn print_range_message(problem: PrintRangeProblem, pages: u64, lang: Lang) -> str {
+    match problem {
+        PrintRangeProblem.EmptyDocument => lang.pick("Nenhuma página para imprimir.", "No pages to print."),
+        PrintRangeProblem.InvalidPage => lang.pick("Use páginas de 1 até ${pages}.", "Use pages from 1 to ${pages}."),
+        PrintRangeProblem.Reversed => lang.pick("«De» maior que «Até».", "«From» is after «To»."),
+    }
+}
+
+pub fn print_range_pages(
+    mode: PrintRangeMode,
+    current: u64,
+    from_raw: str,
+    to_raw: str,
+    pages: u64,
+) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if print_range_problem(mode, current, from_raw, to_raw, pages) is .Some(_) { return out }
+    match mode {
+        PrintRangeMode.All => for i in 0..pages { out.push(i) },
+        PrintRangeMode.Current => out.push(current),
+        PrintRangeMode.Custom => {
+            let .Some((from, to)) = print_custom_bounds(from_raw, to_raw, pages) else { return out }
+            for i in from..(to + 1u64) { out.push(i) }
+        },
+    }
+    out
+}
+
+pub fn print_summary_text(pages: u64, copies: u32, lang: Lang) -> str {
+    let pages_label = if pages == 1u64 { lang.pick("página", "page") } else { lang.pick("páginas", "pages") }
+    let copies_label = if copies == 1u32 { lang.pick("cópia", "copy") } else { lang.pick("cópias", "copies") }
+    if copies > 1u32 {
+        "${pages} ${pages_label} · ${copies} ${copies_label} · ${pages * copies.to_u64()} ${lang.pick("no total", "in total")}"
+    } else {
+        "${pages} ${pages_label} · ${copies} ${copies_label}"
+    }
+}
+
+pub fn Screen.capture_print_prefs(s: Screen) -> PrintDialogPrefs {
+    PrintDialogPrefs {
+        range_mode: s.print_range_mode,
+        from_input: s.print_from.value.clone(),
+        to_input: s.print_to.value.clone(),
+        copies: s.print_copies,
+        orientation: s.print_orientation,
+        marks: s.print_marks,
+    }
+}
+
+pub fn Screen.apply_print_prefs(mut s: Screen, prefs: PrintDialogPrefs) {
+    s.print_range_mode = prefs.range_mode
+    s.print_from.set(prefs.from_input)
+    s.print_to.set(prefs.to_input)
+    s.print_copies = sumi.print_clamp_copies(prefs.copies)
+    s.print_orientation = prefs.orientation
+    s.print_marks = prefs.marks
+    s.print_preview_index = if prefs.range_mode is PrintRangeMode.All { s.print_current_page } else { 0u64 }
+}
+
+pub fn Screen.store_print_prefs(mut s: Screen) {
+    if s.print_open {
+        s.print_prefs = .Some(s.capture_print_prefs())
+    }
+}
 
 pub fn Screen.open_print(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.pages == 0u64 || s.print_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.sign_open || s.pending_open is .Some(_) { return }
+    let current = if s.page.index().to_u64() < s.pages { s.page.index().to_u64() } else { 0u64 }
     s.print_open = true
     s.print_loading = true
     s.print_spooling = false
@@ -13,12 +173,26 @@ pub fn Screen.open_print(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.print_error = .None
     s.print_list_request = true
     s.print_spool_request = .None
+    s.print_range_mode = PrintRangeMode.All
+    s.print_from.set("${current + 1u64}")
+    s.print_to.set("${current + 1u64}")
+    s.print_copies = 1u32
+    s.print_orientation = sumi.PrintOrientation.Auto
+    s.print_marks = PrintMarks.Include
+    s.print_current_page = current
+    s.print_preview_index = current
+    s.print_preview_rendered_key = ""
+    let saved = std.mem.replace(mut s.print_prefs, .None)
+    if saved is .Some(prefs) {
+        s.apply_print_prefs(prefs)
+    }
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
 
 pub fn Screen.close_print(mut s: Screen) {
     if !s.print_open || s.print_spooling { return }
+    s.store_print_prefs()
     s.print_open = false
     s.print_loading = false
     s.print_error = .None
@@ -41,7 +215,7 @@ pub fn Screen.take_print_list_request(mut s: Screen) -> bool {
     requested
 }
 
-pub fn Screen.take_print_spool_request(mut s: Screen) -> Option<str> {
+pub fn Screen.take_print_spool_request(mut s: Screen) -> Option<PrintJob> {
     std.mem.replace(mut s.print_spool_request, .None)
 }
 
@@ -71,21 +245,120 @@ pub fn Screen.select_print(mut s: Screen, index: u64) {
     }
 }
 
+pub fn Screen.set_print_range(mut s: Screen, mode: PrintRangeMode) {
+    if !s.print_open || s.print_spooling { return }
+    if s.print_range_mode != mode {
+        s.print_range_mode = mode
+        s.print_preview_index = if mode is PrintRangeMode.All { s.print_current_page } else { 0u64 }
+        s.print_error = .None
+        s.dirty = true
+    }
+}
+
+pub fn Screen.print_fields_changed(mut s: Screen) {
+    s.print_preview_index = 0u64
+    s.print_error = .None
+    s.dirty = true
+}
+
+pub fn Screen.set_print_copies_delta(mut s: Screen, delta: i64) {
+    if !s.print_open || s.print_spooling { return }
+    let next = s.print_copies.to_i64() + delta
+    let clamped = std.num.clamp(next, 1i64, PRINT_COPIES_MAX.to_i64()).to_u32()
+    if clamped != s.print_copies {
+        s.print_copies = clamped
+        s.dirty = true
+    }
+}
+
+pub fn Screen.set_print_orientation(mut s: Screen, orientation: sumi.PrintOrientation) {
+    if !s.print_open || s.print_spooling { return }
+    if s.print_orientation != orientation {
+        s.print_orientation = orientation
+        s.print_error = .None
+        s.dirty = true
+    }
+}
+
+pub fn Screen.set_print_marks(mut s: Screen, marks: PrintMarks) {
+    if !s.print_open || s.print_spooling || s.marks.is_empty() { return }
+    if s.print_marks != marks {
+        s.print_marks = marks
+        s.print_error = .None
+        s.dirty = true
+    }
+}
+
+pub fn Screen.print_preview_pages(s: Screen) -> Vec<u64> {
+    let pages = print_range_pages(s.print_range_mode, s.print_current_page, s.print_from.value, s.print_to.value, s.pages)
+    if !pages.is_empty() { return pages }
+    let fallback = Vec.new<u64>()
+    let current = if s.print_current_page < s.pages { s.print_current_page } else { 0u64 }
+    fallback.push(current)
+    fallback
+}
+
+pub fn Screen.print_preview_target(s: Screen) -> u64 {
+    let pages = s.print_preview_pages()
+    if pages.is_empty() { return 0u64 }
+    let index = std.num.min(s.print_preview_index, pages.len() - 1u64)
+    pages[index]
+}
+
+pub fn Screen.print_preview_key(s: Screen) -> str {
+    if !s.print_open { return "".clone() }
+    let target = s.print_preview_target()
+    "${s.path}|${s.pages}|${s.marks.len()}|${print_marks_tag(s.print_marks)}|${print_orientation_tag(s.print_orientation)}|${target}"
+}
+
+pub fn Screen.step_print_preview(mut s: Screen, delta: i64) {
+    if !s.print_open || s.print_spooling { return }
+    let pages = s.print_preview_pages()
+    if pages.is_empty() { return }
+    let next = std.num.clamp(
+        s.print_preview_index.to_i64() + delta,
+        0i64,
+        (pages.len() - 1u64).to_i64(),
+    ).to_u64()
+    if next != s.print_preview_index {
+        s.print_preview_index = next
+        s.dirty = true
+    }
+}
+
+pub fn Screen.print_range_error(s: Screen) -> Option<str> {
+    match print_range_problem(s.print_range_mode, s.print_current_page, s.print_from.value, s.print_to.value, s.pages) {
+        .Some(problem) => .Some(print_range_message(problem, s.pages, s.lang)),
+        .None => .None,
+    }
+}
+
 pub fn Screen.request_print(mut s: Screen) {
     if !s.print_open || s.print_loading || s.print_spooling { return }
+    if s.print_range_error() is .Some(_) { return }
     if s.print_printers.is_empty() {
         s.print_error = .Some(s.lang.pick("Nenhuma impressora disponível para imprimir.", "No printer available to print."))
         s.dirty = true
         return
     }
-    let index = if s.print_selected < s.print_printers.len() { s.print_selected } else { 0u64 }
-    s.print_spool_request = .Some(s.print_printers[index].clone())
+    let pages = print_range_pages(s.print_range_mode, s.print_current_page, s.print_from.value, s.print_to.value, s.pages)
+    if pages.is_empty() { return }
+    let copies = sumi.print_clamp_copies(s.print_copies)
+    let job = PrintJob {
+        printer: s.print_printers[s.print_selected].clone(),
+        pages,
+        copies,
+        orientation: s.print_orientation,
+        marks: s.print_marks,
+    }
+    s.print_spool_request = .Some(move job)
     s.print_spooling = true
     s.print_error = .None
     s.dirty = true
 }
 
 pub fn Screen.finish_print(mut s: Screen, job: u64) {
+    s.store_print_prefs()
     s.print_spooling = false
     s.print_loading = false
     s.print_open = false

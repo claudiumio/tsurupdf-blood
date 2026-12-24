@@ -49,6 +49,7 @@ pub struct Tab {
     save_request: Option<str>
     export_request: Option<str>
     status_note: Option<str>
+    print_prefs: Option<PrintDialogPrefs>
     thumbs: Vec<Thumb>
     outline: Vec<sumi.OutlineItem>
     history: Vec<NavSpot>
@@ -103,6 +104,7 @@ fn empty_tab() -> Tab {
         save_request: .None,
         export_request: .None,
         status_note: .None,
+        print_prefs: .None,
         thumbs: Vec.new<Thumb>(),
         outline: Vec.new<sumi.OutlineItem>(),
         history: Vec.new<NavSpot>(),
@@ -145,6 +147,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     let save_request = std.mem.replace(mut s.save_request, .None)
     let export_request = std.mem.replace(mut s.export_request, .None)
     let status_note = std.mem.replace(mut s.status_note, .None)
+    let print_prefs = std.mem.replace(mut s.print_prefs, .None)
     let thumbs = std.mem.replace(mut s.thumbs, Vec.new<Thumb>())
     let outline = std.mem.replace(mut s.outline, Vec.new<sumi.OutlineItem>())
     let history = std.mem.replace(mut s.history, Vec.new<NavSpot>())
@@ -193,6 +196,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
         save_request,
         export_request,
         status_note,
+        print_prefs,
         thumbs,
         outline,
         history,
@@ -274,6 +278,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.save_request = t.save_request
     s.export_request = t.export_request
     s.status_note = t.status_note
+    s.print_prefs = t.print_prefs
     s.thumbs = t.thumbs
     s.outline = t.outline
     s.history = t.history

@@ -57,6 +57,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_recovery(mut screen)
         service_theme(mut sh, mut screen)
         service_title(mut sh, mut screen)
+        service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let window = Viewport { width: vp.w, height: vp.h }
@@ -365,7 +366,75 @@ fn spool_pdf(printer: str, pdf: [u8], title: str) -> tsuro.native.SpoolReply nee
     tsuro.native.spool(printer, pdf, title)
 }
 
-/// Lists CUPS destinations and spools the current PDF (with session marks) on request.
+/// Renders the selected print page for the modal preview at display size.
+fn render_print_preview(
+    source: [u8],
+    page: u64,
+    regular: [u8],
+    bold: [u8],
+    orientation: sumi.PrintOrientation,
+) -> Option<sumi.Canvas> {
+    let (pw, ph) = try { sumi.page_size(source, page, 1.0)? } catch { _ => return .None }
+    let turns = sumi.print_orientation_turns(orientation, pw, ph)
+    let ow = if turns % 2u32 == 1u32 { ph } else { pw }
+    let oh = if turns % 2u32 == 1u32 { pw } else { ph }
+    if ow <= 0.0 || oh <= 0.0 { return .None }
+    let scale = std.num.min(PRINT_PREVIEW_BOX_W / ow, PRINT_PREVIEW_BOX_H / oh)
+    let canvas = try { sumi.render_page_with_fonts(source, page, scale, regular, bold)? } catch { _ => return .None }
+    .Some(sumi.rotate_canvas(move canvas, turns))
+}
+
+/// Keeps the print modal preview in sync with its range, orientation and marks policy.
+fn service_print_preview(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
+    if !s.print_open || s.print_spooling { return }
+    let key = s.print_preview_key()
+    if key.is_empty() || key == s.print_preview_rendered_key { return }
+    let pages = s.print_preview_pages()
+    if pages.is_empty() { return }
+    let index = std.num.min(s.print_preview_index, pages.len() - 1u64)
+    let page = pages[index]
+    let marked = s.print_marks is PrintMarks.Include && !s.marks.is_empty()
+    let saved = if marked {
+        let prepared = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
+            s.print_preview_rendered_key = key
+            s.print_preview_w = 0.0
+            s.fail_print(s.lang.pick("Não foi possível preparar as marcações para a prévia.", "Could not prepare marks for the preview."))
+            return
+        } }
+        Option<Vec<u8>>.Some(prepared)
+    } else {
+        Option<Vec<u8>>.None
+    }
+    let rendered = match saved {
+        .Some(bytes) => render_print_preview(bytes.view_of(), page, s.fonts_regular.view_of(), s.fonts_bold.view_of(), s.print_orientation),
+        .None => render_print_preview(s.data.view_of(), page, s.fonts_regular.view_of(), s.fonts_bold.view_of(), s.print_orientation),
+    }
+    match rendered {
+        .Some(canvas) => {
+            let image = sh.replace_image(s.print_preview_image, canvas.rgba.view_of(), canvas.width, canvas.height)
+            s.print_preview_image = image
+            s.print_preview_w = canvas.width.to_f32()
+            s.print_preview_h = canvas.height.to_f32()
+            s.print_preview_rendered_key = key
+            s.dirty = true
+        },
+        .None => {
+            s.print_preview_rendered_key = key
+            s.print_preview_w = 0.0
+            s.fail_print(s.lang.pick("Não foi possível gerar a prévia de impressão.", "Could not render the print preview."))
+        },
+    }
+}
+
+/// Renders the selection PDF for a print job and spools it through CUPS.
+fn spool_selection(s: Screen, job: PrintJob, source: [u8], title: str) -> tsuro.native.SpoolReply needs { tsuro.native.Native } {
+    let pdf = try { sumi.print_pdf(source, job.pages, job.copies, job.orientation, s.fonts_regular.view_of(), s.fonts_bold.view_of())? } catch { _ => {
+        return .Failed { message: s.lang.pick("Não foi possível preparar o PDF de impressão.", "Could not prepare the print PDF.") }
+    } }
+    spool_pdf(job.printer, pdf.view_of(), title)
+}
+
+/// Lists CUPS destinations and spools the selected print PDF on request.
 fn service_print(mut s: Screen) needs { tsuro.native.Native } {
     if s.take_print_list_request() {
         match tsuro.native.list_printers() {
@@ -373,22 +442,19 @@ fn service_print(mut s: Screen) needs { tsuro.native.Native } {
             .Failed { message } => s.fail_print_list(message),
         }
     }
-    let .Some(printer) = s.take_print_spool_request() else { return }
+    let .Some(job) = s.take_print_spool_request() else { return }
     let title = if s.filename.is_empty() { WINDOW_TITLE.clone() } else { s.filename.clone() }
-    if s.marks.is_empty() {
-        let result = spool_pdf(printer, s.data.view_of(), title)
-        match result {
-            .Job { id } => s.finish_print(id),
-            .Failed { message } => s.fail_print(message),
-        }
-        return
+    let with_marks = job.marks is PrintMarks.Include && !s.marks.is_empty()
+    let reply = if with_marks {
+        let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
+            s.fail_print(s.lang.pick("Não foi possível preparar o arquivo com marcações.", "Could not prepare the marked copy."))
+            return
+        } }
+        spool_selection(s, job, saved.view_of(), title)
+    } else {
+        spool_selection(s, job, s.data.view_of(), title)
     }
-    let saved = try { sumi.save_marks(s.data.view_of(), save_marks_of(s.marks))? } catch { _ => {
-        s.fail_print(s.lang.pick("Não foi possível preparar o arquivo com marcações.", "Could not prepare the marked copy."))
-        return
-    } }
-    let result = spool_pdf(printer, saved.view_of(), title)
-    match result {
+    match reply {
         .Job { id } => s.finish_print(id),
         .Failed { message } => s.fail_print(message),
     }

@@ -38,7 +38,7 @@ const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const SETTINGS_W: f32 = 448.0
 const SETTINGS_BODY_H: f32 = 430.0
-const PRINT_W: f32 = 480.0
+const PRINT_W: f32 = 840.0
 const SIGN_W: f32 = 540.0
 const HISTORY_CAP: u64 = 64
 const MARK_HISTORY_CAP: u64 = 64
@@ -106,6 +106,15 @@ pub enum Msg {
     Print
     Sign
     PrintSelect { index: u64 }
+    PrintSetRange { mode: PrintRangeMode }
+    PrintFromChanged { change: ui.FieldChange }
+    PrintToChanged { change: ui.FieldChange }
+    PrintCopiesMinus
+    PrintCopiesPlus
+    PrintSetOrientation { orientation: sumi.PrintOrientation }
+    PrintSetMarks { marks: PrintMarks }
+    PrintPreviewPrev
+    PrintPreviewNext
     PrintSubmit
     PrintClose
     PrintRefresh
@@ -242,7 +251,20 @@ pub struct Screen {
     print_selected: u64
     print_error: Option<str>
     print_list_request: bool
-    print_spool_request: Option<str>
+    print_spool_request: Option<PrintJob>
+    print_prefs: Option<PrintDialogPrefs>
+    print_range_mode: PrintRangeMode
+    print_from: ui.TextField
+    print_to: ui.TextField
+    print_copies: u32
+    print_orientation: sumi.PrintOrientation
+    print_marks: PrintMarks
+    print_preview_index: u64
+    print_current_page: u64
+    print_preview_image: ui.ImageId
+    print_preview_w: f32
+    print_preview_h: f32
+    print_preview_rendered_key: str
     sign_open: bool
     sign_loading: bool
     sign_rows: Vec<SignatureRow>
@@ -354,6 +376,19 @@ pub fn Screen.new(
         print_error: .None,
         print_list_request: false,
         print_spool_request: .None,
+        print_prefs: .None,
+        print_range_mode: PrintRangeMode.All,
+        print_from: ui.TextField {},
+        print_to: ui.TextField {},
+        print_copies: 1u32,
+        print_orientation: sumi.PrintOrientation.Auto,
+        print_marks: PrintMarks.Include,
+        print_preview_index: 0u64,
+        print_current_page: 0u64,
+        print_preview_image: ui.ImageId.none(),
+        print_preview_w: 0.0,
+        print_preview_h: 0.0,
+        print_preview_rendered_key: "",
         sign_open: false,
         sign_loading: false,
         sign_rows: Vec.new<SignatureRow>(),
@@ -761,6 +796,25 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Print => s.open_print(mut cmds),
         .Sign => s.open_signatures(mut cmds),
         .PrintSelect { index } => s.select_print(index),
+        .PrintSetRange { mode } => s.set_print_range(mode),
+        .PrintFromChanged { change } => {
+            if s.print_open && !s.print_spooling {
+                let _ = s.print_from.apply_change(change)
+                s.print_fields_changed()
+            }
+        },
+        .PrintToChanged { change } => {
+            if s.print_open && !s.print_spooling {
+                let _ = s.print_to.apply_change(change)
+                s.print_fields_changed()
+            }
+        },
+        .PrintCopiesMinus => s.set_print_copies_delta(-1i64),
+        .PrintCopiesPlus => s.set_print_copies_delta(1i64),
+        .PrintSetOrientation { orientation } => s.set_print_orientation(orientation),
+        .PrintSetMarks { marks } => s.set_print_marks(marks),
+        .PrintPreviewPrev => s.step_print_preview(-1i64),
+        .PrintPreviewNext => s.step_print_preview(1i64),
         .PrintSubmit => s.request_print(),
         .PrintClose => s.close_print(),
         .PrintRefresh => s.refresh_print(),
@@ -1460,6 +1514,18 @@ pub fn Screen.adopt_document(
     s.print_error = .None
     s.print_list_request = false
     s.print_spool_request = .None
+    s.print_prefs = .None
+    s.print_range_mode = PrintRangeMode.All
+    s.print_from.set("")
+    s.print_to.set("")
+    s.print_copies = 1u32
+    s.print_orientation = sumi.PrintOrientation.Auto
+    s.print_marks = PrintMarks.Include
+    s.print_preview_index = 0u64
+    s.print_current_page = 0u64
+    s.print_preview_w = 0.0
+    s.print_preview_h = 0.0
+    s.print_preview_rendered_key = ""
     s.sign_open = false
     s.sign_loading = false
     s.sign_rows = Vec.new<SignatureRow>()
