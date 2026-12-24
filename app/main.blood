@@ -170,7 +170,7 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
                 s.dirty = true
             } else {
                 s.drop_recent(path)
-                s.note_status(s.lang.pick("Não foi possível abrir ${path}.", "Could not open ${path}."))
+                s.note_status(message)
             }
         }
     }
@@ -611,8 +611,8 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
         return .Some(s.lang.pick("Não foi possível abrir \"${path}\"." , "Could not open \"${path}\"."))
     } }
-    let pages = try { sumi.page_count(bytes.view_of())? } catch { _ => {
-        return .Some(s.lang.pick("O arquivo não é um PDF válido.", "The file is not a valid PDF."))
+    let pages = try { sumi.open_page_count(bytes.view_of())? } catch { err => {
+        return .Some(open_error_text(s.lang, err))
     } }
     if pages == 0u64 {
         return .Some(s.lang.pick("O PDF não tem páginas.", "The PDF has no pages."))

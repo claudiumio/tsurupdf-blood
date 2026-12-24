@@ -16,6 +16,13 @@ pub fn Lang.pick(lang: Lang, pt: str, en: str) -> str {
     }
 }
 
+pub fn open_error_text(lang: Lang, err: sumi.OpenError) -> str {
+    match err {
+        .Encrypted => lang.pick("Este PDF é criptografado (senha ou restrições). O TsuruPDF ainda não abre PDFs criptografados.", "This PDF is encrypted (password or restrictions). TsuruPDF cannot open encrypted PDFs yet."),
+        .Invalid { .. } => lang.pick("O arquivo não é um PDF válido.", "The file is not a valid PDF."),
+    }
+}
+
 pub fn Lang.label(lang: Lang) -> str {
     match lang {
         .Pt => "Português".clone(),

@@ -52,6 +52,7 @@ pub enum Msg {
     NextTab
     PrevTab
     SelectTab { index: u64 }
+    TabStripStep { delta: i64 }
     OpenChoose { index: u64 }
     OpenUp
     OpenDown
@@ -324,6 +325,7 @@ pub struct Screen {
     history_at: u64
     tabs: Vec<Tab>
     active_at: u64
+    tab_offset: u64
 }
 
 pub fn Screen.new(
@@ -460,6 +462,7 @@ pub fn Screen.new(
         history_at: 0u64,
         tabs: start_tabs(),
         active_at: 0u64,
+        tab_offset: 0u64,
     }
 }
 
@@ -513,7 +516,9 @@ pub fn Screen.rotate_page(mut s: Screen) {
 }
 
 pub fn Screen.set_viewport(mut s: Screen, viewport: Viewport) {
+    let width_changed = viewport.width != s.viewport.width
     s.viewport = viewport
+    if width_changed { s.reveal_active_tab() }
 }
 
 pub fn Screen.page_factor(s: Screen, page: u64) -> f32 {
@@ -760,6 +765,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NextTab => s.next_tab(),
         .PrevTab => s.prev_tab(),
         .SelectTab { index } => s.activate_tab(index),
+        .TabStripStep { delta } => s.shift_tab_strip(delta),
         .OpenChoose { index } => s.choose_open_entry(index),
         .OpenUp => s.move_open(-1i64),
         .OpenDown => s.move_open(1i64),
@@ -1369,6 +1375,7 @@ fn Screen.jump_palette_doc_hit(mut s: Screen, query: str, page: u32, occurrence:
         seen = seen + 1u64
     }
     if !found && has_first { s.find_current = first }
+    s.reveal_active_tab()
     if s.pages > 0u64 { s.go_page(PageNo.from_index(page)) }
     s.invalidate_render()
 }
@@ -1603,6 +1610,7 @@ pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open { return }
     s.find_open = true
     s.find_field.select_all()
+    s.reveal_active_tab()
     s.invalidate_render()
     cmds.focus(ui.key("window").child("content").child("topbar").child("search_pill").child("find_input"))
 }
@@ -1613,6 +1621,7 @@ pub fn Screen.close_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.find_field.set("")
     s.find_hits = Vec.new<FindHit>()
     s.find_current = 0u64
+    s.reveal_active_tab()
     s.invalidate_render()
     cmds.focus(ui.Id.none())
 }
@@ -1621,6 +1630,7 @@ pub fn Screen.refresh_find(mut s: Screen) {
     let hits = collect_hits(s.data.view_of(), s.pages, s.find_field.value)
     s.find_hits = hits
     s.find_current = 0u64
+    s.reveal_active_tab()
     s.invalidate_render()
     if !s.find_hits.is_empty() {
         let first = s.find_hits[0u64]
@@ -1634,6 +1644,7 @@ pub fn Screen.step_find(mut s: Screen, forward: bool) {
     s.find_current = next_hit(s.find_current, total, forward)
     let hit = s.find_hits[s.find_current]
     s.go_page(PageNo.from_index(hit.page))
+    s.reveal_active_tab()
     s.invalidate_render()
 }
 
@@ -1718,6 +1729,7 @@ pub fn Screen.adopt_document(
     s.sign_error = .None
     s.sign_request = false
     s.reset_palette_cache()
+    s.reveal_active_tab()
     s.dirty = true
 }
 
@@ -1868,7 +1880,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
     let t = s.tokens
     let has_doc = s.pages > 0u64
     v.row("topbar", ui.Box {
-        style: v.style(ui.Style { bg: .Some(t.chrome), color: .Some(t.ink) }),
+        style: v.style(ui.Style { bg: .Some(t.rail), color: .Some(t.ink) }),
         w: .Fill,
         h: .Fixed(TOPBAR_H),
         pad: ui.Insets.xy(10.0, 0.0),
@@ -1878,6 +1890,9 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
         icon_button(mut v, t, "open", s.icons.open, t.lang.pick("Abrir PDF (Cmd/Ctrl+O)", "Open PDF (Cmd/Ctrl+O)"), true, false, BUTTON_BOX, ICON_BOX, Msg.Open)
         divider(mut v, t, "sep_open")
         tab_strip(mut v, t, s)
+        if s.tabs.len() > 1u64 || s.pages > 0u64 {
+            v.on_input(|move e| tab_strip_input(e))
+        }
         v.spacer("push", .Fill, .Fixed(1.0))
         if has_doc {
             search_pill(mut v, s)
@@ -1990,40 +2005,64 @@ fn tab_title(name: str, lang: Lang) -> str {
 }
 
 fn tab_strip(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
-    if s.tabs.len() <= 1u64 {
+    if s.tabs.len() <= 1u64 && s.pages == 0u64 {
         doc_pill(mut v, t, s)
         return
     }
+    let available = s.strip_available()
+    let total = s.tabs.len()
+    let range = tab_strip_window(total, s.active_at, available, s.tab_offset)
     v.row("tab_strip", ui.Box {
+        style: v.style(ui.Style { clip_children: true }),
         w: .Hug,
-        h: .Fixed(CONTROL_H),
-        gap: 4.0,
+        max_w: available,
+        h: .Fixed(TOPBAR_H),
+        gap: TAB_GAP,
         align: .Center,
     }) { mut v =>
-        for i in 0..s.tabs.len() {
-            if i == s.active_at {
-                tab_chip(mut v, t, s.filename, i, true, s.marks.len() > 0u64)
+        if range.overflow {
+            icon_button(mut v, t, "tab_prev", s.icons.prev, t.lang.pick("Abas anteriores", "Previous tabs"), range.start > 0u64, false, TAB_ARROW_W, ICON_BOX, Msg.TabStripStep { delta: -1i64 })
+        }
+        for pos in range.start..range.end {
+            let width = tab_display_width(pos, s.active_at, available)
+            if pos == s.active_at {
+                tab_chip(mut v, t, s.filename, pos, true, s.marks.len() > 0u64, width)
             } else {
-                tab_chip(mut v, t, s.tabs[i].filename, i, false, s.tabs[i].marks.len() > 0u64)
+                let slot = s.tabs[pos]
+                tab_chip(mut v, t, slot.filename, pos, false, slot.marks.len() > 0u64, width)
             }
+        }
+        if range.overflow {
+            icon_button(mut v, t, "tab_next", s.icons.next, t.lang.pick("Próximas abas", "Next tabs"), range.end < total, false, TAB_ARROW_W, ICON_BOX, Msg.TabStripStep { delta: 1i64 })
         }
     }
 }
 
-fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool) {
+fn tab_strip_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dy, .. } => {
+            if dy > 0.0 { .Send(Msg.TabStripStep { delta: 1i64 }) }
+            else if dy < 0.0 { .Send(Msg.TabStripStep { delta: -1i64 }) }
+            else { .Pass }
+        },
+        _ => .Pass,
+    }
+}
+
+fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool, width: f32) {
     let title = tab_title(name, t.lang)
     let style = v.style(ui.Style {
-        bg: if active { .Some(t.fill_1) } else { .Some(t.chrome) },
-        border_w: 1.0,
-        border: .Some(if active { t.line } else { t.hairline }),
-        hover_bg: if active { .Some(t.fill_1) } else { .Some(t.hover) },
-        pressed_bg: .Some(t.line),
-        radius: 9.0,
+        bg: if active { .Some(t.chrome) } else { .None },
+        border_w: if active { 0.0 } else { 1.0 },
+        border: .Some(t.hairline),
+        hover_bg: if active { .Some(t.chrome) } else { .Some(t.fill_3) },
+        pressed_bg: .Some(if active { t.chrome } else { t.line }),
+        radii: .Some(ui.CornerRadii.new(9.0, 9.0, 0.0, 0.0)),
     })
     v.row_ix(pos, ui.Box {
         style: style,
-        w: .Fixed(if active { 136.0 } else { 112.0 }),
-        h: .Fixed(CONTROL_H),
+        w: .Fixed(width),
+        h: .Fixed(TOPBAR_H),
         pad: ui.Insets.xy(8.0, 0.0),
         gap: 5.0,
         align: .Center,
@@ -2037,7 +2076,7 @@ fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, d
             })
         }
         v.text("tab_name", title, v.style(ui.Style {
-            font: ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_REGULAR }),
+            font: ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_MEDIUM }),
             color: .Some(if active { t.ink } else { t.muted }),
         }))
         if active {

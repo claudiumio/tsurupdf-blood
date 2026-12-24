@@ -142,3 +142,229 @@ test "saving a copy keeps inactive tab recovery entries" {
     let journal = s.recovery_request ?? ""
     assert journal.contains("Um") && !journal.contains("Dois")
 }
+
+fn tab_scene(s: Screen, width: f32) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(128u64, width, 600.0)
+    sel_step(mut w, s)
+    w
+}
+
+fn tab_find_hits(count: u64) -> Vec<FindHit> {
+    let hits = Vec.new<FindHit>()
+    for _ in 0..count {
+        hits.push(FindHit { page: 0u32, rect: sumi.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
+    }
+    hits
+}
+
+fn tab_loaded_screen(width: f32, count: u64) -> Screen {
+    let s = sel_screen()
+    s.viewport = Viewport { width, height: 600.0 }
+    s.filename = "doc-1.pdf".clone()
+    for i in 1..count {
+        s.add_tab()
+        s.filename = "doc-${i + 1u64}.pdf".clone()
+        s.pages = 1u64
+    }
+    s.reveal_active_tab()
+    s
+}
+
+test "tab strip width reserves the search pill and find status" {
+    let closed = tab_strip_available(1120.0, true, false, "")
+    assert (closed - 728.0).abs() < 0.01
+    let open = tab_strip_available(1120.0, true, true, "")
+    assert (open - 704.0).abs() < 0.01
+    let status = tab_strip_available(1120.0, true, true, "3 de 3")
+    assert (status - 658.0).abs() < 0.01
+    let empty = tab_strip_available(1120.0, false, false, "")
+    assert (empty - 975.0).abs() < 0.01
+    assert tab_strip_available(200.0, true, false, "") == 0.0
+}
+
+test "tab strip window shows only fitting tabs and clamps offsets" {
+    assert tab_all_width(6u64, 0u64) == 706.0
+    let all = tab_strip_window(6u64, 0u64, 728.0, 0u64)
+    assert !all.overflow && all.start == 0u64 && all.end == 6u64
+    let all_last = tab_strip_window(6u64, 5u64, 728.0, 0u64)
+    assert !all_last.overflow && all_last.start == 0u64 && all_last.end == 6u64
+
+    let over = tab_strip_window(7u64, 0u64, 728.0, 0u64)
+    assert over.overflow && over.start == 0u64 && over.end == 5u64
+    assert tab_strip_window(7u64, 0u64, 728.0, 9u64).start == 2u64
+    assert tab_strip_follow(7u64, 6u64, 728.0, 0u64) == 2u64
+    assert tab_strip_follow(7u64, 0u64, 728.0, 2u64) == 0u64
+    assert tab_strip_follow(7u64, 3u64, 728.0, 0u64) == 0u64
+    assert tab_strip_follow(7u64, 6u64, 704.0, 0u64) == 2u64
+    assert tab_strip_shift(7u64, 0u64, 728.0, 0u64, 1i64) == 1u64
+    assert tab_strip_shift(7u64, 0u64, 728.0, 1u64, 1i64) == 2u64
+    assert tab_strip_shift(7u64, 0u64, 728.0, 2u64, 1i64) == 2u64
+    assert tab_strip_shift(7u64, 0u64, 728.0, 2u64, -1i64) == 1u64
+    assert tab_strip_shift(7u64, 0u64, 728.0, 0u64, -1i64) == 0u64
+    assert tab_strip_shift(6u64, 0u64, 728.0, 1u64, 1i64) == 0u64
+    let tiny = tab_strip_window(7u64, 6u64, 140.0, 0u64)
+    assert tiny.overflow && tiny.end > tiny.start
+}
+
+test "narrow tab strips shrink tabs so both arrows stay visible" {
+    assert (tab_display_width(0u64, 0u64, 728.0) - TAB_ACTIVE_W).abs() < 0.001
+    assert (tab_display_width(1u64, 0u64, 728.0) - TAB_INACTIVE_W).abs() < 0.001
+    let narrow = tab_strip_window(7u64, 6u64, 168.0, 6u64)
+    assert narrow.overflow && narrow.start == 6u64 && narrow.end == 7u64
+    assert (tab_display_width(6u64, 6u64, 168.0) - 116.0).abs() < 0.001
+    assert (tab_display_width(0u64, 6u64, 168.0) - (112.0 * 116.0 / 136.0)).abs() < 0.001
+    assert tab_strip_follow(7u64, 6u64, 168.0, 0u64) == 6u64
+    let used = 2.0 * TAB_ARROW_W + 2.0 * TAB_GAP + tab_display_width(6u64, 6u64, 168.0)
+    assert used <= 168.0 + 0.001
+}
+
+test "tabs stay left of the search pill at 1120 and narrower widths" {
+    let widths = [1120.0f32, 960.0, 800.0, 720.0, 560.0]
+    for width in widths {
+        let s = tab_loaded_screen(width, 7u64)
+        let w = tab_scene(s, width)
+        let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+        let pill_id = ui.key("window").child("content").child("topbar").child("search_pill")
+        let .Some(pill) = w.rect_of(pill_id) else {
+            assert false
+            return
+        }
+        let .Some(strip_r) = w.rect_of(strip) else {
+            assert false
+            return
+        }
+        assert strip_r.x + strip_r.w <= pill.x + 0.001
+        for arrow in ["tab_prev", "tab_next"] {
+            let .Some(rect) = w.rect_of(strip.child(arrow)) else {
+                assert false
+                return
+            }
+            assert rect.x >= strip_r.x - 0.001
+            assert rect.x + rect.w <= strip_r.x + strip_r.w + 0.001
+            assert rect.x + rect.w <= pill.x + 0.001
+        }
+        let visible = 0u64
+        let hidden = 0u64
+        for i in 0..7u64 {
+            if w.rect_of(strip.index(i)) is .Some(rect) {
+                assert rect.x >= strip_r.x - 0.001
+                assert rect.x + rect.w <= strip_r.x + strip_r.w + 0.001
+                assert rect.x + rect.w <= pill.x + 0.001
+                assert rect.h == TOPBAR_H
+                visible = visible + 1u64
+            } else {
+                hidden = hidden + 1u64
+            }
+        }
+        assert s.tabs.len() == 7u64
+        assert hidden > 0u64
+        assert visible + hidden == 7u64
+        assert w.rect_of(strip.index(s.active_at)) is .Some(_)
+        if width == 1120.0 {
+            assert s.tab_offset == 2u64
+            assert visible == 5u64
+            assert w.rect_of(strip.index(0u64)) is .None
+            assert w.rect_of(strip.index(1u64)) is .None
+            assert w.rect_of(strip.index(2u64)) is .Some(_)
+        }
+        if width == 560.0 {
+            assert s.tab_offset == 6u64
+            assert visible == 1u64
+        }
+    }
+}
+
+test "single loaded tab renders as a browser tab connected to the bar" {
+    let s = tab_loaded_screen(1120.0, 1u64)
+    let w = tab_scene(s, 1120.0)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    let .Some(rect) = w.rect_of(strip.index(0u64)) else {
+        assert false
+        return
+    }
+    assert rect.w == TAB_ACTIVE_W && rect.h == TOPBAR_H
+    assert w.rect_of(strip.index(0u64).child("tab_close")) is .Some(_)
+}
+
+test "tab strip arrows, wheel and shortcuts keep the active tab visible" {
+    let s = tab_loaded_screen(1120.0, 7u64)
+    assert s.active_at == 6u64 && s.tab_offset == 2u64
+    let w = tab_scene(s, 1120.0)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    assert w.rect_of(strip.index(0u64)) is .None
+    assert w.rect_of(strip.index(6u64)) is .Some(_)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: ui.Mods { ctrl: true } })
+    assert s.active_at == 0u64 && s.tab_offset == 0u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(0u64)) is .Some(_)
+    assert s.tabs.len() == 7u64
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: ui.Mods { ctrl: true, shift: true } })
+    assert s.active_at == 6u64 && s.tab_offset == 2u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(6u64)) is .Some(_)
+
+    tab_click(mut w, mut s, strip.child("tab_prev"))
+    assert s.tab_offset == 1u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(1u64)) is .Some(_)
+    assert w.rect_of(strip.index(6u64)) is .None
+    assert s.tabs.len() == 7u64 && s.tabs[0u64].filename == "doc-1.pdf"
+
+    let .Some(strip_r) = w.rect_of(strip) else {
+        assert false
+        return
+    }
+    w.input(mut s, ui.Input.Wheel { x: strip_r.x + strip_r.w * 0.5, y: strip_r.y + strip_r.h * 0.5, dy: 40.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    assert s.tab_offset == 2u64
+    sel_step(mut w, s)
+    tab_click(mut w, mut s, strip.index(3u64))
+    assert s.active_at == 3u64 && s.filename == "doc-4.pdf"
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(3u64)) is .Some(_)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 116u32 }, mods: ui.Mods { ctrl: true } })
+    assert s.tabs.len() == 8u64 && s.active_at == 7u64 && s.open_dialog
+    sel_step(mut w, s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.open_dialog
+    s.adopt_document("novo.pdf", sel_doc(), 1u64, PageLabels.empty())
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(7u64)) is .Some(_)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 119u32 }, mods: ui.Mods { cmd: true } })
+    assert s.tabs.len() == 7u64 && s.active_at == 6u64 && s.tab_offset == 2u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(6u64)) is .Some(_)
+}
+
+test "find status crossing a digit boundary keeps the active tab visible" {
+    let available9 = tab_strip_available(1118.0, true, true, "9 de 10")
+    let available10 = tab_strip_available(1118.0, true, true, "10 de 10")
+    assert (available9 - available10 - 7.0).abs() < 0.001
+    assert tab_strip_window(7u64, 4u64, available9, 0u64).end == 5u64
+    assert tab_strip_window(7u64, 4u64, available10, 0u64).end == 4u64
+    assert tab_strip_follow(7u64, 4u64, available10, 0u64) == 1u64
+
+    let s = tab_loaded_screen(1118.0, 7u64)
+    s.activate_tab(4u64)
+    s.find_open = true
+    s.find_field.set("x")
+    s.find_hits = tab_find_hits(10u64)
+    s.find_current = 8u64
+    s.tab_offset = 0u64
+    s.reveal_active_tab()
+    assert s.tab_offset == 0u64
+    let w = tab_scene(s, 1118.0)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    assert w.rect_of(strip.index(4u64)) is .Some(_)
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 3u8 }, mods: ui.Mods {} })
+    assert s.find_current == 9u64 && s.tab_offset == 1u64
+    sel_step(mut w, s)
+    assert w.rect_of(strip.index(4u64)) is .Some(_)
+    assert w.rect_of(strip.index(5u64)) is .None
+    assert w.rect_of(strip.index(0u64)) is .None
+    assert s.tabs.len() == 7u64
+}
