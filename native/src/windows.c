@@ -50,16 +50,22 @@ static size_t append_raw(unsigned char *out, size_t cap, size_t used, const char
 }
 
 static size_t append_wide(unsigned char *out, size_t cap, size_t used, const WCHAR *text) {
-    char utf8[1024];
-    if (!WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, (int)sizeof(utf8), NULL, NULL)) return used;
-    return append_clean(out, cap, used, utf8);
+    int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    char *utf8 = size > 0 ? (char *)malloc((size_t)size) : NULL;
+    if (utf8 && WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, size, NULL, NULL) > 0) {
+        used = append_clean(out, cap, used, utf8);
+    }
+    free(utf8);
+    return used;
 }
 
+/* NULL when the text cannot be converted. */
 static WCHAR *wide_from_utf8(const unsigned char *text, size_t len) {
-    if (len > 4096) len = 4096;
+    if (len > (size_t)INT_MAX) return NULL;
     WCHAR *w = (WCHAR *)calloc(len + 1, sizeof(WCHAR));
-    if (w && len > 0) {
-        MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, w, (int)len);
+    if (w && len > 0 && MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, w, (int)len) <= 0) {
+        free(w);
+        return NULL;
     }
     return w;
 }
@@ -243,15 +249,17 @@ static HRESULT render_page(PdfPage *page, UINT want_w, UINT want_h,
 
 /* Prints one page at its physical size, shrunk and centered when it does not
    fit the printable area, turning the sheet to match the page. */
-static int print_page(HDC dc, DEVMODEW *mode, PdfPage *page) {
+static HRESULT print_page(HDC dc, DEVMODEW *mode, PdfPage *page) {
     __x_ABI_CWindows_CFoundation_CSize size = {0};
-    if (FAILED(page->lpVtbl->get_Size(page, &size)) || size.Width <= 0 || size.Height <= 0) return 0;
+    HRESULT hr = page->lpVtbl->get_Size(page, &size);
+    if (FAILED(hr)) return hr;
+    if (size.Width <= 0 || size.Height <= 0) return E_FAIL;
     double inches_w = size.Width / 96.0;
     double inches_h = size.Height / 96.0;
 
     mode->dmFields |= DM_ORIENTATION;
     mode->dmOrientation = inches_w > inches_h ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
-    if (!ResetDCW(dc, mode)) return 0;
+    if (!ResetDCW(dc, mode)) return HRESULT_FROM_WIN32(GetLastError());
 
     double area_w = GetDeviceCaps(dc, HORZRES);
     double area_h = GetDeviceCaps(dc, VERTRES);
@@ -266,10 +274,10 @@ static int print_page(HDC dc, DEVMODEW *mode, PdfPage *page) {
     unsigned char *pixels = NULL;
     UINT width = 0;
     UINT height = 0;
-    HRESULT hr = render_page(page, (UINT)(inches_w * TSURO_PRINT_DPI + 0.5),
-                             (UINT)(inches_h * TSURO_PRINT_DPI + 0.5), &pixels, &width, &height);
-    int ok = 0;
-    if (SUCCEEDED(hr) && StartPage(dc) > 0) {
+    hr = render_page(page, (UINT)(inches_w * TSURO_PRINT_DPI + 0.5),
+                     (UINT)(inches_h * TSURO_PRINT_DPI + 0.5), &pixels, &width, &height);
+    if (SUCCEEDED(hr) && StartPage(dc) <= 0) hr = E_FAIL;
+    if (SUCCEEDED(hr)) {
         BITMAPINFO info;
         memset(&info, 0, sizeof(info));
         info.bmiHeader.biSize = sizeof(info.bmiHeader);
@@ -283,10 +291,10 @@ static int print_page(HDC dc, DEVMODEW *mode, PdfPage *page) {
         int lines = StretchDIBits(dc, (int)((area_w - target_w) / 2), (int)((area_h - target_h) / 2),
                                   (int)target_w, (int)target_h, 0, 0, (int)width, (int)height,
                                   pixels, &info, DIB_RGB_COLORS, SRCCOPY);
-        ok = lines != 0 && lines != (int)GDI_ERROR && EndPage(dc) > 0;
+        if (lines == 0 || lines == (int)GDI_ERROR || EndPage(dc) <= 0) hr = E_FAIL;
     }
     free(pixels);
-    return ok;
+    return hr;
 }
 
 /* Returns the spooler job id, or -1 with a message in `out`. `output` sends the
@@ -340,10 +348,11 @@ static int print_document(const WCHAR *printer, const unsigned char *pdf, UINT p
     }
     for (UINT32 i = 0; i < pages; i++) {
         PdfPage *page = NULL;
-        int ok = SUCCEEDED(document->lpVtbl->GetPage(document, i, &page)) && print_page(dc, mode, page);
+        hr = document->lpVtbl->GetPage(document, i, &page);
+        if (SUCCEEDED(hr)) hr = print_page(dc, mode, page);
         release(page);
-        if (!ok) {
-            put_failure(out, out_cap, "Falha ao imprimir uma pagina", GetLastError());
+        if (FAILED(hr)) {
+            put_failure(out, out_cap, "Falha ao imprimir uma pagina", (unsigned long)hr);
             AbortDoc(dc);
             goto done;
         }
@@ -394,9 +403,9 @@ int tsuro_native_spool(const unsigned char *printer, size_t printer_len,
     }
     WCHAR *printer_w = wide_from_utf8(printer, printer_len);
     WCHAR *title_w = wide_from_utf8(title, title ? title_len : 0);
-    PrintTask task = {printer_w, pdf, (UINT)pdf_len, title_w, out, out_cap, -1};
+    PrintTask task = {printer_w, pdf, (UINT)pdf_len, title_w ? title_w : L"", out, out_cap, -1};
     HANDLE thread = NULL;
-    if (printer_w && title_w) thread = CreateThread(NULL, 0, print_thread, &task, 0, NULL);
+    if (printer_w) thread = CreateThread(NULL, 0, print_thread, &task, 0, NULL);
     if (thread) {
         /* A driver dialog may SendMessage to our window while we wait. */
         while (MsgWaitForMultipleObjects(1, &thread, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
@@ -405,7 +414,7 @@ int tsuro_native_spool(const unsigned char *printer, size_t printer_len,
         }
         CloseHandle(thread);
     } else {
-        put_text(out, out_cap, "Sem memoria para imprimir");
+        put_text(out, out_cap, printer_w ? "Sem memoria para imprimir" : "Nome de impressora invalido");
     }
     free(printer_w);
     free(title_w);

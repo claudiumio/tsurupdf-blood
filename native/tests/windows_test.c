@@ -172,6 +172,13 @@ static void test_verify_rejects_bad_input(void) {
     CHECK(verify(junk, sizeof(junk), NULL, 0) == 2);
 }
 
+static void test_long_printer_name(void) {
+    WCHAR name[601];
+    for (int i = 0; i < 600; i++) name[i] = 0x20AC;
+    name[600] = 0;
+    CHECK(append_wide(out, sizeof(out), 0, name) == 1800);
+}
+
 static void test_printer_listing(void) {
     int n = tsuro_native_printers(out, sizeof(out));
     CHECK(n >= 0);
@@ -320,6 +327,7 @@ int main(void) {
     test_verify_rejects_bad_input();
     test_signed_sample();
     test_generated_signatures();
+    test_long_printer_name();
     test_printer_listing();
     test_spool_errors();
     test_render_page();
