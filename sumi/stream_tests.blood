@@ -23,6 +23,27 @@ test "ascii hex decodes with odd nibble and ignores whitespace" {
     assert !bad
 }
 
+test "run length decodes repeat and literal chunks and respects limits" {
+    let data = Vec.new<u8>()
+    data.push(129u8)
+    data.push(171u8)
+    data.push(2u8)
+    data.push(1u8)
+    data.push(2u8)
+    data.push(3u8)
+    data.push(128u8)
+    let out = run_length_decode(data.view_of(), 1000u64)?
+    assert out.len() == 131u64
+    assert out[0] == 171u8 && out[127] == 171u8
+    assert out[128] == 1u8 && out[129] == 2u8 && out[130] == 3u8
+    let capped = try { run_length_decode(data.view_of(), 130u64)?; true } catch { _ => false }
+    assert !capped
+    let bad = Vec.new<u8>()
+    bad.push(129u8)
+    let truncated = try { run_length_decode(bad.view_of(), 100u64)?; true } catch { _ => false }
+    assert !truncated
+}
+
 test "decode stream handles ASCII85 plus Flate content filter" {
     let filtered = render_page(A85_FLATE_PDF, 0u64, 1.0)?
     let inside = rp_pixel(filtered, 5u64, 5u64)
