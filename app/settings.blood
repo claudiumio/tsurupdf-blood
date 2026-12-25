@@ -93,8 +93,8 @@ pub fn Screen.forget_recovery_confirm(mut s: Screen) {
 
 pub fn recovery_forget_hint(lang: Lang) -> str {
     lang.pick(
-        "Apaga os diários de marcações e notas não salvas restaurados ao reabrir o documento.",
-        "Deletes the unsaved mark and note journals restored when reopening the document.",
+        "Apaga os diários de marcações e notas não salvas de documentos que não estão abertos. Esses diários permitem recuperar as alterações ao reabrir o documento.",
+        "Deletes unsaved mark and note journals for documents that are not open. These journals restore changes when reopening the document.",
     )
 }
 
