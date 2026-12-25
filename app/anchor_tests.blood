@@ -29,6 +29,50 @@ fn anchor_runs(sh: ui.Window, at: ui.Rect) -> Vec<AnchorRun> {
     out
 }
 
+fn anchor_run_texts(w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect) -> Vec<str> {
+    let out = Vec.new<str>()
+    let bytes = if sh.core.fb.text.len() > 0u64 { sh.core.fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    for run in sh.core.fb.runs {
+        let r = std.simd.f32x4.to_array(run.rect)
+        if r[0] >= at.x && r[0] < at.x + at.w && r[1] >= at.y - 0.5 && r[1] < at.y + at.h {
+            let lo = run.byte_off.to_u64()
+            let hi = lo + run.byte_len.to_u64()
+            out.push(std.text.from_utf8_lossy(bytes[lo..hi]))
+        }
+    }
+    out
+}
+
+fn anchor_run_text(w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect) -> str {
+    let texts = anchor_run_texts(w, sh, at)
+    assert texts.len() == 1u64
+    texts[0u64].clone()
+}
+
+fn anchor_node(w: ui.Scene<Msg>, id: ui.Id) -> u32 {
+    let .Some(node) = w.slab.v.decl.find(id) else {
+        assert false
+        return 0u32
+    }
+    node
+}
+
+fn assert_no_text_overflow(w: ui.Scene<Msg>, id: ui.Id) {
+    let node = anchor_node(w, id)
+    for f in ui.lint_layout(w, ui.LayoutLintConfig { overflow_tol_pt: 0.0 }) {
+        if f.rule is ui.LayoutRule.ContentOverflow && f.node == node { assert false }
+    }
+}
+
+fn print_controls_id() -> ui.Id {
+    ui.key("window")
+        .child("print_overlay")
+        .child("print_center")
+        .child("print_panel")
+        .child("print_body")
+        .child("print_controls")
+}
+
 /// One line centered in `at`: short enough for the renderer to center, never wrapped.
 fn assert_centered(sh: ui.Window, at: ui.Rect, count: u64) {
     let runs = anchor_runs(sh, at)
@@ -113,9 +157,10 @@ test "find placeholder, query, caret, count and close share one center line" {
 
 test "long palette rows stay on one line and never cover the detail" {
     let s = sel_screen()
+    let long_label = "zebra com um trecho muito comprido que antes quebrava em duas linhas e saia da altura da propria linha".clone()
     s.marks.push(Mark {
         page: 0u32, kind: MarkKind.Highlight, color: mark_ink(MarkKind.Highlight, 0u64),
-        text: "zebra com um trecho muito comprido que antes quebrava em duas linhas e saia da altura da propria linha".clone(),
+        text: long_label.clone(),
         note: .None, rects: Vec.new<sumi.Rect>(),
     })
     let w = sel_scene(s)
@@ -126,21 +171,110 @@ test "long palette rows stay on one line and never cover the detail" {
     assert s.palette_items().len() == 1u64
     let row = palette_list_id().index(0u64)
     assert_centered(sh, anchor_rect(w, row), 2u64)
-    let label = anchor_rect(w, row.child("palette_item_label"))
-    let detail = anchor_rect(w, row.child("palette_item_detail"))
+    let label_id = row.child("palette_item_label")
+    let detail_id = row.child("palette_item_detail")
+    let label = anchor_rect(w, label_id)
+    let detail = anchor_rect(w, detail_id)
     assert label.h == TEXT_LINE_H && label.x + label.w <= detail.x
+    assert label.w > 0.0 && detail.w > 0.0
+    let label_text = anchor_run_text(w, sh, label)
+    assert label_text.ends_with("…") && label_text.len() < long_label.len()
+    let detail_text = anchor_run_text(w, sh, detail)
+    assert detail_text.contains("Destaque")
+    assert_no_text_overflow(w, label_id)
+    assert_no_text_overflow(w, detail_id)
 }
 
-test "note and print range fields center their text" {
+test "long palette details elide to leave room for the label" {
     let s = sel_screen()
+    let note = "zebra com uma anotação bem comprida que antes empurrava o rótulo e a linha inteira para fora da paleta".clone()
+    s.path = "doc.pdf".clone()
+    s.bookmarks.push(BookmarkEntry { path: "doc.pdf".clone(), page: 0u64, note: .Some(note.clone()) })
+    let w = sel_scene(s)
+    anchor_chord(mut w, mut s, 107u32)
+    let _ = anchor_step(mut w, s)
+    anchor_type(mut w, mut s, "zebra")
+    let sh = anchor_step(mut w, s)
+    assert s.palette_items().len() == 1u64
+    let row = palette_list_id().index(0u64)
+    let label_id = row.child("palette_item_label")
+    let detail_id = row.child("palette_item_detail")
+    let label = anchor_rect(w, label_id)
+    let detail = anchor_rect(w, detail_id)
+    assert label.w > 0.0 && detail.w > 0.0 && label.x + label.w <= detail.x
+    let detail_text = anchor_run_text(w, sh, detail)
+    assert detail_text.ends_with("…") && detail_text.len() < note.len()
+    assert_no_text_overflow(w, label_id)
+    assert_no_text_overflow(w, detail_id)
+}
+
+test "long open rows stay on one line with an ellipsis" {
+    let s = sel_screen()
+    s.open_dialog = true
+    s.open_dir = "/work".clone()
+    let long_dir = "uma-pasta-com-um-nome-muito-comprido-para-testar-a-elicao-no-picker-de-abrir-pdfs-2026"
+    let long_file = "um-arquivo-com-um-nome-muito-comprido-para-testar-a-elicao-no-picker-de-abrir-pdfs-2026.pdf"
+    let entries = Vec.new<OpenEntry>()
+    entries.push(OpenEntry { name: long_dir.clone(), path: "/work/${long_dir}", kind: OpenKind.Dir })
+    entries.push(OpenEntry { name: long_file.clone(), path: "/work/${long_file}", kind: OpenKind.File })
+    entries.push(OpenEntry { name: "curto.pdf".clone(), path: "/work/curto.pdf", kind: OpenKind.File })
+    s.open_entries = move entries
+    let w = sel_scene(s)
+    let sh = anchor_step(mut w, s)
+    for i in 0..2u64 {
+        let label_id = open_list_id().index(i).child("open_row_label")
+        let at = anchor_rect(w, label_id)
+        assert at.h == TEXT_LINE_H
+        assert_centered(sh, at, 1u64)
+        let text = anchor_run_text(w, sh, at)
+        assert text.ends_with("…")
+        assert_no_text_overflow(w, label_id)
+    }
+    let short_id = open_list_id().index(2u64).child("open_row_label")
+    assert anchor_run_text(w, sh, anchor_rect(w, short_id)) == "curto.pdf"
+    assert_no_text_overflow(w, short_id)
+}
+
+test "note and custom print range fields center text and caret" {
+    let s = sel_screen()
+    s.pages = 4u64
     let w = sel_scene(s)
     s.note_open = true
     s.note_field.set("Revisar")
     let sh = anchor_step(mut w, s)
     let note = ui.key("window").child("note_overlay").child("note_center").child("note_panel").child("note_input")
     assert_centered(sh, anchor_rect(w, note), 1u64)
-    let pad = line_insets(6.0, PRINT_FIELD_H, SMALL_LINE_H)
-    assert PRINT_FIELD_H - pad.top - pad.bottom <= SMALL_PT * 2.2
+    s.note_open = false
+    let _ = anchor_step(mut w, s)
+
+    app_click(mut w, mut s, ui.key("window").child("content").child("command").child("print"))
+    assert s.print_open && s.print_list_request
+    assert s.take_print_list_request()
+    let printers = Vec.new<str>()
+    printers.push("Impressora A".clone())
+    s.finish_print_list(move printers, 0u64)
+    let _ = anchor_step(mut w, s)
+
+    let controls = print_controls_id()
+    app_click(mut w, mut s, controls.child("print_range_seg").child("print_range_custom"))
+    assert s.print_range_mode is PrintRangeMode.Custom
+    s.print_from.set("2")
+    s.print_to.set("4")
+    s.print_fields_changed()
+    let _ = anchor_step(mut w, s)
+
+    let from_id = controls.child("print_custom_row").child("print_from_input")
+    let to_id = controls.child("print_custom_row").child("print_to_input")
+    let from_at = anchor_rect(w, from_id)
+    let to_at = anchor_rect(w, to_id)
+    app_click(mut w, mut s, from_id)
+    let sh_from = anchor_step(mut w, s)
+    assert_centered(sh_from, from_at, 1u64)
+    assert_caret_centered(sh_from, from_at, SMALL_LINE_H)
+    app_click(mut w, mut s, to_id)
+    let sh_to = anchor_step(mut w, s)
+    assert_centered(sh_to, to_at, 1u64)
+    assert_caret_centered(sh_to, to_at, SMALL_LINE_H)
 }
 
 test "list follow offset moves only when the row leaves the viewport" {
