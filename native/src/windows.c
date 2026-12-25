@@ -313,6 +313,9 @@ static int print_document(const WCHAR *printer, const unsigned char *pdf, UINT p
         put_failure(out, out_cap, "Nao foi possivel ler a configuracao da impressora", GetLastError());
         goto done;
     }
+    /* The print PDF already repeats pages per copy. */
+    mode->dmCopies = 1;
+    mode->dmFields |= DM_COPIES;
     dc = CreateDCW(L"WINSPOOL", printer, NULL, mode);
     if (!dc) {
         put_failure(out, out_cap, "Nao foi possivel abrir a impressora", GetLastError());

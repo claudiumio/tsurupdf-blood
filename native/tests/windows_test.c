@@ -197,25 +197,27 @@ static void test_spool_errors(void) {
     CHECK(strstr((char *)out, "Impressora nao encontrada") != NULL);
 }
 
-/* The OS renderer must turn a real page into visible ink, printer or not. */
-static void test_render_page(void) {
-    size_t len = 0;
-    unsigned char *pdf = read_file("samples/guia-folio.pdf", &len);
+/* Loads a PDF with the OS renderer and checks its page count, that page 0 has
+   visible ink and whether it is landscape. Returns 0 while it cannot be loaded. */
+static int check_pdf(const unsigned char *pdf, size_t len, UINT32 expected_pages, int landscape) {
     PdfDocument *document = NULL;
     PdfPage *page = NULL;
     UINT32 pages = 0;
     unsigned char *pixels = NULL;
     UINT width = 0;
     UINT height = 0;
-    HRESULT ro = RoInitialize(RO_INIT_MULTITHREADED);
+    __x_ABI_CWindows_CFoundation_CSize size = {0};
     HRESULT hr = load_pdf(pdf, (UINT)len, &document);
-    if (SUCCEEDED(hr)) hr = document->lpVtbl->get_PageCount(document, &pages);
+    if (FAILED(hr)) return 0;
+    hr = document->lpVtbl->get_PageCount(document, &pages);
     if (SUCCEEDED(hr)) hr = document->lpVtbl->GetPage(document, 0, &page);
+    if (SUCCEEDED(hr)) hr = page->lpVtbl->get_Size(page, &size);
     if (SUCCEEDED(hr)) hr = render_page(page, 600, 800, &pixels, &width, &height);
-    snprintf((char *)out, sizeof(out), "hr=0x%08lX pages=%u %ux%u", (unsigned long)hr,
-             (unsigned)pages, width, height);
-    printf("render: %s\n", (char *)out);
-    CHECK(SUCCEEDED(hr) && pages > 0 && width > 0 && height > 0);
+    snprintf((char *)out, sizeof(out), "hr=0x%08lX pages=%u page=%.0fx%.0f", (unsigned long)hr,
+             (unsigned)pages, (double)size.Width, (double)size.Height);
+    printf("pdf: %s\n", (char *)out);
+    CHECK(SUCCEEDED(hr) && pages == expected_pages);
+    CHECK((size.Width > size.Height) == landscape);
     size_t dark = 0;
     size_t light = 0;
     for (size_t i = 0; SUCCEEDED(hr) && i < (size_t)width * height; i++) {
@@ -227,44 +229,90 @@ static void test_render_page(void) {
     free(pixels);
     release(page);
     release(document);
+    return 1;
+}
+
+/* One landscape A4 page with a black square, to exercise the per-page turn. */
+static size_t landscape_pdf(char *pdf, size_t cap) {
+    const char *objects[] = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 4 0 R >>",
+        "<< /Length 20 >>\nstream\n100 100 200 200 re f\nendstream",
+    };
+    size_t offsets[4];
+    size_t n = (size_t)snprintf(pdf, cap, "%%PDF-1.4\n");
+    for (int i = 0; i < 4; i++) {
+        offsets[i] = n;
+        n += (size_t)snprintf(pdf + n, cap - n, "%d 0 obj\n%s\nendobj\n", i + 1, objects[i]);
+    }
+    size_t xref = n;
+    n += (size_t)snprintf(pdf + n, cap - n, "xref\n0 5\n0000000000 65535 f \n");
+    for (int i = 0; i < 4; i++) {
+        n += (size_t)snprintf(pdf + n, cap - n, "%010u 00000 n \n", (unsigned)offsets[i]);
+    }
+    n += (size_t)snprintf(pdf + n, cap - n, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%u\n%%%%EOF\n",
+                          (unsigned)xref);
+    return n;
+}
+
+/* The OS renderer must turn a real page into visible ink, printer or not. */
+static void test_render_page(void) {
+    size_t len = 0;
+    unsigned char *pdf = read_file("samples/guia-folio.pdf", &len);
+    PdfDocument *document = NULL;
+    HRESULT ro = RoInitialize(RO_INIT_MULTITHREADED);
+    CHECK(check_pdf(pdf, len, 2, 0));
     CHECK(load_pdf((const unsigned char *)"garbage", 7, &document) != S_OK);
     if (SUCCEEDED(ro)) RoUninitialize();
     free(pdf);
 }
 
-/* End to end through the spooler, with the job redirected to a file. */
+/* End to end through the spooler, with the job redirected to a file that is
+   then reopened. */
+static void print_to_file(const unsigned char *pdf, size_t len, UINT32 pages, int landscape) {
+    WCHAR target[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH - 32, target);
+    CHECK(n > 0);
+    wcscat(target, landscape ? L"tsuro-print-landscape.pdf" : L"tsuro-print-portrait.pdf");
+    DeleteFileW(target);
+
+    int job = print_document(L"Microsoft Print to PDF", pdf, (UINT)len, L"tsuro test", target,
+                             out, sizeof(out));
+    CHECK(job > 0);
+
+    char path[MAX_PATH * 3];
+    WideCharToMultiByte(CP_ACP, 0, target, -1, path, (int)sizeof(path), NULL, NULL);
+    int loaded = 0;
+    HRESULT ro = RoInitialize(RO_INIT_MULTITHREADED);
+    for (int i = 0; job > 0 && i < 300 && !loaded; i++) {
+        Sleep(100);
+        FILE *file = fopen(path, "rb");
+        if (!file) continue;
+        static unsigned char printed[1 << 24];
+        size_t got = fread(printed, 1, sizeof(printed), file);
+        fclose(file);
+        if (got > 0) loaded = check_pdf(printed, got, pages, landscape);
+    }
+    CHECK(loaded);
+    if (SUCCEEDED(ro)) RoUninitialize();
+}
+
 static void test_print_to_file(void) {
-    const WCHAR *printer = L"Microsoft Print to PDF";
     HANDLE handle = NULL;
-    if (!OpenPrinterW((WCHAR *)printer, &handle, NULL)) {
+    if (!OpenPrinterW((WCHAR *)L"Microsoft Print to PDF", &handle, NULL)) {
         printf("SKIP print to file: Microsoft Print to PDF is not installed\n");
         return;
     }
     ClosePrinter(handle);
     size_t len = 0;
     unsigned char *pdf = read_file("samples/guia-folio.pdf", &len);
-    WCHAR target[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH - 32, target);
-    CHECK(n > 0);
-    wcscat(target, L"tsuro-print-test.pdf");
-    DeleteFileW(target);
-
-    int job = print_document(printer, pdf, (UINT)len, L"tsuro test", target, out, sizeof(out));
-    CHECK(job > 0);
-
-    LARGE_INTEGER size;
-    size.QuadPart = 0;
-    for (int i = 0; job > 0 && i < 600 && size.QuadPart < 1000; i++) {
-        Sleep(100);
-        WIN32_FILE_ATTRIBUTE_DATA info;
-        if (GetFileAttributesExW(target, GetFileExInfoStandard, &info)) {
-            size.HighPart = (LONG)info.nFileSizeHigh;
-            size.LowPart = info.nFileSizeLow;
-        }
-    }
-    printf("print to file: job=%d bytes=%lld\n", job, (long long)size.QuadPart);
-    CHECK(size.QuadPart >= 1000);
+    print_to_file(pdf, len, 2, 0);
     free(pdf);
+
+    char landscape[1024];
+    size_t landscape_len = landscape_pdf(landscape, sizeof(landscape));
+    print_to_file((const unsigned char *)landscape, landscape_len, 1, 1);
 }
 
 int main(void) {
