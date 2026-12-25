@@ -121,17 +121,26 @@ verify_app "$app" "$tmp/probe.png" "$tmp/probe.log"
 
 launcher_app="$tmp/launcher-app"
 cp -R "$app" "$launcher_app"
-cat > "$launcher_app/Contents/MacOS/tsuro-app.bin" <<'STUB_APP_EOF'
-#!/bin/sh
-printf 'pwd=%s\n' "$(pwd -P)"
-i=0
-for arg in "$@"; do
-  printf 'arg%s=%s\n' "$i" "$arg"
-  i=$((i + 1))
-done
-printf 'dyld=%s\n' "${DYLD_LIBRARY_PATH:-}"
-STUB_APP_EOF
-chmod +x "$launcher_app/Contents/MacOS/tsuro-app.bin"
+cat > "$tmp/stub.c" <<'STUB_C_EOF'
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) == NULL) return 1;
+    printf("pwd=%s\n", cwd);
+    for (int i = 1; i < argc; i++) {
+        printf("arg%d=%s\n", i - 1, argv[i]);
+    }
+    const char *dyld = getenv("DYLD_LIBRARY_PATH");
+    printf("dyld=%s\n", dyld != NULL ? dyld : "");
+    return 0;
+}
+STUB_C_EOF
+cc -O2 -Wall -Wextra -Werror -o "$launcher_app/Contents/MacOS/tsuro-app.bin" "$tmp/stub.c"
+codesign --force --sign - "$launcher_app/Contents/MacOS/tsuro-app.bin"
 mkdir -p "$tmp/elsewhere"
 (
   cd "$tmp/elsewhere" || exit 1
@@ -139,8 +148,9 @@ mkdir -p "$tmp/elsewhere"
 ) > "$tmp/launcher.log"
 expected_resources="$(cd "$launcher_app/Contents/Resources" && pwd -P)"
 expected_frameworks="$(cd "$launcher_app/Contents/Frameworks" && pwd -P)"
+expected_caller="$(cd "$tmp/elsewhere" && pwd -P)"
 grep -qF "pwd=$expected_resources" "$tmp/launcher.log"
-grep -qF "arg0=sample.pdf" "$tmp/launcher.log"
+grep -qF "arg0=$expected_caller/sample.pdf" "$tmp/launcher.log"
 grep -qF "dyld=$expected_frameworks" "$tmp/launcher.log"
 detach
 

@@ -13,10 +13,16 @@ const EXISTING_ENTRY_MARKER: str = "="
 const ADDED_ENTRY_MARKER: str = "+"
 const STALE_VERSION_MARKER: str = "!VERSION"
 
+/// Directory whose `VERSION` file names the running build: the install dir
+/// when it can update itself, else the macOS bundle's Resources cwd.
+pub fn version_dir(install: str) -> str {
+    if install.is_empty() { ".".clone() } else { install.clone() }
+}
+
 /// Version carried by the bundle's `VERSION` file; `APP_VERSION` when absent or invalid.
 pub fn installed_version(install: str) -> str needs { std.sys.Fs } {
-    if install.is_empty() { return APP_VERSION.clone() }
-    let text = try { std.sys.Fs.read_text("${install}/VERSION")? } catch { _ => return APP_VERSION.clone() }
+    let dir = version_dir(install)
+    let text = try { std.sys.Fs.read_text("${dir}/VERSION")? } catch { _ => return APP_VERSION.clone() }
     let version = text.trim()
     if parse_release_version(version) is .Some(_) { return version }
     APP_VERSION.clone()

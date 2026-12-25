@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ github.event_name == 'pull_request' && 'dry-run' || 'channel' }}
+  group: nightly-${{ github.event_name == 'pull_request' && format('dry-run-{0}', github.event.pull_request.number) || 'channel' }}
   cancel-in-progress: false
 
 jobs:

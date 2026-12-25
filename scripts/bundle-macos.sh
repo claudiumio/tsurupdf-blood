@@ -105,6 +105,43 @@ int main(int argc, char **argv) {
         fprintf(stderr, "tsuro-app: missing bundle resources\n");
         return 1;
     }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        perror("tsuro-app: getcwd");
+        return 1;
+    }
+    char **args = calloc((size_t)argc + 1u, sizeof(char *));
+    if (args == NULL) {
+        fprintf(stderr, "tsuro-app: out of memory\n");
+        return 1;
+    }
+    args[0] = bin;
+    int passthrough = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!passthrough && strcmp(arg, "--") == 0) {
+            passthrough = 1;
+            args[i] = argv[i];
+            continue;
+        }
+        if (!passthrough && (arg[0] == '-' || strncmp(arg, "file://", 7) == 0)) {
+            args[i] = argv[i];
+            continue;
+        }
+        if (arg[0] == '/' || arg[0] == '\0') {
+            args[i] = argv[i];
+            continue;
+        }
+        size_t len = strlen(cwd) + strlen(arg) + 2u;
+        char *absolute = malloc(len);
+        if (absolute == NULL) {
+            fprintf(stderr, "tsuro-app: out of memory\n");
+            return 1;
+        }
+        snprintf(absolute, len, "%s/%s", cwd, arg);
+        args[i] = absolute;
+    }
+    args[argc] = NULL;
     const char *existing = getenv("DYLD_LIBRARY_PATH");
     if (existing != NULL && existing[0] != '\0') {
         size_t len = strlen(frameworks) + strlen(existing) + 2;
@@ -123,8 +160,7 @@ int main(int argc, char **argv) {
         perror("tsuro-app: chdir");
         return 1;
     }
-    argv[0] = bin;
-    execv(bin, argv);
+    execv(bin, args);
     perror("tsuro-app: exec tsuro-app.bin");
     return 1;
 }
