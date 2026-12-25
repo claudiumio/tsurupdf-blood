@@ -18,7 +18,7 @@ if [[ ! -f "$wgpu" ]]; then
   exit 1
 fi
 if ! command -v blood >/dev/null 2>&1; then
-  echo "error: blood 0.0.19 not found on PATH" >&2
+  echo "error: blood 0.0.22 not found on PATH" >&2
   exit 1
 fi
 

@@ -41,10 +41,10 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Install Blood 0.0.19
+      - name: Install Blood 0.0.22
         run: |
-          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
-          sh install.sh --version 0.0.19
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/0d07ddcf89721ce27cff19f8a346029fc0f28937/tools/install/install.sh
+          sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux build dependencies
@@ -111,8 +111,125 @@ jobs:
           path: dist/TsuruPDF-blood-*-x86_64-unknown-linux-gnu.tar.xz
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content app\package.blood -Raw
+          if ($manifest -notmatch '(?m)^\s*version:\s*"([^"]+)"') { throw "version not found in app/package.blood" }
+          $version = $Matches[1]
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "invalid tag: $tag" }
+          if ($tag -ne "v$version") { throw "tag $tag does not match app/package.blood ($version)" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Set up Visual Studio and LLVM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ([string]::IsNullOrWhiteSpace($vsPath)) { throw "Visual Studio with VC.Tools.x86.x64 not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $beforePath = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in $beforePath) { if ($p) { [void]$beforeSet.Add($p) } }
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and -not $beforeSet.Contains($p)) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+            $val = [System.Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) { "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (Test-Path (Join-Path $llvm "clang.exe")) {
+            $llvm | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "BLOOD_CC=$(Join-Path $llvm 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $dll = Join-Path $llvm "LLVM-C.dll"
+            if (Test-Path $dll) {
+              "BLOOD_LLVM_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              "BLOOD_LIBLLVM=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+          if (-not (Get-Command clang.exe -ErrorAction SilentlyContinue)) { throw "clang.exe not found on PATH" }
+          if (-not (Get-Command lld-link.exe -ErrorAction SilentlyContinue)) { throw "lld-link.exe not found on PATH" }
+
+      - name: Install Blood 0.0.22
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "C:\blood-ci-tools\blood-0.0.22"
+          if (-not (Test-Path (Join-Path $root "bin\blood.exe"))) {
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            $release = "https://github.com/anomalyco/blood/releases/download/v0.0.22"
+            $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.22-windows-x86_64.zip"
+            $sums = Join-Path $env:RUNNER_TEMP "blood-SHA256SUMS.txt"
+            Invoke-WebRequest -Uri "$release/SHA256SUMS.txt" -OutFile $sums
+            Invoke-WebRequest -Uri "$release/blood-0.0.22-windows-x86_64.zip" -OutFile $zip
+            $want = ((Get-Content $sums | Where-Object { $_ -match 'blood-0\.0\.22-windows-x86_64\.zip$' }) -split '\s+')[0]
+            $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $want.ToLowerInvariant()) { throw "SHA-256 mismatch for Blood 0.0.22: $actual" }
+            Expand-Archive -Path $zip -DestinationPath $root -Force
+            Remove-Item $zip, $sums -Force
+          }
+          if (-not (Test-Path (Join-Path $root "bin\blood.exe"))) { throw "Blood 0.0.22 install layout unexpected" }
+          (Join-Path $root "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $root "bin\blood.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "blood --version failed" }
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Windows installer
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/bundle-windows.ps1
+
+      - name: Test installer and probe
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1
+
+      - name: Verify installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "dist\TsuruPDF-blood-$($env:VERSION)-x86_64-pc-windows-msvc-setup.exe"
+          if (-not (Test-Path $setup)) { throw "missing $setup" }
+          $size = (Get-Item $setup).Length
+          if ($size -lt 1000000) { throw "installer suspiciously small: $size bytes" }
+          Write-Host "$setup ($size bytes)"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-setup
+          path: dist/TsuruPDF-blood-*-x86_64-pc-windows-msvc-setup.exe
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -123,14 +240,21 @@ jobs:
           name: linux-tarball
           path: dist
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-setup
+          path: dist
+
       - name: SHA256SUMS
         shell: bash
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          SETUP="TsuruPDF-blood-$VERSION-x86_64-pc-windows-msvc-setup.exe"
           test -f "dist/$TARBALL"
-          ( cd dist && sha256sum "$TARBALL" > SHA256SUMS && cat SHA256SUMS )
+          test -f "dist/$SETUP"
+          ( cd dist && sha256sum "$TARBALL" "$SETUP" > SHA256SUMS && cat SHA256SUMS )
 
       - name: Publish release
         shell: bash
@@ -141,8 +265,10 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          SETUP="TsuruPDF-blood-$VERSION-x86_64-pc-windows-msvc-setup.exe"
           gh release create "$TAG" \
             --title "TsuruPDF Blood $TAG" \
             --generate-notes \
             "dist/$TARBALL" \
+            "dist/$SETUP" \
             dist/SHA256SUMS
