@@ -16,7 +16,7 @@ Package {
         windows: Link {
             c_sources: ["src/windows.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
-            libs: ["advapi32", "shell32"]
+            libs: ["advapi32", "crypt32", "gdi32", "ole32", "runtimeobject", "shcore", "shell32", "shlwapi", "user32", "uuid", "windowscodecs", "winspool"]
         }
     } }
 }
