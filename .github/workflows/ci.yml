@@ -36,3 +36,25 @@ jobs:
 
       - name: Test nightly release script
         run: bun test scripts/nightly-release.test.ts
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
