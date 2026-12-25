@@ -12,7 +12,7 @@ fn empty_event() -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 }
 
-fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Native } {
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, tsuro.native.Native } {
     let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -38,11 +38,16 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
     screen.theme_pref = pref
     screen.apply_theme(resolve_theme(pref, screen.os_dark))
     screen.mark_color = parse_color_pref(prefs_raw)
+    screen.channel_pref = parse_channel_pref(prefs_raw)
+    screen.install_dir = running_install_dir()
+    let _ = recover_update_stages(screen.install_dir)
+    screen.app_version = installed_version(screen.install_dir)
+    screen.request_startup_update_check()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
     let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
-    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H) {
+    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H, update_job: Option<std.sys.IoChild> = .None) {
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
@@ -57,7 +62,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
         service_recovery(mut screen)
         service_theme(mut sh, mut screen)
         service_default_reader(mut screen)
-        service_update_check(mut screen)
+        let job = service_update(mut screen, move update_job)
+        if screen.update_restart_due() && apply_update(mut screen, true) {
+            abort_update(move job)
+            break 0u8
+        }
         service_title(mut sh, mut screen)
         service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
@@ -98,12 +107,18 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, tsuro.native.Nati
             scene.invalidate()
         }
         present(mut sh, mut scene, screen)
+        if scroll_settings_to_update(mut scene, mut screen) {
+            present(mut sh, mut scene, screen)
+        }
         let open = {
             let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
             sh.poll_inputs(POLL_MS, mut evs, mut scene, mut screen, ui.OutlineText {})
         }
-        if !open || !sh.is_open() { break 0u8 }
-        continue(vp.w, vp.h)
+        if !open || !sh.is_open() {
+            close_update(mut screen, move job)
+            break 0u8
+        }
+        continue(vp.w, vp.h, move job)
     };
     0u8
 }
@@ -116,6 +131,8 @@ fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons need
         print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
         sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
         more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
+        update: upload_icon(mut sh, "download", roles.accent, ICON_PX),
+        update_restart: upload_icon(mut sh, "refresh", roles.accent_contrast, ICON_PX),
         continuous: upload_icon(mut sh, "continuous", roles.label_2, ICON_PX),
         page_single: upload_icon(mut sh, "page-single", roles.label_2, ICON_PX),
         prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
@@ -251,15 +268,6 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
     s.finish_default_reader(reply)
 }
 
-/// Launches the release lookup, then collects it on a later pass.
-fn service_update_check(mut s: Screen) needs { tsuro.native.Native } {
-    if s.take_update_request() {
-        if !tsuro.native.start_release_check() { s.finish_update_check(tsuro.native.ReleaseReply.Failed) }
-    } else if s.update_status is .Some(.Checking) {
-        s.finish_update_check(tsuro.native.poll_release_check())
-    }
-}
-
 /// Mirrors the open document in the native window title.
 fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     let .Some(title) = s.take_title_request() else { return }
@@ -378,13 +386,21 @@ fn read_recovery() -> str needs { std.sys.Fs, std.sys.Env } {
     text
 }
 
-/// Persists or clears the unsaved-marks recovery journal.
+/// Persists or clears the unsaved-marks recovery journal, remembering whether
+/// the last write succeeded so the updater does not restart over unsaved marks.
 fn service_recovery(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
     let .Some(text) = s.take_recovery_request() else { return }
     let path = recovery_path()
     let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
-    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
-    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+    let made = try { std.sys.Fs.make_dir_all(dir)?
+        true } catch { _ => false }
+    if !made {
+        s.recovery_write_ok = false
+        return
+    }
+    let written = try { std.sys.write_text(path, text)?
+        true } catch { _ => false }
+    s.recovery_write_ok = written
 }
 
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
@@ -613,6 +629,22 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
 fn stage_scroll_id() -> ui.Id {
     ui.key("window").child("content").child("body").child("stage")
+}
+
+/// Scrolls the Settings body to the update section once the modal is laid out.
+fn scroll_settings_to_update(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
+    if !s.settings_scroll_update { return false }
+    if !s.settings_open {
+        s.settings_scroll_update = false
+        return false
+    }
+    let id = settings_body_id()
+    let .Some(area) = ui.Scene.rect_of(scene, id) else { return false }
+    let x = area.x + area.w * 0.5
+    let y = area.y + area.h * 0.5
+    scene.input(mut s, ui.Input.Wheel { x, y, dy: 10000.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    s.settings_scroll_update = false
+    true
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.

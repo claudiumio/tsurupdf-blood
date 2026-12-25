@@ -1,0 +1,562 @@
+namespace tsuro
+
+// Update side effects: curl and tar run as child processes polled once per loop
+// pass, then the staged bundle replaces the installed files by rename.
+
+const TOOL_POLL_NS: u64 = 1000000u64
+const LAUNCHER: str = "tsuro-app"
+const BINARY: str = "tsuro-app.bin"
+const STAGE_PREFIX: str = ".update-"
+const INSTALL_LOCK: str = ".tsurupdf-update.lock"
+const SWAP_MARKER: str = "swap"
+const EXISTING_ENTRY_MARKER: str = "="
+const ADDED_ENTRY_MARKER: str = "+"
+const STALE_VERSION_MARKER: str = "!VERSION"
+
+/// Version carried by the bundle's `VERSION` file; `APP_VERSION` when absent or invalid.
+pub fn installed_version(install: str) -> str needs { std.sys.Fs } {
+    if install.is_empty() { return APP_VERSION.clone() }
+    let text = try { std.sys.Fs.read_text("${install}/VERSION")? } catch { _ => return APP_VERSION.clone() }
+    let version = text.trim()
+    if parse_release_version(version) is .Some(_) { return version }
+    APP_VERSION.clone()
+}
+
+/// Directory of an extracted Linux tarball, given the running binary's path.
+pub fn install_dir_of(exe: str) -> Option<str> {
+    if !exe.ends_with("/${BINARY}") { return .None }
+    let len = exe.len() - BINARY.len() - 1u64
+    if len == 0u64 { return .None }
+    .Some(exe[0u64..len].clone())
+}
+
+/// The install to update, or empty when this build cannot update itself.
+pub fn running_install_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Linux) { return "".clone() }
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return "".clone() }
+    let .Some(dir) = install_dir_of(exe) else { return "".clone() }
+    if !path_exists("${dir}/${LAUNCHER}") { return "".clone() }
+    dir
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { _ => false }
+}
+
+fn remove_tree_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_tree(path)? } catch { _ => () }
+}
+
+/// Staging lives inside the install so the final renames stay on one filesystem.
+/// The pid keeps two open windows from sharing it.
+pub fn stage_dir(install: str) -> str needs { std.sys.Process } {
+    "${install}/${STAGE_PREFIX}${std.sys.Process.pid()}"
+}
+
+fn write_text_quiet(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)?
+        true } catch { _ => false }
+}
+
+fn remove_file_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?
+        () } catch { _ => () }
+}
+
+fn remove_stage(install: str) needs { std.sys.Fs, std.sys.Process } {
+    if !install.is_empty() { remove_tree_quiet(stage_dir(install)) }
+}
+
+fn safe_entry_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    !name.contains("/") && !name.contains("\\")
+}
+
+fn stage_pid(name: str) -> Option<u64> {
+    if !name.starts_with(STAGE_PREFIX) { return .None }
+    let tail = name[STAGE_PREFIX.len()..name.len()]
+    if tail.is_empty() { return .None }
+    try { Option.Some(std.num.parse_u64(tail)?) } catch { _ => Option.None }
+}
+
+fn process_alive(pid: u64) -> bool needs { std.sys.Process } {
+    if pid == 0u64 { return false }
+    try { std.sys.Process.kill(pid, 0)?
+        true } catch { _ => false }
+}
+
+fn has_swap_marker(stage: str) -> bool needs { std.sys.Fs } {
+    path_exists("${stage}/${SWAP_MARKER}")
+}
+
+/// Puts `old/` back over `install` after an interrupted swap and removes
+/// entries the bundle added. The marker names every entry the swap touched and
+/// whether it existed before (`=` kept, `+` added); legacy unprefixed names are
+/// treated as kept so a restored original is never deleted.
+/// Idempotent: a retry moves an already-restored target back to `new/` first,
+/// so an entry restored on an earlier pass is never deleted or lost.
+fn restore_swap(stage: str, install: str) -> bool needs { std.sys.Fs } {
+    let fresh = "${stage}/new"
+    let old = "${stage}/old"
+    let names: Vec<str> = []
+    let added: Vec<str> = []
+    let stale_version = false
+    let raw = try { std.sys.Fs.read_text("${stage}/${SWAP_MARKER}")? } catch { _ => "".clone() }
+    for line in raw.lines() {
+        let entry = line.trim()
+        if entry == STALE_VERSION_MARKER {
+            stale_version = true
+            continue
+        }
+        let added_entry = entry.starts_with(ADDED_ENTRY_MARKER)
+        let name = if added_entry {
+            entry[ADDED_ENTRY_MARKER.len()..entry.len()].clone()
+        } else if entry.starts_with(EXISTING_ENTRY_MARKER) {
+            entry[EXISTING_ENTRY_MARKER.len()..entry.len()].clone()
+        } else {
+            entry.clone()
+        }
+        if safe_entry_name(name) {
+            if !names.contains(name.clone()) { names.push(name.clone()) }
+            if added_entry && !added.contains(name.clone()) { added.push(name) }
+        }
+    }
+    if names.is_empty() && !stale_version { return false }
+    for name in names {
+        let kept = "${old}/${name}"
+        let target = "${install}/${name}"
+        let fresh_copy = "${fresh}/${name}"
+        if added.contains(name.clone()) {
+            if path_exists(target) {
+                let removed = try { std.sys.Fs.remove_tree(target)?
+                    true } catch { _ => false }
+                if !removed { return false }
+            }
+        } else if path_exists(kept) {
+            if path_exists(target) && !rename_quiet(target, fresh_copy) {
+                return false
+            }
+            if !rename_quiet(kept, target) { return false }
+        }
+    }
+    if stale_version && path_exists("${old}/VERSION") {
+        if path_exists("${install}/VERSION") && !rename_quiet("${install}/VERSION", "${fresh}/VERSION") {
+            return false
+        }
+        if !rename_quiet("${old}/VERSION", "${install}/VERSION") { return false }
+    }
+    true
+}
+
+fn recover_update_stages_locked(install: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let listed = try { std.sys.Fs.list(install)? } catch { _ => return false }
+    let ok = true
+    for entry in listed {
+        let name = entry.name.clone()
+        if !name.starts_with(STAGE_PREFIX) { continue }
+        let stage = "${install}/${name}"
+        if has_swap_marker(stage) {
+            if restore_swap(stage, install) {
+                remove_file_quiet("${stage}/${SWAP_MARKER}")
+                if has_swap_marker(stage) {
+                    ok = false
+                } else {
+                    remove_tree_quiet(stage)
+                }
+            } else {
+                ok = false
+            }
+            continue
+        }
+        match stage_pid(name) {
+            .Some(pid) => if !process_alive(pid) { remove_tree_quiet(stage) },
+            .None => remove_tree_quiet(stage),
+        }
+    }
+    ok
+}
+
+/// Startup sweep: rolls back a swap interrupted by a crash and drops stale
+/// `.update-*` staging directories whose process is gone. Returns true only
+/// when no pending swap marker is left; a failed recovery keeps the marker.
+pub fn recover_update_stages(install: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if install.is_empty() { return true }
+    let lock = "${install}/${INSTALL_LOCK}"
+    let outcome: Option<bool> = try {
+        Option.Some(std.sys.Fs.with_lock(lock, std.os.FlockMode.ExclusiveNonBlocking, || -> bool {
+            recover_update_stages_locked(install)
+        })?)
+    } catch { _ => Option.None }
+    match outcome {
+        .Some(ok) => ok,
+        .None => false,
+    }
+}
+
+fn spawn_tool(name: str, args: [str]) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(program) = std.sys.which(name, std.sys.WhichMode.AllowScripts) else { return .None }
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    try { Option.Some(std.sys.spawn_io(cmd, options)?) } catch { std.sys.IoError { .. } => Option.None }
+}
+
+fn start_check(mut s: Screen) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        s.fail_update("", UpdateError.Unsupported)
+        return .None
+    }
+    let child: Option<std.sys.IoChild> = if s.channel() == Channel.Stable {
+        spawn_tool("curl", ["-q", "-sS", "-I", "--max-time", "8", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_URL])
+    } else {
+        spawn_tool("curl", ["-q", "-fsSL", "--max-time", "15", RELEASES_API_URL])
+    }
+    match move child {
+        .Some(running) => .Some(running),
+        .None => {
+            s.finish_update_check(tsuro.native.ReleaseReply.Failed)
+            .None
+        },
+    }
+}
+
+fn start_download(mut s: Screen, version: str) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.install_dir.is_empty() {
+        s.fail_update(version, UpdateError.Unsupported)
+        return .None
+    }
+    if !recover_update_stages(s.install_dir) {
+        s.fail_update(version, UpdateError.Install)
+        return .None
+    }
+    let stage = stage_dir(s.install_dir)
+    remove_tree_quiet(stage)
+    let made = try { std.sys.Fs.make_dir_all(stage)?
+        true } catch { _ => false }
+    if !made {
+        s.fail_update(version, UpdateError.Install)
+        return .None
+    }
+    let asset = asset_name(version)
+    let base = "${DOWNLOAD_URL}/v${version}"
+    let sums_out = "${stage}/${SUMS_NAME}"
+    let asset_out = "${stage}/${asset}"
+    let sums_url = "${base}/${SUMS_NAME}"
+    let asset_url = "${base}/${asset}"
+    let child = spawn_tool("curl", [
+        "-q", "-fsSL", "--fail-early", "--connect-timeout", "15", "--max-time", "900",
+        "-o", sums_out, sums_url, "-o", asset_out, asset_url,
+    ])
+    match move child {
+        .Some(running) => .Some(running),
+        .None => {
+            remove_tree_quiet(stage)
+            s.fail_update(version, UpdateError.Download)
+            .None
+        },
+    }
+}
+
+fn checksum_matches(stage: str, asset: str) -> bool needs { std.sys.Fs, tsuro.native.Native } {
+    let sums = try { std.sys.Fs.read_text("${stage}/${SUMS_NAME}")? } catch { _ => return false }
+    let .Some(expected) = expected_sha256(sums, asset) else { return false }
+    let .Some(actual) = tsuro.native.sha256_file("${stage}/${asset}") else { return false }
+    actual == expected
+}
+
+fn start_unpack(mut s: Screen, version: str) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process, tsuro.native.Native } {
+    let stage = stage_dir(s.install_dir)
+    let asset = asset_name(version)
+    if !checksum_matches(stage, asset) {
+        remove_stage(s.install_dir)
+        s.fail_update(version, UpdateError.Checksum)
+        return .None
+    }
+    let bundle = "${stage}/new"
+    let archive = "${stage}/${asset}"
+    let made = try { std.sys.Fs.make_dir_all(bundle)?
+        true } catch { _ => false }
+    let child: Option<std.sys.IoChild> = if made {
+        spawn_tool("tar", ["-xJf", archive, "-C", bundle, "--strip-components=1"])
+    } else {
+        .None
+    }
+    match move child {
+        .Some(running) => .Some(running),
+        .None => {
+            remove_tree_quiet(stage)
+            s.fail_update(version, UpdateError.Unpack)
+            .None
+        },
+    }
+}
+
+fn finish_tool(mut s: Screen, out: Option<std.sys.Output>) needs { std.sys.Fs, std.sys.Process } {
+    let ok = match out {
+        .Some(o) => o.status is std.sys.Exit.Code { code: 0u8 },
+        .None => false,
+    }
+    let text = match out {
+        .Some(o) => o.stdout.clone(),
+        .None => "".clone(),
+    }
+    let .Some(status) = s.update_status else { return }
+    match status {
+        .Checking => {
+            let reply = if !ok {
+                tsuro.native.ReleaseReply.Failed
+            } else if s.channel() == Channel.Stable {
+                tsuro.native.parse_release(text.len().to_i32(), text)
+            } else {
+                nightly_reply(text)
+            }
+            s.finish_update_check(reply)
+        },
+        .Downloading { version } => {
+            let v = version.clone()
+            if ok {
+                s.update_status = .Some(UpdateStatus.Verifying { version: v })
+                s.dirty = true
+            } else {
+                remove_stage(s.install_dir)
+                s.fail_update(v, UpdateError.Download)
+            }
+        },
+        .Verifying { version } => {
+            let v = version.clone()
+            let stage = stage_dir(s.install_dir)
+            let complete = path_exists("${stage}/new/${BINARY}")
+                && path_exists("${stage}/new/${LAUNCHER}")
+                && path_exists("${stage}/new/assets")
+            if ok && complete {
+                s.finish_staging(v)
+            } else {
+                remove_stage(s.install_dir)
+                s.fail_update(v, UpdateError.Unpack)
+            }
+        },
+        _ => (),
+    }
+}
+
+/// Advances the update by one step per loop pass, owning the running child.
+pub fn service_update(mut s: Screen, move job: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process, tsuro.native.Native } {
+    if s.take_update_cancel() {
+        abort_update(move job)
+        remove_stage(s.install_dir)
+        return .None
+    }
+    if s.take_update_request() {
+        abort_update(move job)
+        return start_check(mut s)
+    }
+    match move job {
+        .Some(child) => {
+            let done = try { child.wait_within(TOOL_POLL_NS)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+            if !done { return .Some(child) }
+            let out: Option<std.sys.Output> = try { Option.Some(child.close()?) } catch { std.sys.IoError { .. } => Option.None }
+            finish_tool(mut s, out)
+            .None
+        },
+        .None => {
+            let .Some(status) = s.update_status else { return .None }
+            match status {
+                .Downloading { version } => {
+                    let v = version.clone()
+                    start_download(mut s, v)
+                },
+                .Verifying { version } => {
+                    let v = version.clone()
+                    start_unpack(mut s, v)
+                },
+                _ => .None,
+            }
+        },
+    }
+}
+
+pub fn abort_update(move job: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move job {
+        .Some(child) => child.abort(),
+        .None => (),
+    }
+}
+
+/// Renames every entry of `stage/new` into `install`, the launcher last, keeping
+/// the replaced ones in `stage/old` and putting them back if any step fails. Only
+/// entries the bundle ships are touched, and an existing `samples` stays.
+/// The install lock serializes two windows so they never mix release files.
+pub fn swap_install(stage: str, install: str) -> bool needs { std.sys.Fs } {
+    let lock = "${install}/${INSTALL_LOCK}"
+    let outcome: Option<bool> = try {
+        Option.Some(std.sys.Fs.with_lock(lock, std.os.FlockMode.ExclusiveNonBlocking, || -> bool {
+            swap_install_locked(stage, install)
+        })?)
+    } catch { _ => Option.None }
+    match outcome {
+        .Some(ok) => ok,
+        .None => false,
+    }
+}
+
+fn swap_install_locked(stage: str, install: str) -> bool needs { std.sys.Fs } {
+    swap_install_locked_with_fault(stage, install, "")
+}
+
+/// `fail_entry` forces both replacement and restore renames of that entry to
+/// fail, so tests can exercise the Dirty rollback path.
+fn swap_install_locked_with_fault(stage: str, install: str, fail_entry: str) -> bool needs { std.sys.Fs } {
+    let fresh = "${stage}/new"
+    let old = "${stage}/old"
+    let listed = try {
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.Fs.list(fresh)?
+    } catch { _ => return false }
+    let names: Vec<str> = []
+    let has_launcher = false
+    for entry in listed {
+        if entry.name == LAUNCHER {
+            has_launcher = true
+        } else if !(entry.name == "samples" && path_exists("${install}/samples")) {
+            names.push(entry.name.clone())
+        }
+    }
+    if !has_launcher { return false }
+    names.push(LAUNCHER.clone())
+    let stale_version = !path_exists("${fresh}/VERSION") && path_exists("${install}/VERSION")
+    let marker = "${stage}/${SWAP_MARKER}"
+    let marker_text = {
+        let out = ""
+        for name in names {
+            let prefix = if path_exists("${install}/${name}") { EXISTING_ENTRY_MARKER } else { ADDED_ENTRY_MARKER }
+            out = "${out}${prefix}${name}\n"
+        }
+        if stale_version { out = "${out}${STALE_VERSION_MARKER}\n" }
+        out
+    }
+    if !write_text_quiet(marker, marker_text) { return false }
+    if stale_version && !rename_quiet("${install}/VERSION", "${old}/VERSION") {
+        remove_file_quiet(marker)
+        return false
+    }
+    let failed_clean = true
+    let done = loop (i: u64 = 0u64) {
+        if i >= names.len() { break i }
+        let step = swap_entry(fresh, old, install, names[i], fail_entry)
+        if step is SwapStep.Swapped { continue(i + 1u64) }
+        failed_clean = step is SwapStep.Clean
+        break i
+    }
+    if done == names.len() {
+        remove_file_quiet(marker)
+        return true
+    }
+    let rollback_ok = failed_clean
+    for i in 0..done {
+        let name = names[done - 1u64 - i].clone()
+        if rename_quiet("${install}/${name}", "${fresh}/${name}") {
+            if path_exists("${old}/${name}") && !rename_quiet("${old}/${name}", "${install}/${name}") {
+                rollback_ok = false
+            }
+        } else {
+            rollback_ok = false
+        }
+    }
+    if stale_version && !rename_quiet("${old}/VERSION", "${install}/VERSION") { rollback_ok = false }
+    if rollback_ok { remove_file_quiet(marker) }
+    false
+}
+
+fn rename_quiet(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.rename(from, to)?
+        true } catch { _ => false }
+}
+
+enum SwapStep {
+    Swapped
+    Clean
+    Dirty
+}
+
+fn swap_entry(fresh: str, old: str, install: str, name: str, fail_entry: str) -> SwapStep needs { std.sys.Fs } {
+    let target = "${install}/${name}"
+    let kept = "${old}/${name}"
+    let had = path_exists(target)
+    let fail = !fail_entry.is_empty() && fail_entry == name
+    if had && !rename_quiet(target, kept) { return SwapStep.Clean }
+    if !fail && rename_quiet("${fresh}/${name}", target) { return SwapStep.Swapped }
+    if had {
+        if !fail && rename_quiet(kept, target) { return SwapStep.Clean }
+        return SwapStep.Dirty
+    }
+    SwapStep.Clean
+}
+
+/// Starts the installed launcher from the current directory, so a relative
+/// document path keeps matching its recovery journal.
+fn relaunch(install: str, document: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("${install}/${LAUNCHER}")
+    if !document.is_empty() {
+        std.sys.arg(mut cmd, "--")
+        std.sys.arg(mut cmd, document)
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child: Option<std.sys.IoChild> = try { Option.Some(std.sys.spawn_io(cmd, options)?) } catch { std.sys.IoError { .. } => Option.None }
+    match move child {
+        .Some(running) => match move running.detach() {
+            .Ok(_) => true,
+            .Err(failed) => {
+                let std.sys.IoDetachError { child: stuck, error: _ } = move failed
+                stuck.abort()
+                false
+            },
+        },
+        .None => false,
+    }
+}
+
+/// Swaps a staged update in and, with `reopen`, starts the new version. True when
+/// the swap happened and any requested restart is under way.
+pub fn apply_update(mut s: Screen, reopen: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let .Some(status) = s.update_status else { return false }
+    let .Ready { version, .. } = status else { return false }
+    let v = version.clone()
+    let stage = stage_dir(s.install_dir)
+    if !swap_install(stage, s.install_dir) {
+        if !has_swap_marker(stage) { remove_stage(s.install_dir) }
+        s.fail_update(v, UpdateError.Install)
+        return false
+    }
+    remove_tree_quiet(stage)
+    if reopen && !relaunch(s.install_dir, s.path) {
+        s.fail_update(v, UpdateError.Relaunch)
+        return false
+    }
+    true
+}
+
+/// Window closing: stops the running tool, installs a staged update without
+/// reopening, and drops a half finished download. A pending cancel wins over
+/// installing and clears the stage before the window exits.
+pub fn close_update(mut s: Screen, move job: Option<std.sys.IoChild>) needs { std.sys.Fs, std.sys.Process } {
+    abort_update(move job)
+    if s.take_update_cancel() {
+        remove_stage(s.install_dir)
+        return
+    }
+    if apply_update(mut s, false) { return }
+    if s.update_busy() { remove_stage(s.install_dir) }
+}

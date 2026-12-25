@@ -4,11 +4,12 @@ namespace tsuro
 pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
     s.settings_open = true
+    s.settings_scroll_update = false
     s.settings_forget_ask = false
     s.settings_note = .None
     s.settings_reader_reply = .None
     s.default_reader_request = false
-    if !(s.update_status is .Some(.Checking)) { s.update_status = .None }
+    if !(s.update_busy() || s.update_status is .Some(.Checking) || s.update_status is .Some(.Available { .. })) { s.update_status = .None }
     s.dirty = true
     cmds.focus(ui.Id.none())
 }
@@ -16,6 +17,7 @@ pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 pub fn Screen.close_settings(mut s: Screen) {
     if !s.settings_open { return }
     s.settings_open = false
+    s.settings_scroll_update = false
     s.settings_forget_ask = false
     s.settings_note = .None
     s.settings_reader_reply = .None
@@ -23,9 +25,15 @@ pub fn Screen.close_settings(mut s: Screen) {
     s.dirty = true
 }
 
-/// Rewrites the prefs request with the current theme, language and mark color.
+/// Rewrites the prefs request with the current theme, language, mark color and
+/// update channel; the channel key exists only after an explicit choice.
 pub fn Screen.persist_prefs(mut s: Screen) {
-    s.prefs_request = .Some(prefs_text_all(s.theme_pref, s.lang, s.mark_color))
+    let base = prefs_text_all(s.theme_pref, s.lang, s.mark_color)
+    let body = match s.channel_pref {
+        .Some(channel) => "${base}channel=${channel_name(channel)}\n",
+        .None => base,
+    }
+    s.prefs_request = .Some(body)
 }
 
 pub fn Screen.set_theme_pref(mut s: Screen, pref: ThemePref) {
@@ -138,72 +146,5 @@ pub fn Screen.take_default_reader_request(mut s: Screen) -> bool {
 pub fn Screen.finish_default_reader(mut s: Screen, reply: tsuro.native.DefaultReaderReply) {
     s.settings_reader_reply = .Some(reply)
     s.note_status(default_reader_message(reply, s.lang))
-    s.dirty = true
-}
-
-/// A test keeps this equal to `version` in `app/package.blood`; release tags are `vX.Y.Z`.
-pub const APP_VERSION: str = "0.1.0"
-
-pub enum UpdateStatus {
-    Requested
-    Checking
-    UpToDate
-    Available { version: str }
-    NoRelease
-    Failed
-}
-
-/// `X.Y.Z`, with or without a leading `v`.
-pub fn parse_version(text: str) -> Option<(u64, u64, u64)> {
-    let trimmed = text.trim()
-    let digits = if trimmed.starts_with("v") { trimmed[1u64..trimmed.len()].clone() } else { trimmed.clone() }
-    let parts = digits.split(".")
-    if parts.len() != 3u64 { return .None }
-    let major = try { std.num.parse_u64(parts[0u64])? } catch { _ => return .None }
-    let minor = try { std.num.parse_u64(parts[1u64])? } catch { _ => return .None }
-    let patch = try { std.num.parse_u64(parts[2u64])? } catch { _ => return .None }
-    .Some((major, minor, patch))
-}
-
-pub fn update_status(reply: tsuro.native.ReleaseReply, current: str) -> UpdateStatus {
-    match reply {
-        tsuro.native.ReleaseReply.Running => UpdateStatus.Checking,
-        tsuro.native.ReleaseReply.NonePublished => UpdateStatus.NoRelease,
-        tsuro.native.ReleaseReply.Failed => UpdateStatus.Failed,
-        tsuro.native.ReleaseReply.Published { tag } => {
-            let .Some((major, minor, patch)) = parse_version(tag) else { return UpdateStatus.Failed }
-            let .Some((here_major, here_minor, here_patch)) = parse_version(current) else { return UpdateStatus.Failed }
-            let newer = major > here_major
-                || (major == here_major && (minor > here_minor || (minor == here_minor && patch > here_patch)))
-            if newer { UpdateStatus.Available { version: "${major}.${minor}.${patch}" } } else { UpdateStatus.UpToDate }
-        },
-    }
-}
-
-pub fn update_message(status: UpdateStatus, lang: Lang) -> str {
-    match status {
-        .Requested | .Checking => lang.pick("Verificando…", "Checking…"),
-        .UpToDate => lang.pick("O TsuruPDF está atualizado.", "TsuruPDF is up to date."),
-        .Available { version } => "${lang.pick("Versão", "Version")} ${version} ${lang.pick("disponível em", "is available at")} github.com/claudiumio/tsurupdf-blood/releases",
-        .NoRelease => lang.pick("Nenhuma versão publicada ainda.", "No release published yet."),
-        .Failed => lang.pick("Não foi possível verificar a atualização.", "Could not check for updates."),
-    }
-}
-
-pub fn Screen.request_update_check(mut s: Screen) {
-    if s.update_status is .Some(.Checking) { return }
-    s.update_status = .Some(UpdateStatus.Requested)
-    s.dirty = true
-}
-
-pub fn Screen.take_update_request(mut s: Screen) -> bool {
-    if !(s.update_status is .Some(.Requested)) { return false }
-    s.update_status = .Some(UpdateStatus.Checking)
-    true
-}
-
-pub fn Screen.finish_update_check(mut s: Screen, reply: tsuro.native.ReleaseReply) {
-    if reply is tsuro.native.ReleaseReply.Running { return }
-    s.update_status = .Some(update_status(reply, APP_VERSION))
     s.dirty = true
 }

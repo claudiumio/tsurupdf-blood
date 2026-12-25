@@ -52,6 +52,7 @@ tar -xJf "$tarball" -C "$tmp/out"
 extracted="$tmp/out/TsuruPDF-blood-$version"
 [[ -x "$extracted/tsuro-app" ]]
 [[ -x "$extracted/tsuro-app.bin" ]]
+[[ "$(cat "$extracted/VERSION")" == "$version" ]]
 [[ -f "$extracted/libwgpu_native.so" ]]
 [[ -f "$extracted/assets/fonts/Inter-Regular.ttf" ]]
 [[ -f "$extracted/assets/icons/ori/catalog.tsv" ]]

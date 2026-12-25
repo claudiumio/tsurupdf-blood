@@ -254,6 +254,14 @@ typedef void *(*BioSMemFn)(void);
 typedef void (*BioFreeFn)(void *bio);
 typedef unsigned long (*ErrGetErrorFn)(void);
 typedef void (*ErrErrorStringNFn)(unsigned long e, char *buf, size_t len);
+typedef const void *(*EvpSha256Fn)(void);
+typedef int (*EvpDigestFn)(const void *data, size_t count, unsigned char *md,
+                           unsigned int *size, const void *type, void *impl);
+typedef void *(*EvpMdCtxNewFn)(void);
+typedef void (*EvpMdCtxFreeFn)(void *ctx);
+typedef int (*EvpDigestInitExFn)(void *ctx, const void *type, void *impl);
+typedef int (*EvpDigestUpdateFn)(void *ctx, const void *data, size_t count);
+typedef int (*EvpDigestFinalExFn)(void *ctx, unsigned char *md, unsigned int *size);
 
 typedef struct {
     D2iPkcs7Fn d2i_pkcs7;
@@ -274,6 +282,13 @@ typedef struct {
     BioFreeFn bio_free;
     ErrGetErrorFn err_get_error;
     ErrErrorStringNFn err_error_string_n;
+    EvpSha256Fn evp_sha256;
+    EvpDigestFn evp_digest;
+    EvpMdCtxNewFn evp_md_ctx_new;
+    EvpMdCtxFreeFn evp_md_ctx_free;
+    EvpDigestInitExFn evp_digest_init_ex;
+    EvpDigestUpdateFn evp_digest_update;
+    EvpDigestFinalExFn evp_digest_final_ex;
 } CryptoApi;
 
 static CryptoApi crypto;
@@ -332,6 +347,13 @@ static int load_crypto(void) {
     crypto.bio_free = (BioFreeFn)sym_any(h, "BIO_free", NULL);
     crypto.err_get_error = (ErrGetErrorFn)sym_any(h, "ERR_get_error", NULL);
     crypto.err_error_string_n = (ErrErrorStringNFn)sym_any(h, "ERR_error_string_n", NULL);
+    crypto.evp_sha256 = (EvpSha256Fn)sym_any(h, "EVP_sha256", NULL);
+    crypto.evp_digest = (EvpDigestFn)sym_any(h, "EVP_Digest", NULL);
+    crypto.evp_md_ctx_new = (EvpMdCtxNewFn)sym_any(h, "EVP_MD_CTX_new", NULL);
+    crypto.evp_md_ctx_free = (EvpMdCtxFreeFn)sym_any(h, "EVP_MD_CTX_free", NULL);
+    crypto.evp_digest_init_ex = (EvpDigestInitExFn)sym_any(h, "EVP_DigestInit_ex", NULL);
+    crypto.evp_digest_update = (EvpDigestUpdateFn)sym_any(h, "EVP_DigestUpdate", NULL);
+    crypto.evp_digest_final_ex = (EvpDigestFinalExFn)sym_any(h, "EVP_DigestFinal_ex", NULL);
 
     if (!crypto.d2i_pkcs7 || !crypto.pkcs7_free || !crypto.pkcs7_verify ||
         !crypto.bio_new_mem_buf || !crypto.bio_free || !crypto.x509_get_subject_name ||
@@ -455,6 +477,69 @@ int tsuro_native_verify_cms(const unsigned char *der, size_t der_len,
     }
     return 1;
 }
+/* --- SHA-256 of a downloaded update. --- */
+
+/* Writes 64 lowercase hex digits and returns 64, or -1 without libcrypto. */
+int tsuro_native_sha256(const unsigned char *data, size_t len, unsigned char *out, size_t out_cap) {
+    if (out && out_cap > 0) out[0] = 0;
+    if (!out || out_cap < 65 || (!data && len > 0)) return -1;
+    if (load_crypto() != 1 || !crypto.evp_sha256 || !crypto.evp_digest) return -1;
+    unsigned char md[64];
+    unsigned int n = 0;
+    if (crypto.evp_digest(data, len, md, &n, crypto.evp_sha256(), NULL) != 1 || n != 32) return -1;
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned int i = 0; i < n; i++) {
+        out[2 * i] = (unsigned char)hex[md[i] >> 4];
+        out[2 * i + 1] = (unsigned char)hex[md[i] & 15];
+    }
+    out[64] = 0;
+    return 64;
+}
+
+/* Streams the file in 64 KiB blocks through libcrypto and writes 64 lowercase
+   hex digits, or returns -1 when the file or libcrypto is unavailable. */
+int tsuro_native_sha256_file(const unsigned char *path, size_t path_len,
+                             unsigned char *out, size_t out_cap) {
+    if (out && out_cap > 0) out[0] = 0;
+    if (!out || out_cap < 65 || !path || path_len == 0 || path_len >= 4096) return -1;
+    char file[4096];
+    memcpy(file, path, path_len);
+    file[path_len] = 0;
+    if (load_crypto() != 1 || !crypto.evp_sha256 || !crypto.evp_md_ctx_new ||
+        !crypto.evp_md_ctx_free || !crypto.evp_digest_init_ex ||
+        !crypto.evp_digest_update || !crypto.evp_digest_final_ex) return -1;
+    FILE *fp = fopen(file, "rb");
+    if (!fp) return -1;
+    void *ctx = crypto.evp_md_ctx_new();
+    if (!ctx) {
+        fclose(fp);
+        return -1;
+    }
+    int ok = crypto.evp_digest_init_ex(ctx, crypto.evp_sha256(), NULL);
+    unsigned char buf[65536];
+    while (ok == 1) {
+        size_t got = fread(buf, 1, sizeof(buf), fp);
+        if (got == 0) break;
+        ok = crypto.evp_digest_update(ctx, buf, got);
+    }
+    int read_err = ferror(fp);
+    fclose(fp);
+    unsigned char md[64];
+    unsigned int n = 0;
+    if (!ok || read_err || crypto.evp_digest_final_ex(ctx, md, &n) != 1 || n != 32) {
+        crypto.evp_md_ctx_free(ctx);
+        return -1;
+    }
+    crypto.evp_md_ctx_free(ctx);
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned int i = 0; i < n; i++) {
+        out[2 * i] = (unsigned char)hex[md[i] >> 4];
+        out[2 * i + 1] = (unsigned char)hex[md[i] & 15];
+    }
+    out[64] = 0;
+    return 64;
+}
+
 /* --- Default PDF reader registration. --- */
 
 #ifdef __APPLE__
@@ -544,52 +629,6 @@ int tsuro_native_set_default_reader(void) {
     return 2;
 }
 #endif
-
-/* --- Latest release lookup. --- */
-
-/* curl prints where /releases/latest redirects; the pipe is polled so the window never blocks. */
-static FILE *release_pipe;
-static char release_url[512];
-static size_t release_len;
-
-int tsuro_native_release_start(void) {
-    if (release_pipe) return 0;
-    release_len = 0;
-    release_pipe = popen("curl -q -sS -I --max-time 8 -o /dev/null -w '%{redirect_url}' "
-                         "https://github.com/claudiumio/tsurupdf-blood/releases/latest 2>/dev/null", "r");
-    if (!release_pipe) return -1;
-    if (fcntl(fileno(release_pipe), F_SETFL, O_NONBLOCK) != 0) {
-        pclose(release_pipe);
-        release_pipe = NULL;
-        return -1;
-    }
-    return 0;
-}
-
-/* -2 still running, -1 failed, else the length of the redirect URL written to out. */
-int tsuro_native_release_poll(unsigned char *out, size_t out_cap) {
-    if (out && out_cap > 0) out[0] = 0;
-    if (!release_pipe || !out || out_cap == 0) return -1;
-    char chunk[256];
-    ssize_t n;
-    do {
-        n = read(fileno(release_pipe), chunk, sizeof(chunk));
-        if (n > 0) {
-            /* Keep draining past a full buffer: pclose before EOF would block. */
-            size_t room = sizeof(release_url) - 1 - release_len;
-            size_t take = (size_t)n < room ? (size_t)n : room;
-            memcpy(release_url + release_len, chunk, take);
-            release_len += take;
-        }
-    } while (n > 0 || (n < 0 && errno == EINTR));
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
-    int status = pclose(release_pipe);
-    release_pipe = NULL;
-    if (n < 0 || status != 0) return -1;
-    release_url[release_len] = 0;
-    put_text(out, out_cap, release_url);
-    return (int)strlen((const char *)out);
-}
 
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
 

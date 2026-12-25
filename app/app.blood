@@ -38,6 +38,8 @@ const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
 const SETTINGS_W: f32 = 448.0
 const SETTINGS_BODY_H: f32 = 430.0
+const UPDATE_BADGE_PT: f32 = 12.0
+const UPDATE_BADGE_ICON: f32 = 14.0
 const PRINT_W: f32 = 840.0
 const SIGN_W: f32 = 540.0
 const HISTORY_CAP: u64 = 64
@@ -103,9 +105,14 @@ pub enum Msg {
     ForgetRecoveryCancel
     ForgetRecoveryConfirm
     OpenSettings
+    OpenUpdateSettings
     SettingsClose
     SetDefaultReader
     CheckUpdate
+    SetChannel { channel: Channel }
+    InstallUpdate
+    CancelUpdate
+    ReturnToStable
     Print
     Sign
     PrintSelect { index: u64 }
@@ -148,6 +155,8 @@ pub struct Icons {
     pub print: ui.ImageId
     pub sign: ui.ImageId
     pub more: ui.ImageId
+    pub update: ui.ImageId
+    pub update_restart: ui.ImageId
     pub prev: ui.ImageId
     pub next: ui.ImageId
     pub zoom_out: ui.ImageId
@@ -243,12 +252,14 @@ pub struct Screen {
     mark_redo: Vec<Vec<Mark>>
     recovery_raw: str
     recovery_request: Option<str>
+    recovery_write_ok: bool
     palette_open: bool
     palette_field: ui.TextField
     palette_selected: u64
     palette_cache_key: str
     palette_cache_items: Vec<PaletteItem>
     settings_open: bool
+    settings_scroll_update: bool
     print_open: bool
     print_loading: bool
     print_spooling: bool
@@ -297,6 +308,11 @@ pub struct Screen {
     settings_reader_reply: Option<tsuro.native.DefaultReaderReply>
     default_reader_request: bool
     update_status: Option<UpdateStatus>
+    channel_pref: Option<Channel>
+    app_version: str
+    install_dir: str
+    update_return: bool
+    update_cancel_request: bool
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
@@ -373,12 +389,14 @@ pub fn Screen.new(
         mark_redo: Vec.new<Vec<Mark>>(),
         recovery_raw: "",
         recovery_request: .None,
+        recovery_write_ok: true,
         palette_open: false,
         palette_field: ui.TextField {},
         palette_selected: 0u64,
         palette_cache_key: "",
         palette_cache_items: Vec.new<PaletteItem>(),
         settings_open: false,
+        settings_scroll_update: false,
         print_open: false,
         print_loading: false,
         print_spooling: false,
@@ -427,6 +445,11 @@ pub fn Screen.new(
         settings_reader_reply: .None,
         default_reader_request: false,
         update_status: .None,
+        channel_pref: .None,
+        app_version: APP_VERSION.clone(),
+        install_dir: "",
+        update_return: false,
+        update_cancel_request: false,
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
@@ -810,9 +833,14 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ForgetRecoveryCancel => s.forget_recovery_cancel(),
         .ForgetRecoveryConfirm => s.forget_recovery_confirm(),
         .OpenSettings => s.open_settings(mut cmds),
+        .OpenUpdateSettings => s.open_update_settings(mut cmds),
         .SettingsClose => s.close_settings(),
         .SetDefaultReader => s.request_default_reader(),
         .CheckUpdate => s.request_update_check(),
+        .SetChannel { channel } => s.set_channel(channel),
+        .InstallUpdate => s.request_install(),
+        .CancelUpdate => s.cancel_update(),
+        .ReturnToStable => s.return_to_stable(),
         .Print => s.open_print(mut cmds),
         .Sign => s.open_signatures(mut cmds),
         .PrintSelect { index } => s.select_print(index),
@@ -1876,7 +1904,83 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
             t.lang.pick("Tema claro", "Light theme")
         }
         icon_button(mut v, t, "theme", s.icons.theme, theme_tip, true, false, BUTTON_BOX, ICON_BOX, Msg.ToggleTheme)
+        update_badge(mut v, t, s)
         icon_button(mut v, t, "more", s.icons.more, t.lang.pick("Configurações (,)", "Settings (,)"), true, s.settings_open, BUTTON_BOX, ICON_BOX, Msg.OpenSettings)
+    }
+}
+
+/// Update indicator in the topbar: glyph and status words. An available offer
+/// drops the verb on a compact window and keeps only the glyph on a narrow one;
+/// progress and the ready-on-close state stay visible the same way.
+fn update_badge(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
+    let .Some(status) = s.update_status else { return }
+    let .Some(badge) = update_badge_status(status, s.app_version, t.lang) else { return }
+    let mode = update_badge_mode(s.viewport.width, s.pages > 0u64, s.tabs.len())
+    let quiet_surface = if s.light { t.accent_bg } else { t.elevated }
+    let surface = if badge.primary { t.accent } else { quiet_surface }
+    let ink = if badge.primary { t.accent_contrast } else { t.ink }
+    let tag_ink = if badge.primary { t.accent_contrast } else { t.muted }
+    let edge = if badge.primary { t.accent } else { t.accent.with_alpha(0.3) }
+    let hot_edge = if badge.primary { t.accent_contrast } else { t.accent }
+    let style = v.style(ui.Style {
+        bg: .Some(surface),
+        border_w: 1.0,
+        border: .Some(edge),
+        hover_border: .Some(hot_edge),
+        pressed_border: .Some(hot_edge),
+        radius: 999.0,
+    })
+    let description = if badge.tag.is_empty() { badge.label.clone() } else { "${badge.label} ${badge.tag}" }
+    let glyph = if badge.primary { s.icons.update_restart } else { s.icons.update }
+    if mode is UpdateBadgeMode.IconOnly {
+        v.row("update_badge", ui.Box {
+            style: style,
+            w: .Fixed(CONTROL_H),
+            h: .Fixed(CONTROL_H),
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.on_click(Msg.OpenUpdateSettings)
+            v.describe(0u8, description)
+            v.image("update_icon", ui.Size { w: UPDATE_BADGE_ICON, h: UPDATE_BADGE_ICON }, glyph)
+        }
+        return
+    }
+    v.row("update_badge", ui.Box {
+        style: style,
+        w: .Hug,
+        h: .Fixed(CONTROL_H),
+        pad: ui.Insets.xy(10.0, 0.0),
+        gap: 5.0,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(Msg.OpenUpdateSettings)
+        v.describe(0u8, description)
+        v.image("update_icon", ui.Size { w: UPDATE_BADGE_ICON, h: UPDATE_BADGE_ICON }, glyph)
+        v.row("update_words", ui.Box {
+            w: .Hug,
+            h: .Hug,
+            gap: 4.0,
+            align: .Center,
+        }) { mut v =>
+            if mode is UpdateBadgeMode.Full {
+                v.text("update_badge_label", badge.label, v.style(ui.Style {
+                    font: ui.Font.sized(UPDATE_BADGE_PT, FACE_SEMIBOLD),
+                    color: .Some(ink),
+                }))
+                if !badge.tag.is_empty() {
+                    v.text("update_badge_version", badge.tag, v.style(ui.Style {
+                        font: ui.Font.sized(UPDATE_BADGE_PT, FACE_MEDIUM),
+                        color: .Some(tag_ink),
+                    }))
+                }
+            } else {
+                v.text("update_badge_version", badge.compact, v.style(ui.Style {
+                    font: ui.Font.sized(UPDATE_BADGE_PT, FACE_MEDIUM),
+                    color: .Some(ink),
+                }))
+            }
+        }
     }
 }
 
@@ -2869,15 +2973,17 @@ fn settings_segment_button(
     key: str,
     label: str,
     selected: bool,
+    enabled: bool,
     move msg: Msg,
 ) {
     let style = v.style(ui.Style {
         bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
         border_w: 1.0,
         border: .Some(if selected { t.accent } else { t.line }),
-        hover_bg: .Some(t.hover),
-        pressed_bg: .Some(t.line),
+        hover_bg: if enabled { .Some(t.hover) } else { .None },
+        pressed_bg: if enabled { .Some(t.line) } else { .None },
         radius: 7.0,
+        opacity: if enabled { 1.0 } else { 0.35 },
     })
     v.row(key, ui.Box {
         style: style,
@@ -2886,8 +2992,8 @@ fn settings_segment_button(
         align: .Center,
         justify: .Center,
     }) { mut v =>
-        v.on_click(move msg)
-        v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
+        if enabled { v.on_click(move msg) }
+        v.describe(if !enabled { ui.DISABLED } else if selected { ui.SELECTED } else { 0u8 }, label)
         v.text("segment_label", label, v.style(ui.Style {
             font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
             color: .Some(if selected { t.accent } else { t.ink }),
@@ -2901,15 +3007,17 @@ fn settings_text_button(
     key: str,
     label: str,
     selected: bool,
+    enabled: bool,
     move msg: Msg,
 ) {
     let style = v.style(ui.Style {
         bg: if selected { .Some(t.accent_bg) } else { .Some(t.fill_3) },
         border_w: 1.0,
         border: .Some(if selected { t.accent } else { t.line }),
-        hover_bg: .Some(t.hover),
-        pressed_bg: .Some(t.line),
+        hover_bg: if enabled { .Some(t.hover) } else { .None },
+        pressed_bg: if enabled { .Some(t.line) } else { .None },
         radius: 7.0,
+        opacity: if enabled { 1.0 } else { 0.35 },
     })
     v.row(key, ui.Box {
         style: style,
@@ -2919,8 +3027,8 @@ fn settings_text_button(
         align: .Center,
         justify: .Center,
     }) { mut v =>
-        v.on_click(move msg)
-        v.describe(if selected { ui.SELECTED } else { 0u8 }, label)
+        if enabled { v.on_click(move msg) }
+        v.describe(if !enabled { ui.DISABLED } else if selected { ui.SELECTED } else { 0u8 }, label)
         v.text("text_button_label", label, v.style(ui.Style {
             font: ui.Font.sized(SMALL_PT, FACE_SEMIBOLD),
             color: .Some(if selected { t.accent } else { t.ink }),
@@ -2985,6 +3093,10 @@ fn settings_shortcut_row(mut v: ui.View<Msg>, t: Tokens, key: str, label: str, k
             color: .Some(t.muted),
         }))
     }
+}
+
+pub fn settings_body_id() -> ui.Id {
+    ui.key("window").child("settings_overlay").child("settings_center").child("settings_panel").child("settings_body")
 }
 
 fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
@@ -3059,9 +3171,9 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.row("settings_theme_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 6.0, align: .Center,
                     }) { mut v =>
-                        settings_segment_button(mut v, t, "theme_light", t.lang.pick("Claro", "Light"), s.theme_pref is ThemePref.Light, Msg.SetThemePref { pref: ThemePref.Light })
-                        settings_segment_button(mut v, t, "theme_dark", t.lang.pick("Escuro", "Dark"), s.theme_pref is ThemePref.Dark, Msg.SetThemePref { pref: ThemePref.Dark })
-                        settings_segment_button(mut v, t, "theme_system", t.lang.pick("Sistema", "System"), s.theme_pref is ThemePref.System, Msg.SetThemePref { pref: ThemePref.System })
+                        settings_segment_button(mut v, t, "theme_light", t.lang.pick("Claro", "Light"), s.theme_pref is ThemePref.Light, true, Msg.SetThemePref { pref: ThemePref.Light })
+                        settings_segment_button(mut v, t, "theme_dark", t.lang.pick("Escuro", "Dark"), s.theme_pref is ThemePref.Dark, true, Msg.SetThemePref { pref: ThemePref.Dark })
+                        settings_segment_button(mut v, t, "theme_system", t.lang.pick("Sistema", "System"), s.theme_pref is ThemePref.System, true, Msg.SetThemePref { pref: ThemePref.System })
                     }
                 }
                 v.col("settings_reading", ui.Box {
@@ -3085,7 +3197,7 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         } else {
                             t.lang.pick("Desativada", "Off")
                         }
-                        settings_text_button(mut v, t, "settings_continuous", state_text, continuous, Msg.ToggleViewMode)
+                        settings_text_button(mut v, t, "settings_continuous", state_text, continuous, true, Msg.ToggleViewMode)
                     }
                     v.row("settings_reader_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
@@ -3095,7 +3207,7 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                             color: .Some(t.ink),
                         }))
                         v.spacer("settings_reader_push", .Fill, .Fixed(1.0))
-                        settings_text_button(mut v, t, "settings_default_reader", t.lang.pick("Definir…", "Set…"), false, Msg.SetDefaultReader)
+                        settings_text_button(mut v, t, "settings_default_reader", t.lang.pick("Definir…", "Set…"), false, true, Msg.SetDefaultReader)
                     }
                     if s.settings_reader_reply is .Some(reply) {
                         let note = default_reader_message(reply, t.lang)
@@ -3115,8 +3227,8 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                     v.row("settings_language_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 6.0, align: .Center,
                     }) { mut v =>
-                        settings_segment_button(mut v, t, "lang_pt", "Português", s.lang is Lang.Pt, Msg.SetLang { lang: Lang.Pt })
-                        settings_segment_button(mut v, t, "lang_en", "English", s.lang is Lang.En, Msg.SetLang { lang: Lang.En })
+                        settings_segment_button(mut v, t, "lang_pt", "Português", s.lang is Lang.Pt, true, Msg.SetLang { lang: Lang.Pt })
+                        settings_segment_button(mut v, t, "lang_en", "English", s.lang is Lang.En, true, Msg.SetLang { lang: Lang.En })
                     }
                 }
                 v.col("settings_marks", ui.Box {
@@ -3162,14 +3274,14 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         v.row("settings_forget_actions", ui.Box {
                             w: .Fill, h: .Hug, gap: 6.0, align: .Center,
                         }) { mut v =>
-                            settings_text_button(mut v, t, "settings_forget_cancel", t.lang.pick("Cancelar", "Cancel"), false, Msg.ForgetRecoveryCancel)
-                            settings_text_button(mut v, t, "settings_forget_confirm", t.lang.pick("Esquecer", "Forget"), true, Msg.ForgetRecoveryConfirm)
+                            settings_text_button(mut v, t, "settings_forget_cancel", t.lang.pick("Cancelar", "Cancel"), false, true, Msg.ForgetRecoveryCancel)
+                            settings_text_button(mut v, t, "settings_forget_confirm", t.lang.pick("Esquecer", "Forget"), true, true, Msg.ForgetRecoveryConfirm)
                         }
                     } else {
                         v.row("settings_forget_row", ui.Box {
                             w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                         }) { mut v =>
-                            settings_text_button(mut v, t, "settings_forget", t.lang.pick("Esquecer diários de recuperação…", "Forget recovery journals…"), false, Msg.ForgetRecoveryAsk)
+                            settings_text_button(mut v, t, "settings_forget", t.lang.pick("Esquecer diários de recuperação…", "Forget recovery journals…"), false, true, Msg.ForgetRecoveryAsk)
                         }
                     }
                     if s.settings_note is .Some(note) {
@@ -3186,21 +3298,53 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         font: ui.Font.sized(STATUS_PT, FACE_SEMIBOLD),
                         color: .Some(t.muted),
                     }))
+                    let busy = s.update_busy()
+                    let checking = s.update_status is .Some(.Checking)
+                    v.row("settings_channel_row", ui.Box {
+                        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                    }) { mut v =>
+                        settings_segment_button(mut v, t, "channel_stable", t.lang.pick("Estável", "Stable"), s.channel() == Channel.Stable, !busy, Msg.SetChannel { channel: Channel.Stable })
+                        settings_segment_button(mut v, t, "channel_nightly", "Nightly", s.channel() == Channel.Nightly, !busy, Msg.SetChannel { channel: Channel.Nightly })
+                    }
                     v.row("settings_update_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                     }) { mut v =>
-                        v.text("settings_version", "${t.lang.pick("Versão", "Version")} ${APP_VERSION}", v.style(ui.Style {
+                        v.text("settings_version", "${t.lang.pick("Versão", "Version")} ${s.app_version}", v.style(ui.Style {
                             font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
                             color: .Some(t.ink),
                         }))
                         v.spacer("settings_update_push", .Fill, .Fixed(1.0))
-                        settings_text_button(mut v, t, "settings_check_update", t.lang.pick("Verificar atualização…", "Check for updates…"), false, Msg.CheckUpdate)
+                        settings_text_button(mut v, t, "settings_check_update", t.lang.pick("Verificar atualização…", "Check for updates…"), false, !busy && !checking, Msg.CheckUpdate)
                     }
                     if s.update_status is .Some(status) {
-                        v.text("settings_update_note", update_message(status, t.lang), v.style(ui.Style {
+                        v.text("settings_update_note", update_message(status, t.lang, !s.install_dir.is_empty()), v.style(ui.Style {
                             font: ui.Font.sized(STATUS_PT, FACE_REGULAR),
-                            color: .Some(t.muted),
+                            color: .Some(if update_is_error(status) { t.danger_ink } else { t.muted }),
                         }))
+                    }
+                    let offered = match s.update_status {
+                        .Some(status) => match status {
+                            .Available { version } => !s.install_dir.is_empty() && !is_step_back(s.app_version, version),
+                            _ => false,
+                        },
+                        .None => false,
+                    }
+                    let cancellable = s.update_cancellable()
+                    let can_return = s.can_return_to_stable()
+                    if offered || cancellable || can_return {
+                        v.row("settings_update_actions", ui.Box {
+                            w: .Fill, h: .Hug, gap: 6.0, align: .Center,
+                        }) { mut v =>
+                            if offered {
+                                settings_text_button(mut v, t, "settings_install_update", t.lang.pick("Atualizar e reiniciar", "Update and restart"), true, true, Msg.InstallUpdate)
+                            }
+                            if cancellable {
+                                settings_text_button(mut v, t, "settings_cancel_update", t.lang.pick("Cancelar download", "Cancel download"), false, true, Msg.CancelUpdate)
+                            }
+                            if can_return {
+                                settings_text_button(mut v, t, "settings_return_stable", t.lang.pick("Voltar para a versão estável", "Return to the stable version"), false, true, Msg.ReturnToStable)
+                            }
+                        }
                     }
                 }
                 v.col("settings_shortcuts", ui.Box {
