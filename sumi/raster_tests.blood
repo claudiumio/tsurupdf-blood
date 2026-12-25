@@ -71,3 +71,137 @@ test "alpha paint blends over the background" {
     assert c.r < 140u8
     assert c.a == 255u8
 }
+
+test "stroke unions overlapping segments before blending" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 1.0, y: 5.0 })
+    points.push(Pt { x: 5.0, y: 5.0 })
+    points.push(Pt { x: 9.0, y: 5.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: false })
+    stroke(mut canvas, paths, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 128u8 }, 4.0)
+    let joint = pixel(canvas, 5u64, 5u64)
+    assert joint.r >= 120u8 && joint.r <= 136u8
+    assert joint.r > 100u8
+}
+
+test "curved translucent stroke never blends a joint twice" {
+    let canvas = Canvas.new(20u64, 20u64, WHITE)
+    let points = Vec.new<Pt>()
+    for i in 0..32u64 {
+        let ang = i.to_f32() * 2.0 * std.f32.PI / 32.0
+        points.push(Pt { x: 10.0 + ang.cos() * 6.0, y: 10.0 + ang.sin() * 6.0 })
+    }
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: true })
+    stroke(mut canvas, paths, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 128u8 }, 2.0)
+    let darkest = 255u8
+    for y in 0..20u64 {
+        for x in 0..20u64 {
+            let r = pixel(canvas, x, y).r
+            if r < darkest { darkest = r }
+        }
+    }
+    assert darkest >= 120u8 && darkest < 160u8
+}
+
+test "fill resolves vertical partial coverage in eighths" {
+    let canvas = Canvas.new(4u64, 4u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(0.0, 0.0, 4.0, 0.89))
+    fill(mut canvas, paths, BLACK, .NonZero)
+    let edge = pixel(canvas, 1u64, 0u64)
+    assert edge.r >= 30u8 && edge.r <= 34u8
+    assert pixel(canvas, 1u64, 1u64).r == 255u8
+}
+
+test "fill clips to canvas and keeps fractional horizontal coverage" {
+    let canvas = Canvas.new(8u64, 8u64, WHITE)
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(-2.0, -2.0, 5.5, 3.0))
+    fill(mut canvas, paths, BLACK, .NonZero)
+    assert pixel(canvas, 0u64, 0u64).r == 0u8
+    assert pixel(canvas, 4u64, 2u64).r == 0u8
+    let half = pixel(canvas, 5u64, 1u64)
+    assert half.r >= 126u8 && half.r <= 129u8
+    assert pixel(canvas, 6u64, 1u64).r == 255u8
+    assert pixel(canvas, 2u64, 3u64).r == 255u8
+
+    let off_canvas = Canvas.new(4u64, 4u64, WHITE)
+    let off = Vec.new<Subpath>()
+    off.push(rect_subpath(10.0, 10.0, 12.0, 12.0))
+    off.push(rect_subpath(-3.0, -3.0, -1.0, -1.0))
+    fill(mut off_canvas, off, BLACK, .NonZero)
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            assert pixel(off_canvas, x, y).r == 255u8
+        }
+    }
+}
+
+test "stroke paints segments on the left and top page edges" {
+    let vertical = Canvas.new(10u64, 10u64, WHITE)
+    let vpoints = Vec.new<Pt>()
+    vpoints.push(Pt { x: 0.0, y: 1.0 })
+    vpoints.push(Pt { x: 0.0, y: 9.0 })
+    let vpaths = Vec.new<Subpath>()
+    vpaths.push(Subpath { points: vpoints, closed: false })
+    stroke(mut vertical, vpaths, BLACK, 2.0)
+    assert pixel(vertical, 0u64, 5u64).r == 0u8
+
+    let horizontal = Canvas.new(10u64, 10u64, WHITE)
+    let hpoints = Vec.new<Pt>()
+    hpoints.push(Pt { x: 1.0, y: 0.0 })
+    hpoints.push(Pt { x: 9.0, y: 0.0 })
+    let hpaths = Vec.new<Subpath>()
+    hpaths.push(Subpath { points: hpoints, closed: false })
+    stroke(mut horizontal, hpaths, BLACK, 2.0)
+    assert pixel(horizontal, 5u64, 0u64).r == 0u8
+}
+
+test "stroke clips a line just outside the page and drops far paths" {
+    let canvas = Canvas.new(10u64, 10u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: -0.25, y: 1.0 })
+    points.push(Pt { x: -0.25, y: 9.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: false })
+    stroke(mut canvas, paths, BLACK, 2.0)
+    assert pixel(canvas, 0u64, 5u64).r == 0u8
+
+    let off = Canvas.new(4u64, 4u64, WHITE)
+    let far = Vec.new<Subpath>()
+    let fpoints = Vec.new<Pt>()
+    fpoints.push(Pt { x: -10.0, y: -10.0 })
+    fpoints.push(Pt { x: -8.0, y: -2.0 })
+    far.push(Subpath { points: fpoints, closed: false })
+    let bpoints = Vec.new<Pt>()
+    bpoints.push(Pt { x: 10.0, y: 6.0 })
+    bpoints.push(Pt { x: 12.0, y: 14.0 })
+    far.push(Subpath { points: bpoints, closed: false })
+    stroke(mut off, far, BLACK, 2.0)
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            assert pixel(off, x, y).r == 255u8
+        }
+    }
+}
+
+test "stroke tiles cover a multi-tile rectangle border without filling its interior" {
+    let canvas = Canvas.new(48u64, 40u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 2.0, y: 2.0 })
+    points.push(Pt { x: 46.0, y: 2.0 })
+    points.push(Pt { x: 46.0, y: 38.0 })
+    points.push(Pt { x: 2.0, y: 38.0 })
+    let paths = Vec.new<Subpath>()
+    paths.push(Subpath { points, closed: true })
+    stroke(mut canvas, paths, BLACK, 2.0)
+    assert pixel(canvas, 2u64, 20u64).r == 0u8
+    assert pixel(canvas, 24u64, 2u64).r == 0u8
+    assert pixel(canvas, 46u64, 20u64).r == 0u8
+    assert pixel(canvas, 24u64, 38u64).r == 0u8
+    assert pixel(canvas, 24u64, 20u64).r == 255u8
+    assert pixel(canvas, 0u64, 0u64).r == 255u8
+}
