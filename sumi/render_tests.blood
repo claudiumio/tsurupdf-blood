@@ -611,3 +611,48 @@ test "render skips oversized Indexed image and SMask before allocating pixels" {
     let p = rp_pixel(c, 5u64, 5u64)
     assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
 }
+
+test "render normalizes opaque axis edges without double coverage" {
+    let dict = "/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode"
+    let red_doc = rp_image_pdf(
+        dict,
+        tpdf_obj("FF0000FF0000FF0000FF0000>").view_of(),
+        2u64,
+        2u64,
+        "1.5 0 0 1 0 0 cm /Im1 Do",
+    )
+    let red_canvas = render_page(red_doc.view_of(), 0u64, 1.0)?
+    let red_edge = rp_pixel(red_canvas, 1u64, 1u64)
+    assert red_edge.r == 255u8 && red_edge.g == 0u8 && red_edge.b == 0u8
+    let white_doc = rp_image_pdf(
+        dict,
+        tpdf_obj("FFFFFFFFFFFFFFFFFFFFFFFF>").view_of(),
+        2u64,
+        2u64,
+        "1.5 0 0 1 0 0 cm /Im1 Do",
+    )
+    let white_canvas = render_page(white_doc.view_of(), 0u64, 1.0)?
+    let white_edge = rp_pixel(white_canvas, 1u64, 1u64)
+    assert white_edge.r == 255u8 && white_edge.g == 255u8 && white_edge.b == 255u8
+}
+
+test "render skips huge Box fallback without materializing taps" {
+    let width = 16777216u64
+    let height = 3u64
+    let row = (width + 7u64) / 8u64
+    let img = ImageData {
+        width,
+        height,
+        format: .Mask,
+        decode: default_decode(1u64),
+        samples: std.Vec.zeroed_u8(row * height),
+    }
+    assert img.valid()
+    let canvas = Canvas.new(1u64, 1u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let no_clip = Vec.new<u8>()
+    let gs = rp_gfx(Matrix { a: 1.0, b: 0.0, c: 0.0, d: 0.5, e: 0.0, f: 0.51 })
+    gs.fill = Rgba.rgb(255u8, 0u8, 0u8)
+    draw_image(mut canvas, no_clip.view_of(), img, gs, Matrix.identity())
+    let p = rp_pixel(canvas, 0u64, 0u64)
+    assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
+}

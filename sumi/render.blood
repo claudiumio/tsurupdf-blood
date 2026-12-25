@@ -763,20 +763,64 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
 @derive(Copy, Eq)
 enum FilterMode { Nearest, Bilinear, Box }
 
+const AXIS_CENTER_EPS: f32 = 0.001
+
 struct AxisTaps {
     idx: Vec<u64>,
     weight: Vec<f32>,
     off: Vec<u64>,
+    is_box: bool,
+    box_start: Vec<u64>,
+    box_end: Vec<u64>,
+    box_a: Vec<f32>,
+    box_b: Vec<f32>,
+    box_step: f32,
 }
 
 // Per-destination-column source taps along one axis. `step` is the source
 // span covered by one destination pixel (signed, nonzero when scale != 0).
+// Box intervals stay lazy per destination pixel instead of materializing one
+// tap per covered source column, so huge downscales use O(count) memory.
 fn axis_taps(first_center: f32, step: f32, count: u64, len: u64, mode: FilterMode) -> AxisTaps {
+    let len_f = len.to_f32()
+    let step_abs = step.abs()
+    if mode == .Box {
+        let box_start = Vec.with_capacity<u64>(count)
+        let box_end = Vec.with_capacity<u64>(count)
+        let box_a = Vec.with_capacity<f32>(count)
+        let box_b = Vec.with_capacity<f32>(count)
+        let half = step_abs * 0.5
+        for i in 0..count {
+            let center = first_center + step * i.to_f32()
+            let a = (center - half).max(0.0).min(len_f)
+            let b = (center + half).max(0.0).min(len_f)
+            if b > a && step_abs > 0.0 {
+                box_start.push(a.floor().to_u64())
+                box_end.push(std.num.min<u64>(b.ceil().to_u64(), len))
+                box_a.push(a)
+                box_b.push(b)
+            } else {
+                box_start.push(0u64)
+                box_end.push(0u64)
+                box_a.push(0.0)
+                box_b.push(0.0)
+            }
+        }
+        return AxisTaps {
+            idx: Vec.new<u64>(),
+            weight: Vec.new<f32>(),
+            off: Vec.new<u64>(),
+            is_box: true,
+            box_start,
+            box_end,
+            box_a,
+            box_b,
+            box_step: step_abs,
+        }
+    }
     let idx = Vec.new<u64>()
     let weight = Vec.new<f32>()
     let off = Vec.new<u64>()
-    let len_f = len.to_f32()
-    let step_abs = step.abs()
     for i in 0..count {
         off.push(idx.len())
         let center = first_center + step * i.to_f32()
@@ -809,27 +853,64 @@ fn axis_taps(first_center: f32, step: f32, count: u64, len: u64, mode: FilterMod
                     weight.push(frac)
                 }
             },
-            .Box => {
-                let half = step_abs * 0.5
-                let a = (center - half).max(0.0).min(len_f)
-                let b = (center + half).max(0.0).min(len_f)
-                if b > a && step_abs > 0.0 {
-                    let start = a.floor().to_u64()
-                    let end = std.num.min<u64>(b.ceil().to_u64(), len)
-                    for s in start..end {
-                        let lo = a.max(s.to_f32())
-                        let hi = b.min((s + 1u64).to_f32())
-                        if hi > lo {
-                            idx.push(s)
-                            weight.push((hi - lo) / step_abs)
-                        }
-                    }
-                }
-            },
+            .Box => {},
         }
     }
     off.push(idx.len())
-    AxisTaps { idx, weight, off }
+    AxisTaps {
+        idx,
+        weight,
+        off,
+        is_box: false,
+        box_start: Vec.new<u64>(),
+        box_end: Vec.new<u64>(),
+        box_a: Vec.new<f32>(),
+        box_b: Vec.new<f32>(),
+        box_step: 0.0,
+    }
+}
+
+fn axis_count(af: AxisTaps, i: u64) -> u64 {
+    if af.is_box {
+        af.box_end[i] - af.box_start[i]
+    } else {
+        af.off[i + 1u64] - af.off[i]
+    }
+}
+
+fn axis_index(af: AxisTaps, i: u64, t: u64) -> u64 {
+    if af.is_box {
+        af.box_start[i] + t
+    } else {
+        af.idx[af.off[i] + t]
+    }
+}
+
+fn axis_weight(af: AxisTaps, i: u64, t: u64) -> f32 {
+    if af.is_box {
+        let s = af.box_start[i] + t
+        let lo = af.box_a[i].max(s.to_f32())
+        let hi = af.box_b[i].min((s + 1u64).to_f32())
+        (hi - lo) / af.box_step
+    } else {
+        af.weight[af.off[i] + t]
+    }
+}
+
+fn axis_wsum(af: AxisTaps, i: u64) -> f32 {
+    if af.is_box {
+        (af.box_b[i] - af.box_a[i]) / af.box_step
+    } else {
+        let sum = 0.0f32
+        for t in af.off[i]..af.off[i + 1u64] { sum = sum + af.weight[t] }
+        sum
+    }
+}
+
+fn axis_center_inside(center: f32, len: u64) -> bool {
+    let len_f = len.to_f32()
+    let eps = AXIS_CENTER_EPS.max(len_f * 0.000001)
+    center >= -eps && center <= len_f + eps
 }
 
 struct AxisPlan {
@@ -918,45 +999,53 @@ fn draw_image_axis(
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
     let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
+        let cy = plan.cy0 + plan.step_y * j.to_f32()
+        if !axis_center_inside(cy, src_h) { continue }
+        let ysum = axis_wsum(yt, j)
+        if ysum <= 0.0 { continue }
         std.Vec.consume(mut temp, temp.len())
-        let ta = yt.off[j]
-        let tb = yt.off[j + 1u64]
+        let ycount = axis_count(yt, j)
+        let inv_y = 1.0f64 / ysum.to_f64()
         for c in 0..src_w {
-            let sr = 0.0f32
-            let sg = 0.0f32
-            let sb = 0.0f32
-            let sa = 0.0f32
-            for t in ta..tb {
-                let wt = yt.weight[t]
-                let base = (yt.idx[t] * src_w + c) * 4u64
-                sr = sr + plane[base].to_f32() * wt
-                sg = sg + plane[base + 1u64].to_f32() * wt
-                sb = sb + plane[base + 2u64].to_f32() * wt
-                sa = sa + plane[base + 3u64].to_f32() * wt
+            let sr = 0.0f64
+            let sg = 0.0f64
+            let sb = 0.0f64
+            let sa = 0.0f64
+            for ty in 0..ycount {
+                let wt = axis_weight(yt, j, ty).to_f64()
+                let base = (axis_index(yt, j, ty) * src_w + c) * 4u64
+                sr = sr + plane[base].to_f64() * wt
+                sg = sg + plane[base + 1u64].to_f64() * wt
+                sb = sb + plane[base + 2u64].to_f64() * wt
+                sa = sa + plane[base + 3u64].to_f64() * wt
             }
-            temp.push(sr.round().clamp(0.0, 255.0).to_u8())
-            temp.push(sg.round().clamp(0.0, 255.0).to_u8())
-            temp.push(sb.round().clamp(0.0, 255.0).to_u8())
-            temp.push(sa.round().clamp(0.0, 255.0).to_u8())
+            temp.push((sr * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
+            temp.push((sg * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
+            temp.push((sb * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
+            temp.push((sa * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
         }
         let y = y0 + j
         for i in 0..n_dx {
+            let cx = plan.cx0 + plan.step_x * i.to_f32()
+            if !axis_center_inside(cx, src_w) { continue }
+            let xsum = axis_wsum(xt, i)
+            if xsum <= 0.0 { continue }
             let x = x0 + i
-            let ta = xt.off[i]
-            let tb = xt.off[i + 1u64]
-            let sr = 0.0f32
-            let sg = 0.0f32
-            let sb = 0.0f32
-            let sa = 0.0f32
-            for t in ta..tb {
-                let wt = xt.weight[t]
-                let base = xt.idx[t] * 4u64
-                sr = sr + temp[base].to_f32() * wt
-                sg = sg + temp[base + 1u64].to_f32() * wt
-                sb = sb + temp[base + 2u64].to_f32() * wt
-                sa = sa + temp[base + 3u64].to_f32() * wt
+            let sr = 0.0f64
+            let sg = 0.0f64
+            let sb = 0.0f64
+            let sa = 0.0f64
+            let xcount = axis_count(xt, i)
+            for tx in 0..xcount {
+                let wt = axis_weight(xt, i, tx).to_f64()
+                let base = axis_index(xt, i, tx) * 4u64
+                sr = sr + temp[base].to_f64() * wt
+                sg = sg + temp[base + 1u64].to_f64() * wt
+                sb = sb + temp[base + 2u64].to_f64() * wt
+                sa = sa + temp[base + 3u64].to_f64() * wt
             }
-            let a = sa.round().clamp(0.0, 255.0).to_u8()
+            let inv_x = 1.0f64 / xsum.to_f64()
+            let a = (sa * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
             if a != 0u8 {
                 let cov = if clip.is_empty() {
                     alpha_scale
@@ -967,9 +1056,9 @@ fn draw_image_axis(
                     blend_at(
                         mut canvas, x, y,
                         Rgba {
-                            r: sr.round().clamp(0.0, 255.0).to_u8(),
-                            g: sg.round().clamp(0.0, 255.0).to_u8(),
-                            b: sb.round().clamp(0.0, 255.0).to_u8(),
+                            r: (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8(),
+                            g: (sg * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8(),
+                            b: (sb * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8(),
                             a,
                         },
                         cov,
@@ -1041,88 +1130,93 @@ fn draw_image_axis_opaque(
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
     let x_wsum = Vec.with_capacity<f32>(n_dx)
     for i in 0..n_dx {
-        let sum = 0.0f32
-        for t in xt.off[i]..xt.off[i + 1u64] { sum = sum + xt.weight[t] }
-        x_wsum.push(sum)
+        x_wsum.push(axis_wsum(xt, i))
     }
     let y_wsum = Vec.with_capacity<f32>(n_dy)
     for j in 0..n_dy {
-        let sum = 0.0f32
-        for t in yt.off[j]..yt.off[j + 1u64] { sum = sum + yt.weight[t] }
-        y_wsum.push(sum)
+        y_wsum.push(axis_wsum(yt, j))
     }
     let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
+        let cy = plan.cy0 + plan.step_y * j.to_f32()
+        if !axis_center_inside(cy, src_h) { continue }
+        let ysum = y_wsum[j]
+        if ysum <= 0.0 { continue }
         std.Vec.consume(mut temp, temp.len())
-        let ta = yt.off[j]
-        let tb = yt.off[j + 1u64]
+        let ycount = axis_count(yt, j)
+        let inv_y = 1.0f64 / ysum.to_f64()
         for c in 0..src_w {
-            let sr = 0.0f32
-            let sg = 0.0f32
-            let sb = 0.0f32
+            let sr = 0.0f64
+            let sg = 0.0f64
+            let sb = 0.0f64
             if rgb {
-                for t in ta..tb {
-                    let wt = yt.weight[t]
-                    let base = (yt.idx[t] * src_w + c) * 3u64
-                    sr = sr + samples[base].to_f32() * wt
-                    sg = sg + samples[base + 1u64].to_f32() * wt
-                    sb = sb + samples[base + 2u64].to_f32() * wt
+                for ty in 0..ycount {
+                    let wt = axis_weight(yt, j, ty).to_f64()
+                    let base = (axis_index(yt, j, ty) * src_w + c) * 3u64
+                    sr = sr + samples[base].to_f64() * wt
+                    sg = sg + samples[base + 1u64].to_f64() * wt
+                    sb = sb + samples[base + 2u64].to_f64() * wt
                 }
             } else {
-                for t in ta..tb {
-                    let wt = yt.weight[t]
-                    let v = samples[yt.idx[t] * src_w + c].to_f32() * wt
+                for ty in 0..ycount {
+                    let wt = axis_weight(yt, j, ty).to_f64()
+                    let v = samples[axis_index(yt, j, ty) * src_w + c].to_f64() * wt
                     sr = sr + v
                     sg = sg + v
                     sb = sb + v
                 }
             }
-            temp.push(sr.round().clamp(0.0, 255.0).to_u8())
-            temp.push(sg.round().clamp(0.0, 255.0).to_u8())
-            temp.push(sb.round().clamp(0.0, 255.0).to_u8())
+            temp.push((sr * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
+            temp.push((sg * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
+            temp.push((sb * inv_y).to_f32().round().clamp(0.0, 255.0).to_u8())
             temp.push(255u8)
         }
         let y = y0 + j
-        let ysum = y_wsum[j]
         for i in 0..n_dx {
+            let cx = plan.cx0 + plan.step_x * i.to_f32()
+            if !axis_center_inside(cx, src_w) { continue }
+            let xsum = x_wsum[i]
+            if xsum <= 0.0 { continue }
             let x = x0 + i
-            let ta = xt.off[i]
-            let tb = xt.off[i + 1u64]
-            let sr = 0.0f32
-            let sg = 0.0f32
-            let sb = 0.0f32
-            for t in ta..tb {
-                let wt = xt.weight[t]
-                let base = xt.idx[t] * 4u64
-                sr = sr + temp[base].to_f32() * wt
-                sg = sg + temp[base + 1u64].to_f32() * wt
-                sb = sb + temp[base + 2u64].to_f32() * wt
+            let sr = 0.0f64
+            let sg = 0.0f64
+            let sb = 0.0f64
+            let xcount = axis_count(xt, i)
+            for tx in 0..xcount {
+                let wt = axis_weight(xt, i, tx).to_f64()
+                let base = axis_index(xt, i, tx) * 4u64
+                sr = sr + temp[base].to_f64() * wt
+                sg = sg + temp[base + 1u64].to_f64() * wt
+                sb = sb + temp[base + 2u64].to_f64() * wt
             }
-            let a = (255.0 * x_wsum[i] * ysum).round().clamp(0.0, 255.0).to_u8()
-            if a != 0u8 {
-                let cov = if clip.is_empty() {
-                    alpha_scale
-                } else {
-                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
-                }
-                if cov > 0.0 {
-                    blend_at(
-                        mut canvas, x, y,
-                        Rgba {
-                            r: sr.round().clamp(0.0, 255.0).to_u8(),
-                            g: sg.round().clamp(0.0, 255.0).to_u8(),
-                            b: sb.round().clamp(0.0, 255.0).to_u8(),
-                            a,
-                        },
-                        cov,
-                    )
-                }
+            let cov = if clip.is_empty() {
+                alpha_scale
+            } else {
+                (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+            }
+            if cov > 0.0 {
+                let inv_x = 1.0f64 / xsum.to_f64()
+                let r = (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
+                let g = (sg * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
+                let b = (sb * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
+                blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
             }
         }
     }
 }
 
-fn sample_rgba_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u8, u8, u8) {
+struct BilinearTap {
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    w00: f32,
+    w10: f32,
+    w01: f32,
+    w11: f32,
+}
+
+fn bilinear_tap(cx: f32, cy: f32, w: u64, h: u64) -> BilinearTap {
     let max_x = (w - 1u64).to_f32()
     let max_y = (h - 1u64).to_f32()
     let fx = cx.max(0.0).min(max_x)
@@ -1133,26 +1227,41 @@ fn sample_rgba_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u
     let y1i = if y0i + 1u64 >= h { h - 1u64 } else { y0i + 1u64 }
     let tx = fx - x0i.to_f32()
     let ty = fy - y0i.to_f32()
-    let w00 = (1.0 - tx) * (1.0 - ty)
-    let w10 = tx * (1.0 - ty)
-    let w01 = (1.0 - tx) * ty
-    let w11 = tx * ty
-    let i00 = (y0i * w + x0i) * 4u64
-    let i10 = (y0i * w + x1i) * 4u64
-    let i01 = (y1i * w + x0i) * 4u64
-    let i11 = (y1i * w + x1i) * 4u64
-    let out = (0u8, 0u8, 0u8, 0u8)
-    let ch0 = plane[i00].to_f32() * w00 + plane[i10].to_f32() * w10 + plane[i01].to_f32() * w01 + plane[i11].to_f32() * w11
-    let ch1 = plane[i00 + 1u64].to_f32() * w00 + plane[i10 + 1u64].to_f32() * w10 + plane[i01 + 1u64].to_f32() * w01 + plane[i11 + 1u64].to_f32() * w11
-    let ch2 = plane[i00 + 2u64].to_f32() * w00 + plane[i10 + 2u64].to_f32() * w10 + plane[i01 + 2u64].to_f32() * w01 + plane[i11 + 2u64].to_f32() * w11
-    let ch3 = plane[i00 + 3u64].to_f32() * w00 + plane[i10 + 3u64].to_f32() * w10 + plane[i01 + 3u64].to_f32() * w01 + plane[i11 + 3u64].to_f32() * w11
-    out = (
-        ch0.round().clamp(0.0, 255.0).to_u8(),
-        ch1.round().clamp(0.0, 255.0).to_u8(),
-        ch2.round().clamp(0.0, 255.0).to_u8(),
-        ch3.round().clamp(0.0, 255.0).to_u8(),
+    BilinearTap {
+        x0: x0i,
+        x1: x1i,
+        y0: y0i,
+        y1: y1i,
+        w00: (1.0 - tx) * (1.0 - ty),
+        w10: tx * (1.0 - ty),
+        w01: (1.0 - tx) * ty,
+        w11: tx * ty,
+    }
+}
+
+fn bilinear_mix(p00: Rgba, p10: Rgba, p01: Rgba, p11: Rgba, t: BilinearTap) -> Rgba {
+    Rgba {
+        r: (p00.r.to_f32() * t.w00 + p10.r.to_f32() * t.w10 + p01.r.to_f32() * t.w01 + p11.r.to_f32() * t.w11).round().clamp(0.0, 255.0).to_u8(),
+        g: (p00.g.to_f32() * t.w00 + p10.g.to_f32() * t.w10 + p01.g.to_f32() * t.w01 + p11.g.to_f32() * t.w11).round().clamp(0.0, 255.0).to_u8(),
+        b: (p00.b.to_f32() * t.w00 + p10.b.to_f32() * t.w10 + p01.b.to_f32() * t.w01 + p11.b.to_f32() * t.w11).round().clamp(0.0, 255.0).to_u8(),
+        a: (p00.a.to_f32() * t.w00 + p10.a.to_f32() * t.w10 + p01.a.to_f32() * t.w01 + p11.a.to_f32() * t.w11).round().clamp(0.0, 255.0).to_u8(),
+    }
+}
+
+fn sample_rgba_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u8, u8, u8) {
+    let t = bilinear_tap(cx, cy, w, h)
+    let i00 = (t.y0 * w + t.x0) * 4u64
+    let i10 = (t.y0 * w + t.x1) * 4u64
+    let i01 = (t.y1 * w + t.x0) * 4u64
+    let i11 = (t.y1 * w + t.x1) * 4u64
+    let out = bilinear_mix(
+        Rgba { r: plane[i00], g: plane[i00 + 1u64], b: plane[i00 + 2u64], a: plane[i00 + 3u64] },
+        Rgba { r: plane[i10], g: plane[i10 + 1u64], b: plane[i10 + 2u64], a: plane[i10 + 3u64] },
+        Rgba { r: plane[i01], g: plane[i01 + 1u64], b: plane[i01 + 2u64], a: plane[i01 + 3u64] },
+        Rgba { r: plane[i11], g: plane[i11 + 1u64], b: plane[i11 + 2u64], a: plane[i11 + 3u64] },
+        t,
     )
-    out
+    (out.r, out.g, out.b, out.a)
 }
 
 fn draw_image_affine(
@@ -1212,30 +1321,14 @@ fn draw_image_affine(
 }
 
 fn sample_image_bilinear(img: ImageData, fill: Rgba, cx: f32, cy: f32) -> Rgba {
-    let w = img.width
-    let h = img.height
-    let fx = cx.max(0.0).min((w - 1u64).to_f32())
-    let fy = cy.max(0.0).min((h - 1u64).to_f32())
-    let x0i = fx.floor().to_u64()
-    let y0i = fy.floor().to_u64()
-    let x1i = if x0i + 1u64 >= w { w - 1u64 } else { x0i + 1u64 }
-    let y1i = if y0i + 1u64 >= h { h - 1u64 } else { y0i + 1u64 }
-    let tx = fx - x0i.to_f32()
-    let ty = fy - y0i.to_f32()
-    let w00 = (1.0 - tx) * (1.0 - ty)
-    let w10 = tx * (1.0 - ty)
-    let w01 = (1.0 - tx) * ty
-    let w11 = tx * ty
-    let p00 = img.rgba_at(y0i, x0i, fill)
-    let p10 = img.rgba_at(y0i, x1i, fill)
-    let p01 = img.rgba_at(y1i, x0i, fill)
-    let p11 = img.rgba_at(y1i, x1i, fill)
-    Rgba {
-        r: (p00.r.to_f32() * w00 + p10.r.to_f32() * w10 + p01.r.to_f32() * w01 + p11.r.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
-        g: (p00.g.to_f32() * w00 + p10.g.to_f32() * w10 + p01.g.to_f32() * w01 + p11.g.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
-        b: (p00.b.to_f32() * w00 + p10.b.to_f32() * w10 + p01.b.to_f32() * w01 + p11.b.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
-        a: (p00.a.to_f32() * w00 + p10.a.to_f32() * w10 + p01.a.to_f32() * w01 + p11.a.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
-    }
+    let t = bilinear_tap(cx, cy, img.width, img.height)
+    bilinear_mix(
+        img.rgba_at(t.y0, t.x0, fill),
+        img.rgba_at(t.y0, t.x1, fill),
+        img.rgba_at(t.y1, t.x0, fill),
+        img.rgba_at(t.y1, t.x1, fill),
+        t,
+    )
 }
 
 fn draw_image_affine_direct(
@@ -1322,30 +1415,37 @@ fn draw_image_axis_direct(
     let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
     for j in 0..n_dy {
+        let cy = plan.cy0 + plan.step_y * j.to_f32()
+        if !axis_center_inside(cy, src_h) { continue }
+        let ysum = axis_wsum(yt, j)
+        if ysum <= 0.0 { continue }
         let y = y0 + j
-        let ya = yt.off[j]
-        let yb = yt.off[j + 1u64]
+        let ycount = axis_count(yt, j)
         for i in 0..n_dx {
+            let cx = plan.cx0 + plan.step_x * i.to_f32()
+            if !axis_center_inside(cx, src_w) { continue }
+            let xsum = axis_wsum(xt, i)
+            if xsum <= 0.0 { continue }
             let x = x0 + i
-            let xa = xt.off[i]
-            let xb = xt.off[i + 1u64]
-            let sr = 0.0f32
-            let sg = 0.0f32
-            let sb = 0.0f32
-            let sa = 0.0f32
-            for ty in ya..yb {
-                let wy = yt.weight[ty]
-                let sy = yt.idx[ty]
-                for tx in xa..xb {
-                    let wt = wy * xt.weight[tx]
-                    let p = img.rgba_at(sy, xt.idx[tx], fill)
-                    sr = sr + p.r.to_f32() * wt
-                    sg = sg + p.g.to_f32() * wt
-                    sb = sb + p.b.to_f32() * wt
-                    sa = sa + p.a.to_f32() * wt
+            let sr = 0.0f64
+            let sg = 0.0f64
+            let sb = 0.0f64
+            let sa = 0.0f64
+            let xcount = axis_count(xt, i)
+            for ty in 0..ycount {
+                let wy = axis_weight(yt, j, ty).to_f64()
+                let sy = axis_index(yt, j, ty)
+                for tx in 0..xcount {
+                    let wt = wy * axis_weight(xt, i, tx).to_f64()
+                    let p = img.rgba_at(sy, axis_index(xt, i, tx), fill)
+                    sr = sr + p.r.to_f64() * wt
+                    sg = sg + p.g.to_f64() * wt
+                    sb = sb + p.b.to_f64() * wt
+                    sa = sa + p.a.to_f64() * wt
                 }
             }
-            let a = sa.round().clamp(0.0, 255.0).to_u8()
+            let inv_total = 1.0f64 / (xsum.to_f64() * ysum.to_f64())
+            let a = (sa * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8()
             if a == 0u8 { continue }
             let cov = if clip.is_empty() {
                 alpha_scale
@@ -1356,9 +1456,9 @@ fn draw_image_axis_direct(
                 blend_at(
                     mut canvas, x, y,
                     Rgba {
-                        r: sr.round().clamp(0.0, 255.0).to_u8(),
-                        g: sg.round().clamp(0.0, 255.0).to_u8(),
-                        b: sb.round().clamp(0.0, 255.0).to_u8(),
+                        r: (sr * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8(),
+                        g: (sg * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8(),
+                        b: (sb * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8(),
                         a,
                     },
                     cov,
