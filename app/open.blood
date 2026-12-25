@@ -104,6 +104,7 @@ pub fn Screen.open_picker(mut s: Screen) {
     s.open_dir = ""
     s.open_entries = Vec.new<OpenEntry>()
     s.open_selected = 0u64
+    s.list_follow = true
     s.open_error = .None
     s.open_file_request = .None
     s.open_list_request = .Some(".")
@@ -117,6 +118,7 @@ pub fn Screen.close_picker(mut s: Screen) {
     s.open_dir = ""
     s.open_entries = Vec.new<OpenEntry>()
     s.open_selected = 0u64
+    s.list_follow = true
     s.open_error = .None
     s.open_list_request = .None
     s.open_file_request = .None
@@ -129,6 +131,7 @@ pub fn Screen.finish_open_listing(mut s: Screen, dir: str, move entries: Vec<Ope
     s.open_dir = dir.clone()
     s.open_entries = entries
     s.open_selected = 0u64
+    s.list_follow = true
     s.open_error = .None
     s.dirty = true
 }
@@ -145,6 +148,7 @@ pub fn Screen.move_open(mut s: Screen, delta: i64) {
     let next = move_open_selection(s.open_selected, s.open_entries.len(), delta)
     if next != s.open_selected {
         s.open_selected = next
+        s.list_follow = true
         s.dirty = true
     }
 }

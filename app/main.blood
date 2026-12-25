@@ -99,6 +99,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
                 screen.sync_continuous(top, window)
             }
         }
+        follow_list_selection(mut scene, mut screen)
         let dirty = screen.take_dirty()
         if dirty || resized {
             if screen.page_count() > 0u64 {

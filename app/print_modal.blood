@@ -33,6 +33,8 @@ fn print_to_changed(move change: ui.FieldChange) -> Msg {
     Msg.PrintToChanged { change: move change }
 }
 
+const PRINT_FIELD_H: f32 = 26.0
+
 fn print_field_style(mut v: ui.View<Msg>, t: Tokens, key: str) -> ui.StyleId {
     v.style(ui.Style {
         font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
@@ -41,7 +43,7 @@ fn print_field_style(mut v: ui.View<Msg>, t: Tokens, key: str) -> ui.StyleId {
         border_w: 1.0,
         border: .Some(t.line),
         radius: 6.0,
-        pad: ui.Insets.xy(6.0, 0.0),
+        pad: line_insets(6.0, PRINT_FIELD_H, SMALL_LINE_H),
         focus_for: v.scope_id().child(key),
     })
 }
@@ -334,7 +336,7 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                                 let from_st = print_field_style(mut v, t, "print_from_input")
                                 v.text_field("print_from_input", t.lang.pick("De", "From"), s.print_from, ui.FieldSpec {
                                     w: ui.Sizing.Fixed { pt: 48.0 },
-                                    h: ui.Sizing.Fixed { pt: 26.0 },
+                                    h: ui.Sizing.Fixed { pt: PRINT_FIELD_H },
                                     style: from_st,
                                 }, print_from_changed)
                                 v.text("print_to_label", t.lang.pick("até", "to"), v.style(ui.Style {
@@ -344,7 +346,7 @@ fn print_modal(mut v: ui.View<Msg>, s: Screen) {
                                 let to_st = print_field_style(mut v, t, "print_to_input")
                                 v.text_field("print_to_input", t.lang.pick("Até", "To"), s.print_to, ui.FieldSpec {
                                     w: ui.Sizing.Fixed { pt: 48.0 },
-                                    h: ui.Sizing.Fixed { pt: 26.0 },
+                                    h: ui.Sizing.Fixed { pt: PRINT_FIELD_H },
                                     style: to_st,
                                 }, print_to_changed)
                                 v.spacer("print_custom_push", .Fill, .Fixed(1.0))

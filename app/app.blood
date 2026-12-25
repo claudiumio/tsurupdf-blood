@@ -36,6 +36,17 @@ const THUMB_SHEET_W: f32 = 132.0
 const THUMB_SHEET_H: f32 = 172.0
 const CONFIRM_W: f32 = 440.0
 const PALETTE_W: f32 = 500.0
+const PALETTE_PANEL_PAD: f32 = 16.0
+const PALETTE_ROW_PAD_X: f32 = 10.0
+const PALETTE_ROW_GAP: f32 = 10.0
+const PALETTE_DETAIL_MAX_W: f32 = 200.0
+const OPEN_PANEL_PAD: f32 = 20.0
+const OPEN_ROW_PAD_X: f32 = 10.0
+pub const PALETTE_ROW_H: f32 = 34.0
+pub const LIST_GAP: f32 = 2.0
+const PALETTE_LIST_H: f32 = 8.0 * PALETTE_ROW_H + 7.0 * LIST_GAP
+const FIELD_H: f32 = 32.0
+const SEARCH_FIELD_H: f32 = 24.0
 const SETTINGS_W: f32 = 448.0
 const SETTINGS_BODY_H: f32 = 430.0
 const UPDATE_BADGE_PT: f32 = 12.0
@@ -256,6 +267,7 @@ pub struct Screen {
     palette_open: bool
     palette_field: ui.TextField
     palette_selected: u64
+    list_follow: bool
     palette_cache_key: str
     palette_cache_items: Vec<PaletteItem>
     settings_open: bool
@@ -393,6 +405,7 @@ pub fn Screen.new(
         palette_open: false,
         palette_field: ui.TextField {},
         palette_selected: 0u64,
+        list_follow: false,
         palette_cache_key: "",
         palette_cache_items: Vec.new<PaletteItem>(),
         settings_open: false,
@@ -807,6 +820,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.palette_open {
                 let _ = s.palette_field.apply_change(change)
                 s.palette_selected = 0u64
+                s.list_follow = true
                 s.refresh_palette()
             }
         },
@@ -1305,6 +1319,7 @@ pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     s.palette_open = true
     s.palette_field.set("")
     s.palette_selected = 0u64
+    s.list_follow = true
     s.refresh_palette()
     cmds.focus(ui.key("window").child("palette_overlay").child("palette_center").child("palette_panel").child("palette_input"))
 }
@@ -1323,6 +1338,7 @@ pub fn Screen.move_palette(mut s: Screen, delta: i64) {
     if !s.palette_open { return }
     let items = s.palette_items()
     s.palette_selected = palette_step(s.palette_selected, items.len(), delta)
+    s.list_follow = true
     s.dirty = true
 }
 
@@ -2141,6 +2157,7 @@ fn search_pill(mut v: ui.View<Msg>, s: Screen) {
         border_w: 1.0,
         border: .Some(if s.find_open { t.accent } else { t.line }),
         radius: 999.0,
+        focus_for: v.scope_id().child("search_pill").child("find_input"),
     })
     v.row("search_pill", ui.Box {
         style: pill,
@@ -2156,12 +2173,11 @@ fn search_pill(mut v: ui.View<Msg>, s: Screen) {
             color: .Some(t.ink),
             bg: .Some(t.fill_1),
             radius: 999.0,
-            pad: ui.Insets.xy(2.0, 0.0),
-            focus_for: v.scope_id().child("find_input"),
+            pad: line_insets(2.0, SEARCH_FIELD_H, TEXT_LINE_H),
         })
         v.text_field("find_input", t.lang.pick("Buscar no documento", "Find in document"), s.find_field, ui.FieldSpec {
             w: ui.Sizing.Fixed { pt: SEARCH_W },
-            h: ui.Sizing.Fixed { pt: 24.0 },
+            h: ui.Sizing.Fixed { pt: SEARCH_FIELD_H },
             style: field_st,
         }, find_changed)
         let status = find_status(s.find_field.value, s.find_current, s.find_hits.len(), t.lang)
@@ -2681,7 +2697,7 @@ fn open_modal(mut v: ui.View<Msg>, s: Screen) {
                 border_w: 1.0
                 border: .Some(t.line_elevated)
                 radius: 12.0
-                pad: ui.Insets.all(20.0)
+                pad: ui.Insets.all(OPEN_PANEL_PAD)
                 shadow_blur: 24.0
                 shadow_dy: 8.0
                 shadow_alpha: 0.25
@@ -2897,12 +2913,12 @@ fn note_modal(mut v: ui.View<Msg>, s: Screen) {
                     border_w: 1.0,
                     border: .Some(t.accent),
                     radius: 6.0,
-                    pad: ui.Insets.xy(8.0, 0.0),
+                    pad: line_insets(8.0, FIELD_H, TEXT_LINE_H),
                     focus_for: v.scope_id().child("note_input"),
                 })
                 v.text_field("note_input", t.lang.pick("Escreva uma nota…", "Write a note…"), s.note_field, ui.FieldSpec {
                     w: ui.Sizing.Fill,
-                    h: ui.Sizing.Fixed { pt: 32.0 },
+                    h: ui.Sizing.Fixed { pt: FIELD_H },
                     style: field_st,
                 }, note_changed)
                 v.row("note_actions", ui.Box {
@@ -3433,7 +3449,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                 border_w: 1.0
                 border: .Some(t.line_elevated)
                 radius: 12.0
-                pad: ui.Insets.all(16.0)
+                pad: ui.Insets.all(PALETTE_PANEL_PAD)
                 shadow_blur: 24.0
                 shadow_dy: 8.0
                 shadow_alpha: 0.25
@@ -3453,12 +3469,12 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                     border_w: 1.0,
                     border: .Some(t.accent),
                     radius: 6.0,
-                    pad: ui.Insets.xy(8.0, 0.0),
+                    pad: line_insets(8.0, FIELD_H, TEXT_LINE_H),
                     focus_for: v.scope_id().child("palette_input"),
                 })
                 v.text_field("palette_input", t.lang.pick("Buscar comando, página, sumário, marcador ou texto…", "Search command, page, outline, bookmark or text…"), s.palette_field, ui.FieldSpec {
                     w: ui.Sizing.Fill,
-                    h: ui.Sizing.Fixed { pt: 32.0 },
+                    h: ui.Sizing.Fixed { pt: FIELD_H },
                     style: field_st,
                 }, palette_changed)
                 if count == 0u64 {
@@ -3472,7 +3488,7 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                     }
                 } else {
                     v.scroll("palette_list", ui.Box {
-                        w: .Fill, h: .Fixed(280.0), gap: 2.0,
+                        w: .Fill, h: .Fixed(PALETTE_LIST_H), gap: LIST_GAP,
                     }) { mut v =>
                         for i in 0..count {
                             let item = items[i]
@@ -3485,20 +3501,24 @@ fn palette_modal(mut v: ui.View<Msg>, s: Screen) {
                                     radius: 6.0,
                                 }),
                                 w: .Fill,
-                                h: .Fixed(34.0),
-                                pad: ui.Insets.xy(10.0, 0.0),
-                                gap: 10.0,
+                                h: .Fixed(PALETTE_ROW_H),
+                                pad: ui.Insets.xy(PALETTE_ROW_PAD_X, 0.0),
+                                gap: PALETTE_ROW_GAP,
                                 align: .Center,
                             }) { mut v =>
                                 v.on_click(Msg.PaletteActivate { index: i })
                                 v.describe(if active { ui.SELECTED } else { 0u8 }, item.label)
-                                v.text("palette_item_label", item.label, v.style(ui.Style {
-                                    font: ui.Font.sized(TEXT_PT, if active { FACE_SEMIBOLD } else { FACE_REGULAR }),
+                                let label_font = ui.Font.sized(TEXT_PT, if active { FACE_SEMIBOLD } else { FACE_REGULAR })
+                                let detail_font = ui.Font.sized(SMALL_PT, FACE_REGULAR)
+                                let detail_text = elide_text(mut v, item.detail, detail_font, PALETTE_DETAIL_MAX_W)
+                                let detail_w = v.measure_text(detail_text, detail_font)
+                                let label_text = elide_text(mut v, item.label, label_font, palette_row_inner_w() - PALETTE_ROW_GAP - detail_w)
+                                v.text_box("palette_item_label", label_text, .Fill, .Fixed(TEXT_LINE_H), v.style(ui.Style {
+                                    font: label_font,
                                     color: .Some(if active { t.accent } else { t.ink }),
                                 }))
-                                v.spacer("palette_item_push", .Fill, .Fixed(1.0))
-                                v.text("palette_item_detail", item.detail, v.style(ui.Style {
-                                    font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                                v.text("palette_item_detail", detail_text, v.style(ui.Style {
+                                    font: detail_font,
                                     color: .Some(t.muted),
                                 }))
                             }
@@ -3549,7 +3569,7 @@ fn open_list(mut v: ui.View<Msg>, s: Screen) {
     v.scroll("open_list", ui.Box {
         w: .Fill,
         h: .Fixed(OPEN_LIST_H),
-        gap: 2.0,
+        gap: LIST_GAP,
     }) { mut v =>
         for i in 0..count {
             open_row(mut v, t, s, i)
@@ -3570,13 +3590,15 @@ fn open_row(mut v: ui.View<Msg>, t: Tokens, s: Screen, index: u64) {
         style: style,
         w: .Fill,
         h: .Fixed(OPEN_ROW_H),
-        pad: ui.Insets.xy(10.0, 0.0),
+        pad: ui.Insets.xy(OPEN_ROW_PAD_X, 0.0),
         align: .Center,
         gap: 8.0,
     }) { mut v =>
         v.on_click(Msg.OpenChoose { index })
-        v.text("open_row_label", label, v.style(ui.Style {
-            font: ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR }),
+        let label_font = ui.Font.sized(TEXT_PT, if selected { FACE_SEMIBOLD } else { FACE_REGULAR })
+        let label_text = elide_text(mut v, label, label_font, open_row_inner_w())
+        v.text_box("open_row_label", label_text, .Fill, .Fixed(TEXT_LINE_H), v.style(ui.Style {
+            font: label_font,
             color: .Some(if selected { t.accent } else { t.ink }),
         }))
     }
