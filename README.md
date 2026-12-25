@@ -31,6 +31,7 @@ Clean-room rewrite covering reading, selection/search, marks and notes, saved co
 | `probe/` | Headless CLI for rendering (`probe <pdf> <png> [page] [zoom] [--fonts]`), text (`--text <page>`), find (`--find <query>`), outline (`--outline`), saving a highlighted copy (`--save`), and native checks (`--printers`, `--verify`, `--spool <printer>`, `--default-reader`). |
 | `scripts/install-linux-desktop.sh` | POC Linux user desktop entry installer (`~/.local/share/applications/tsurupdf.desktop`) with repo-root `Path`, escaped `Exec` and a foreign-entry overwrite guard (`--force` replaces). `scripts/test-install-linux-desktop.sh` covers the installer paths. |
 | `scripts/bundle-linux.sh` | Builds `tsuro.main` with `blood build app` and packs `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz` (`tsuro-app` launcher, `tsuro-app.bin`, `VERSION`, `libwgpu_native.so`, `assets/`, `samples/`). `scripts/test-bundle-linux.sh [path-to-tsuro-app]` checks the tarball and launches the extracted app on X11. |
+| `scripts/bundle-macos.sh` | Builds `tsuro.main` and `probe.main` with `blood build` and packs `dist/TsuruPDF Blood.app` plus `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg` (compiled `tsuro-app` launcher, `tsuro-app.bin`, `probe`, `Info.plist`, `TsuruPDF.icns`, `VERSION`, `libwgpu_native.dylib`, `assets/`, `samples/`). `scripts/test-bundle-macos.sh [path-to-app-bin] [path-to-probe] [path-to-dmg]` checks the DMG, ad-hoc signature, launcher and bundled probe. |
 | `assets/fonts/` | Inter Regular, Medium, SemiBold and Bold, with `OFL.txt`. |
 | `assets/icons/ori/` | Ori icon set (`*.svg`) and `catalog.tsv`. |
 | `assets/brand/` | TsuruPDF · Blood logos and `README.md`. |
@@ -45,6 +46,7 @@ Clean-room rewrite covering reading, selection/search, marks and notes, saved co
 - Runtime libraries for print/sign on Linux/macOS: CUPS (`libcups.so.2` / `libcups.2.dylib`) and OpenSSL `libcrypto` (3.x or compatible); both are loaded dynamically and absent libraries produce a graceful error. Windows print/sign is stubbed.
 - Blood dependencies `ui`, `ui.app`, `svg` and `pdf` (declared in `app/package.blood` and `sumi/package.blood`, locked in `package.lock`). `blood` fetches them on first use.
 - Linux UI builds also need Wayland/XCB/xkbcommon/dbus, FreeType, HarfBuzz and Fontconfig development headers, wgpu-native v29 headers in `/usr/local/include/webgpu` and `libwgpu_native.so` in `/usr/local/lib`; `scripts/bundle-linux.sh` copies that library into the tarball.
+- macOS packaging requires macOS arm64 with the Xcode Command Line Tools and wgpu-native v29's `libwgpu_native.dylib` in `/usr/local/lib` (headers in `/usr/local/include/webgpu`); `scripts/bundle-macos.sh` compiles the launcher and copies the dylib into `Contents/Frameworks`.
 
 ## Commands
 
@@ -59,6 +61,8 @@ blood build app -o tsuro-app      # build app entry tsuro.main -> ./tsuro-app
 ./tsuro-app                        # start the app
 ./scripts/bundle-linux.sh          # Linux tarball in dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz
 ./scripts/test-bundle-linux.sh     # test the tarball with ./tsuro-app (or pass a prebuilt binary)
+./scripts/bundle-macos.sh          # macOS .app and DMG in dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg
+./scripts/test-bundle-macos.sh     # test the DMG with ./tsuro-app and ./probe (or pass prebuilt binaries)
 ```
 
 `blood build tsuro.main -o tsuro-app` is equivalent to `blood build app -o tsuro-app`.
@@ -70,6 +74,15 @@ tar -xJf dist/TsuruPDF-blood-0.1.0-x86_64-unknown-linux-gnu.tar.xz
 cd TsuruPDF-blood-0.1.0
 ./tsuro-app samples/guia-folio.pdf
 ```
+
+The macOS DMG opens to `TsuruPDF Blood.app` and an `Applications` symlink; drag the app there. The app bundle ships a compiled `tsuro-app` launcher as `CFBundleExecutable` (LaunchServices rejects script executables), `tsuro-app.bin` in `Contents/MacOS`, `libwgpu_native.dylib` in `Contents/Frameworks`, and `assets/`, `samples/` and `VERSION` in `Contents/Resources`. The launcher changes into `Contents/Resources` before executing the binary so the relative `assets/` and `samples/` paths resolve; `Contents/MacOS/probe` can be run from that directory for headless checks:
+
+```sh
+cd "/Applications/TsuruPDF Blood.app/Contents/Resources"
+../MacOS/probe samples/guia-folio.pdf /tmp/out.png
+```
+
+The DMG is ad-hoc signed, not notarized: on first launch, right-click the app and choose Open. The macOS runner is headless, so packaging checks cover the DMG, signature, launcher path and bundled probe, not an on-screen window.
 
 **Run the binary from the repository root.** Fonts are loaded from `assets/fonts/Inter-*.ttf` and icons from `assets/icons/ori/<name>.svg` using paths relative to the repository root, not relative to the binary or to `app/`.
 
@@ -104,10 +117,10 @@ Release contract:
 
 | Channel | Tag | Assets |
 | --- | --- | --- |
-| Stable | `vX.Y.Z` | `TsuruPDF-blood-X.Y.Z-x86_64-unknown-linux-gnu.tar.xz`, `SHA256SUMS` |
-| Nightly (prerelease) | `vX.Y.(Z+1)-nightly.<yyyymmdd>.<run>` | `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-x86_64-unknown-linux-gnu.tar.xz`, `SHA256SUMS` |
+| Stable | `vX.Y.Z` | `TsuruPDF-blood-X.Y.Z-x86_64-unknown-linux-gnu.tar.xz`, `TsuruPDF-blood-X.Y.Z-aarch64-apple-darwin.dmg`, `SHA256SUMS` |
+| Nightly (prerelease) | `vX.Y.(Z+1)-nightly.<yyyymmdd>.<run>` | `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-x86_64-unknown-linux-gnu.tar.xz`, `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-aarch64-apple-darwin.dmg`, `SHA256SUMS` |
 
-`scripts/bundle-linux.sh` writes `VERSION` from `app/package.blood` and the installed app reports that version; `APP_VERSION` (`app/update.blood`) is the fallback when `VERSION` is missing, and a test keeps it equal to `app/package.blood`.
+`scripts/bundle-linux.sh` and `scripts/bundle-macos.sh` write `VERSION` from `app/package.blood` and the Linux installed app reports that version; `APP_VERSION` (`app/update.blood`) is the fallback when `VERSION` is missing, and a test keeps it equal to `app/package.blood`. The macOS `.app` records the same version in `Contents/Resources/VERSION` and `Info.plist`, and in-app updates remain Linux-only.
 
 ## Documentation
 

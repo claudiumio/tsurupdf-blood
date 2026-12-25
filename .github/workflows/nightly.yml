@@ -16,16 +16,26 @@ on:
         description: "Build only; keep the artifact in the run without publishing a release"
         type: boolean
         default: false
+  pull_request:
+    # PRs that touch the nightly workflow or the scripts it runs exercise the
+    # same build in dry-run: artifacts stay in the run, nothing is published.
+    paths:
+      - ".github/workflows/nightly.yml"
+      - "scripts/nightly-release.ts"
+      - "scripts/bundle-linux.sh"
+      - "scripts/bundle-macos.sh"
+      - "scripts/test-bundle-macos.sh"
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.event_name == 'pull_request' && 'dry-run' || 'channel' }}
   cancel-in-progress: false
 
 jobs:
   plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -52,7 +62,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' && 'true' || inputs.dry_run }}
           PAUSE_NIGHTLY: ${{ vars.PAUSE_NIGHTLY }}
         run: bun scripts/nightly-release.ts plan
 
@@ -146,8 +156,75 @@ jobs:
           path: dist/TsuruPDF-blood-*-x86_64-unknown-linux-gnu.tar.xz
           if-no-files-found: error
 
+  macos:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install wgpu-native v29
+        run: |
+          WGPU_SHA256="e3e3f6144f9b197b8199681e956391631cfc6d1cef057a1e8c5a1c6aedef5054"
+          curl -fsSL --max-time 180 -o wgpu-native.zip \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-macos-aarch64-release.zip
+          echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
+          unzip -q wgpu-native.zip -d wgpu-native
+          sudo cp -r wgpu-native/include/webgpu /usr/local/include/
+          sudo cp wgpu-native/lib/libwgpu_native.dylib /usr/local/lib/
+          test -f /usr/local/lib/libwgpu_native.dylib
+          test -f /usr/local/include/webgpu/webgpu.h
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
+
+      - name: Apply nightly version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bun scripts/nightly-release.ts apply --version "$VERSION"
+
+      - name: macOS DMG
+        run: ./scripts/bundle-macos.sh
+
+      - name: Test macOS bundle
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          DMG="dist/TsuruPDF-blood-$VERSION-aarch64-apple-darwin.dmg"
+          test -f "$DMG"
+          ./scripts/test-bundle-macos.sh \
+            "dist/TsuruPDF Blood.app/Contents/MacOS/tsuro-app.bin" \
+            "dist/TsuruPDF Blood.app/Contents/MacOS/probe" \
+            "$DMG"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-dmg
+          path: dist/TsuruPDF-blood-*-aarch64-apple-darwin.dmg
+          if-no-files-found: error
+
   publish:
-    needs: [plan, build]
+    needs: [plan, build, macos]
     if: >-
       needs.plan.outputs.run == 'true' &&
       needs.plan.outputs.dry_run != 'true' &&
@@ -166,6 +243,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: linux-tarball
+          path: dist
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-dmg
           path: dist
 
       - name: Check nightly order
@@ -188,8 +270,10 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          DMG="TsuruPDF-blood-$VERSION-aarch64-apple-darwin.dmg"
           test -f "dist/$TARBALL"
-          ( cd dist && sha256sum "$TARBALL" > SHA256SUMS && cat SHA256SUMS )
+          test -f "dist/$DMG"
+          ( cd dist && sha256sum "$TARBALL" "$DMG" > SHA256SUMS && cat SHA256SUMS )
           NOTES="$(mktemp)"
           SHORT="${SHA:0:7}"
           cat >"$NOTES" <<EOF
@@ -208,7 +292,7 @@ jobs:
             printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
               "$GITHUB_REPOSITORY" "$PREVIOUS_TAG" "$TAG" >>"$NOTES"
           fi
-          ASSETS=("dist/$TARBALL" dist/SHA256SUMS)
+          ASSETS=("dist/$TARBALL" "dist/$DMG" dist/SHA256SUMS)
           # A rerun of the same run_number lands on the same tag: update the
           # assets instead of recreating tag or release.
           if gh release view "$TAG" >/dev/null 2>&1; then

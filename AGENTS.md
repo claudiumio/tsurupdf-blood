@@ -22,6 +22,8 @@ Before proposing or implementing a change, ask: does this make reading, annotati
   - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification (including certificate clock checks), `tsuro_native_prefers_dark` for System theme detection (macOS `defaults`, Linux gsettings/GTK_THEME, `TSURO_OS_THEME` override), and `tsuro_native_set_default_reader` (Linux checks `tsurupdf.desktop` in XDG dirs and runs `xdg-mime` with a bounded wait; macOS reports manual Finder instructions; Windows opens `ms-settings:defaultapps`), `parse_release` for the `/releases/latest` redirect and `tsuro_native_sha256`/`tsuro_native_sha256_file` (the same `libcrypto`) for downloaded updates (the file variant streams 64 KiB chunks and returns the hex digest without buffering the whole file). The update processes (`curl`, `tar`) run from `app/update_io.blood`. Windows is otherwise a compiling stub with the registry AppsUseLightTheme probe and `shell32` for Settings. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
   - `probe/` — package `probe`. Headless CLI for render/text/find/outline/save plus `--printers`, `--verify`, `--spool <printer>` and `--default-reader` checks.
   - `scripts/install-linux-desktop.sh` — POC Linux user desktop entry installer for default-reader registration (repo-root `Path`, escaped `Exec`, foreign-entry guard with `--force`). `scripts/test-install-linux-desktop.sh` tests it.
+  - `scripts/bundle-linux.sh` — Linux x86_64 build (Blood `app`) packaged as `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz`; `scripts/test-bundle-linux.sh` tests the tarball and launcher.
+  - `scripts/bundle-macos.sh` — macOS arm64 build (`app` plus `probe`) packaged as `dist/TsuruPDF Blood.app` and `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg`, with a compiled C launcher as `CFBundleExecutable`, `libwgpu_native.dylib`, assets, samples and version. `scripts/test-bundle-macos.sh` tests the DMG, codesign, launcher and bundled probe.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
 - `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`).
@@ -39,6 +41,11 @@ blood check                        # typecheck and ownership
 blood test                         # tests in app, sumi, native and probe
 blood build app -o tsuro-app      # build tsuro.main -> ./tsuro-app
 ./tsuro-app                        # run the app
+blood build probe -o probe         # headless probe CLI -> ./probe
+./scripts/bundle-linux.sh          # Linux tarball in dist/
+./scripts/test-bundle-linux.sh     # test the Linux tarball with ./tsuro-app
+./scripts/bundle-macos.sh          # macOS .app and DMG in dist/ (macOS arm64, Xcode CLT)
+./scripts/test-bundle-macos.sh     # test the macOS DMG with ./tsuro-app and ./probe
 ```
 
 - **Run from the repository root.** `app/` loads `assets/fonts/Inter-*.ttf` and `assets/icons/ori/<name>.svg` relative to the working directory. Same for `samples/`.

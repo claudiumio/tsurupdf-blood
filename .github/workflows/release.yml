@@ -111,8 +111,65 @@ jobs:
           path: dist/TsuruPDF-blood-*-x86_64-unknown-linux-gnu.tar.xz
           if-no-files-found: error
 
-  publish:
+  macos:
     needs: build
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install wgpu-native v29
+        run: |
+          WGPU_SHA256="e3e3f6144f9b197b8199681e956391631cfc6d1cef057a1e8c5a1c6aedef5054"
+          curl -fsSL --max-time 180 -o wgpu-native.zip \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-macos-aarch64-release.zip
+          echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
+          unzip -q wgpu-native.zip -d wgpu-native
+          sudo cp -r wgpu-native/include/webgpu /usr/local/include/
+          sudo cp wgpu-native/lib/libwgpu_native.dylib /usr/local/lib/
+          test -f /usr/local/lib/libwgpu_native.dylib
+          test -f /usr/local/include/webgpu/webgpu.h
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
+
+      - name: macOS DMG
+        run: ./scripts/bundle-macos.sh
+
+      - name: Test macOS bundle
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          DMG="dist/TsuruPDF-blood-$VERSION-aarch64-apple-darwin.dmg"
+          test -f "$DMG"
+          ./scripts/test-bundle-macos.sh \
+            "dist/TsuruPDF Blood.app/Contents/MacOS/tsuro-app.bin" \
+            "dist/TsuruPDF Blood.app/Contents/MacOS/probe" \
+            "$DMG"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-dmg
+          path: dist/TsuruPDF-blood-*-aarch64-apple-darwin.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [build, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -123,14 +180,21 @@ jobs:
           name: linux-tarball
           path: dist
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-dmg
+          path: dist
+
       - name: SHA256SUMS
         shell: bash
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          DMG="TsuruPDF-blood-$VERSION-aarch64-apple-darwin.dmg"
           test -f "dist/$TARBALL"
-          ( cd dist && sha256sum "$TARBALL" > SHA256SUMS && cat SHA256SUMS )
+          test -f "dist/$DMG"
+          ( cd dist && sha256sum "$TARBALL" "$DMG" > SHA256SUMS && cat SHA256SUMS )
 
       - name: Publish release
         shell: bash
@@ -141,8 +205,10 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          DMG="TsuruPDF-blood-$VERSION-aarch64-apple-darwin.dmg"
           gh release create "$TAG" \
             --title "TsuruPDF Blood $TAG" \
             --generate-notes \
             "dist/$TARBALL" \
+            "dist/$DMG" \
             dist/SHA256SUMS
