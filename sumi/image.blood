@@ -136,7 +136,8 @@ fn pixel_alpha(img: ImageData, row: u64, col: u64) -> u8 {
     if img.alpha.len() > idx { img.alpha[idx] } else { 255u8 }
 }
 
-fn pixel_rgba(img: ImageData, row: u64, col: u64, fill: Rgba) -> Rgba {
+// Row-major straight-alpha RGBA8 sample; rgb is unassociated with alpha.
+pub fn ImageData.rgba_at(img: ImageData, row: u64, col: u64, fill: Rgba) -> Rgba {
     let stride = row_bytes(img)
     let opacity = pixel_alpha(img, row, col)
     match img.format {
@@ -172,7 +173,20 @@ fn pixel_rgba(img: ImageData, row: u64, col: u64, fill: Rgba) -> Rgba {
             Rgba.with_alpha(color, opacity)
         },
         .Indexed => {
-            let idx = packed_bits(img.samples, stride, row, col, img.index_bits)
+            let raw = packed_bits(img.samples, stride, row, col, img.index_bits)
+            let max_v = if img.index_bits == 0u64 || img.index_bits > 8u64 {
+                1.0f32
+            } else {
+                ((1u64 << img.index_bits.to_u8()) - 1u64).to_f32()
+            }
+            let denom = if max_v <= 0.0f32 { 1.0f32 } else { max_v }
+            let mapped = if img.decode.len() > 1u64 {
+                img.decode[0] + raw.to_f32() * (img.decode[1] - img.decode[0]) / denom
+            } else {
+                raw.to_f32()
+            }
+            let max_index = if img.palette.len() >= 3u64 { img.palette.len() / 3u64 - 1u64 } else { 0u64 }
+            let idx = mapped.max(0.0).min(max_index.to_f32()).floor().to_u64()
             let base = idx * 3u64
             let color = if base + 2u64 < img.palette.len() {
                 Rgba.rgb(img.palette[base], img.palette[base + 1u64], img.palette[base + 2u64])
@@ -190,15 +204,7 @@ pub fn ImageData.pixel_at(img: ImageData, u: f32, v: f32, fill: Rgba) -> Rgba {
     let row_raw = ((1.0 - v) * img.height.to_f32()).floor().to_u64()
     let col = if col_raw >= img.width { img.width - 1u64 } else { col_raw }
     let row = if row_raw >= img.height { img.height - 1u64 } else { row_raw }
-    pixel_rgba(img, row, col, fill)
-}
-
-fn push_premul(mut out: Vec<u8>, r: u8, g: u8, b: u8, a: u8) {
-    let aa = a.to_u32()
-    out.push(((r.to_u32() * aa + 127u32) / 255u32).to_u8())
-    out.push(((g.to_u32() * aa + 127u32) / 255u32).to_u8())
-    out.push(((b.to_u32() * aa + 127u32) / 255u32).to_u8())
-    out.push(a)
+    img.rgba_at(row, col, fill)
 }
 
 fn decode_is_identity(decode: [f32], components: u64) -> bool {
@@ -218,8 +224,10 @@ pub fn ImageData.opaque_direct(img: ImageData) -> bool {
     decode_is_identity(img.decode.view_of(), img.components())
 }
 
-// Row-major premultiplied RGBA8 plane, ready for filtered compositing.
-pub fn ImageData.premul_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
+// Row-major straight-alpha RGBA8 plane, ready for filtered compositing.
+// Empty when the image exceeds the plane memory cap; callers fall back to
+// sampling source pixels directly.
+pub fn ImageData.rgba_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
     if !img.valid() { return Vec.new<u8>() }
     let max_pixels = MAX_IMAGE_BYTES / 4u64
     if img.width > max_pixels { return Vec.new<u8>() }
@@ -233,15 +241,11 @@ pub fn ImageData.premul_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
         for row in 0..img.height {
             for col in 0..img.width {
                 let base = row * stride + col * 3u64
-                if alpha_same {
-                    let idx = row * img.width + col
-                    push_premul(mut out, img.samples[base], img.samples[base + 1u64], img.samples[base + 2u64], img.alpha[idx])
-                } else {
-                    out.push(img.samples[base])
-                    out.push(img.samples[base + 1u64])
-                    out.push(img.samples[base + 2u64])
-                    out.push(255u8)
-                }
+                let a = if alpha_same { img.alpha[row * img.width + col] } else { 255u8 }
+                out.push(img.samples[base])
+                out.push(img.samples[base + 1u64])
+                out.push(img.samples[base + 2u64])
+                out.push(a)
             }
         }
         return out
@@ -251,19 +255,22 @@ pub fn ImageData.premul_plane(img: ImageData, fill: Rgba) -> Vec<u8> {
             for col in 0..img.width {
                 let idx = row * img.width + col
                 let c = img.samples[idx]
-                if alpha_same {
-                    push_premul(mut out, c, c, c, img.alpha[idx])
-                } else {
-                    out.push(c); out.push(c); out.push(c); out.push(255u8)
-                }
+                let a = if alpha_same { img.alpha[idx] } else { 255u8 }
+                out.push(c)
+                out.push(c)
+                out.push(c)
+                out.push(a)
             }
         }
         return out
     }
     for row in 0..img.height {
         for col in 0..img.width {
-            let p = pixel_rgba(img, row, col, fill)
-            push_premul(mut out, p.r, p.g, p.b, p.a)
+            let p = img.rgba_at(row, col, fill)
+            out.push(p.r)
+            out.push(p.g)
+            out.push(p.b)
+            out.push(p.a)
         }
     }
     out

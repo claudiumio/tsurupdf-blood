@@ -89,26 +89,41 @@ pub fn ascii_hex_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
 }
 
 fn run_length_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
-    let out = Vec.new<u8>()
     let n = raw.len()
-    let i = 0u64
-    while i < n {
+    let (end_i, total) = loop (i: u64 = 0u64, total: u64 = 0u64) {
+        if i >= n { break (i, total) }
         let len = raw[i]
         i = i + 1u64
-        if len == 128u8 { break }
+        if len == 128u8 { break (i, total) }
         if len < 128u8 {
             let count = len.to_u64() + 1u64
             if i + count > n { fail .BadDecompress { msg: "RunLength: truncated run" } }
-            if out.len() + count > limit { fail .LimitExceeded { what: "stream decoded size" } }
-            for _ in 0..count { out.push(raw[i]); i = i + 1u64 }
-        } else {
-            if i >= n { fail .BadDecompress { msg: "RunLength: missing repeat byte" } }
-            let count = 257u64 - len.to_u64()
-            if out.len() + count > limit { fail .LimitExceeded { what: "stream decoded size" } }
-            let v = raw[i]
-            i = i + 1u64
-            for _ in 0..count { out.push(v) }
+            if total + count > limit { fail .LimitExceeded { what: "stream decoded size" } }
+            i = i + count
+            continue(i, total + count)
         }
+        if i >= n { fail .BadDecompress { msg: "RunLength: missing repeat byte" } }
+        let count = 257u64 - len.to_u64()
+        if total + count > limit { fail .LimitExceeded { what: "stream decoded size" } }
+        i = i + 1u64
+        continue(i, total + count)
+    }
+    let out = Vec.with_capacity<u8>(total)
+    loop (i: u64 = 0u64) {
+        if i >= end_i { break 0u64 }
+        let len = raw[i]
+        i = i + 1u64
+        if len == 128u8 { break 0u64 }
+        if len < 128u8 {
+            let count = len.to_u64() + 1u64
+            for _ in 0..count { out.push(raw[i]); i = i + 1u64 }
+            continue(i)
+        }
+        let count = 257u64 - len.to_u64()
+        let v = raw[i]
+        i = i + 1u64
+        for _ in 0..count { out.push(v) }
+        continue(i)
     }
     out
 }

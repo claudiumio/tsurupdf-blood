@@ -551,14 +551,25 @@ fn color_space_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<Im
     space_of_obj(data, mut doc, id)?
 }
 
-fn decode_array(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, components: u64) -> Vec<f32> fails { pdf.Error } {
+fn indexed_default_decode(bits: u64) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    out.push(0.0f32)
+    let max_v = if bits == 0u64 || bits > 8u64 { 1u64 } else { (1u64 << bits.to_u8()) - 1u64 }
+    out.push(max_v.to_f32())
+    out
+}
+
+fn decode_array(
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, components: u64, indexed_bits: u64,
+) -> Vec<f32> fails { pdf.Error } {
+    let default = if indexed_bits == 0u64 { default_decode(components) } else { indexed_default_decode(indexed_bits) }
     let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Decode") else {
-        return default_decode(components)
+        return default
     }
     let nums = read_numbers(data, mut doc, id, components * 2u64)?
     match nums {
         .Some(v) => v,
-        .None => default_decode(components),
+        .None => default,
     }
 }
 
@@ -572,8 +583,9 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     let bpc = int_field(data, mut doc, soft.dict, "BitsPerComponent", 8i64)?
     if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 { return empty }
     let bits = bpc.to_u64()
+    let .Some(pixels) = checked_image_samples(width, height, 1u64) else { return empty }
     let .Some(total) = checked_packed_bytes(width, height, 1u64, bits) else { return empty }
-    let decode = decode_array(data, mut doc, soft.dict, 1u64)?
+    let decode = decode_array(data, mut doc, soft.dict, 1u64, 0u64)?
     let raw = data[soft.start..(soft.start + soft.len)]
     let decoded = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
     let stride = (width * bits + 7u64) / 8u64
@@ -581,7 +593,14 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
     let lo = decode[0]
     let hi = decode[1]
-    let out = Vec.new<u8>()
+    if bits == 8u64 {
+        for i in 0..pixels {
+            let unit = decoded[i].to_f32() / max_v
+            decoded[i] = unit_byte((lo + unit * (hi - lo)).clamp(0.0, 1.0))
+        }
+        return decoded
+    }
+    let out = Vec.with_capacity<u8>(pixels)
     for row in 0..height {
         for col in 0..width {
             let sample = if bits == 16u64 {
@@ -681,14 +700,16 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
         let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 1i64)?
         if bpc != 1i64 { return .None }
         let .Some(_) = checked_packed_bytes(width, height, 1u64, 1u64) else { return .None }
-        let decode = decode_array(data, mut doc, dict, 1u64)?
+        let decode = decode_array(data, mut doc, dict, 1u64, 0u64)?
         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+        let interpolate = bool_field(data, mut doc, dict, "Interpolate")?
         let img = ImageData {
             width,
             height,
             format: .Mask,
             decode,
             samples: decoded,
+            interpolate,
         }
         if !img.valid() { return .None }
         return .Some(img)
@@ -708,15 +729,16 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     }
     let bits = bpc.to_u64()
     if format == .Indexed {
+        let .Some(_) = checked_image_samples(width, height, 1u64) else { return .None }
         let .Some(_) = checked_packed_bytes(width, height, 1u64, bits) else { return .None }
     } else {
         let .Some(_) = checked_image_samples(width, height, components) else { return .None }
         let .Some(_) = checked_packed_bytes(width, height, components, bits) else { return .None }
     }
-    let decode = decode_array(data, mut doc, dict, components)?
+    let decode = decode_array(data, mut doc, dict, components, if format == .Indexed { bits } else { 0u64 })?
     let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
     let samples = if format == .Indexed {
-        decoded.view_of().to_vec()
+        decoded
     } else {
         normalize_samples(decoded.view_of(), width, height, components, bits, decode.view_of())
     }
@@ -736,21 +758,6 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     }
     if !img.valid() { return .None }
     .Some(img)
-}
-
-fn blend_premul(mut canvas: Canvas, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8, coverage: f32) {
-    if x >= canvas.width || y >= canvas.height { return }
-    let cov = coverage.clamp(0.0, 1.0)
-    let sa = (a.to_f32() / 255.0) * cov
-    if sa <= 0.0 { return }
-    let i = (y * canvas.width + x) * 4u64
-    let keep = 1.0 - sa
-    canvas.rgba[i] = ((r.to_f32() * cov + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 1u64] = ((g.to_f32() * cov + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 2u64] = ((b.to_f32() * cov + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
-    let oa = sa + da * keep
-    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
 }
 
 @derive(Copy, Eq)
@@ -896,9 +903,10 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_premul(
+                    blend_at(
                         mut canvas, x, y,
-                        plane[base], plane[base + 1u64], plane[base + 2u64], a, cov,
+                        Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a },
+                        cov,
                     )
                 }
             }
@@ -956,12 +964,15 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_premul(
+                    blend_at(
                         mut canvas, x, y,
-                        sr.round().clamp(0.0, 255.0).to_u8(),
-                        sg.round().clamp(0.0, 255.0).to_u8(),
-                        sb.round().clamp(0.0, 255.0).to_u8(),
-                        a, cov,
+                        Rgba {
+                            r: sr.round().clamp(0.0, 255.0).to_u8(),
+                            g: sg.round().clamp(0.0, 255.0).to_u8(),
+                            b: sb.round().clamp(0.0, 255.0).to_u8(),
+                            a,
+                        },
+                        cov,
                     )
                 }
             }
@@ -1019,7 +1030,7 @@ fn draw_image_axis_opaque(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_premul(mut canvas, x, y, r, g, b, 255u8, cov)
+                    blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
                 }
             }
         }
@@ -1095,12 +1106,15 @@ fn draw_image_axis_opaque(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_premul(
+                    blend_at(
                         mut canvas, x, y,
-                        sr.round().clamp(0.0, 255.0).to_u8(),
-                        sg.round().clamp(0.0, 255.0).to_u8(),
-                        sb.round().clamp(0.0, 255.0).to_u8(),
-                        a, cov,
+                        Rgba {
+                            r: sr.round().clamp(0.0, 255.0).to_u8(),
+                            g: sg.round().clamp(0.0, 255.0).to_u8(),
+                            b: sb.round().clamp(0.0, 255.0).to_u8(),
+                            a,
+                        },
+                        cov,
                     )
                 }
             }
@@ -1108,7 +1122,7 @@ fn draw_image_axis_opaque(
     }
 }
 
-fn sample_premul_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u8, u8, u8) {
+fn sample_rgba_bilinear(plane: [u8], w: u64, h: u64, cx: f32, cy: f32) -> (u8, u8, u8, u8) {
     let max_x = (w - 1u64).to_f32()
     let max_y = (h - 1u64).to_f32()
     let fx = cx.max(0.0).min(max_x)
@@ -1173,24 +1187,182 @@ fn draw_image_affine(
             }
             if cov <= 0.0 { continue }
             if interp {
-                let (r, g, b, a) = sample_premul_bilinear(
+                let (r, g, b, a) = sample_rgba_bilinear(
                     plane, w, h,
                     q.x * wf - 0.5,
                     (1.0 - q.y) * hf - 0.5,
                 )
                 if a != 0u8 {
-                    blend_premul(mut canvas, x, y, r, g, b, a, cov)
+                    blend_at(mut canvas, x, y, Rgba { r, g, b, a }, cov)
                 }
             } else {
                 let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
                 let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
                 let base = (row * w + col) * 4u64
                 if plane[base + 3u64] != 0u8 {
-                    blend_premul(
+                    blend_at(
                         mut canvas, x, y,
-                        plane[base], plane[base + 1u64], plane[base + 2u64], plane[base + 3u64], cov,
+                        Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a: plane[base + 3u64] },
+                        cov,
                     )
                 }
+            }
+        }
+    }
+}
+
+fn sample_image_bilinear(img: ImageData, fill: Rgba, cx: f32, cy: f32) -> Rgba {
+    let w = img.width
+    let h = img.height
+    let fx = cx.max(0.0).min((w - 1u64).to_f32())
+    let fy = cy.max(0.0).min((h - 1u64).to_f32())
+    let x0i = fx.floor().to_u64()
+    let y0i = fy.floor().to_u64()
+    let x1i = if x0i + 1u64 >= w { w - 1u64 } else { x0i + 1u64 }
+    let y1i = if y0i + 1u64 >= h { h - 1u64 } else { y0i + 1u64 }
+    let tx = fx - x0i.to_f32()
+    let ty = fy - y0i.to_f32()
+    let w00 = (1.0 - tx) * (1.0 - ty)
+    let w10 = tx * (1.0 - ty)
+    let w01 = (1.0 - tx) * ty
+    let w11 = tx * ty
+    let p00 = img.rgba_at(y0i, x0i, fill)
+    let p10 = img.rgba_at(y0i, x1i, fill)
+    let p01 = img.rgba_at(y1i, x0i, fill)
+    let p11 = img.rgba_at(y1i, x1i, fill)
+    Rgba {
+        r: (p00.r.to_f32() * w00 + p10.r.to_f32() * w10 + p01.r.to_f32() * w01 + p11.r.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
+        g: (p00.g.to_f32() * w00 + p10.g.to_f32() * w10 + p01.g.to_f32() * w01 + p11.g.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
+        b: (p00.b.to_f32() * w00 + p10.b.to_f32() * w10 + p01.b.to_f32() * w01 + p11.b.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
+        a: (p00.a.to_f32() * w00 + p10.a.to_f32() * w10 + p01.a.to_f32() * w01 + p11.a.to_f32() * w11).round().clamp(0.0, 255.0).to_u8(),
+    }
+}
+
+fn draw_image_affine_direct(
+    mut canvas: Canvas,
+    clip: [u8],
+    img: ImageData,
+    fill: Rgba,
+    inv: Matrix,
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    alpha_scale: f32,
+) {
+    let wf = img.width.to_f32()
+    let hf = img.height.to_f32()
+    let sx_rot = (inv.a * inv.a + inv.c * inv.c).sqrt() * wf
+    let sy_rot = (inv.b * inv.b + inv.d * inv.d).sqrt() * hf
+    let huge_up = sx_rot <= 0.2500001 || sy_rot <= 0.2500001
+    let interp = img.interpolate || !huge_up
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            if q.x < 0.0 || q.x >= 1.0 || q.y < 0.0 || q.y >= 1.0 { continue }
+            let cov = if clip.is_empty() {
+                alpha_scale
+            } else {
+                (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+            }
+            if cov <= 0.0 { continue }
+            if interp {
+                let p = sample_image_bilinear(img, fill, q.x * wf - 0.5, (1.0 - q.y) * hf - 0.5)
+                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+            } else {
+                let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
+                let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
+                let p = img.rgba_at(row, col, fill)
+                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+            }
+        }
+    }
+}
+
+fn draw_image_axis_direct(
+    mut canvas: Canvas,
+    clip: [u8],
+    img: ImageData,
+    fill: Rgba,
+    m: Matrix,
+    inv: Matrix,
+    x0: u64,
+    x1: u64,
+    y0: u64,
+    y1: u64,
+    alpha_scale: f32,
+) {
+    let src_w = img.width
+    let src_h = img.height
+    let plan = axis_plan(img, m, inv, x0, y0)
+    let n_dx = x1 - x0
+    let n_dy = y1 - y0
+    if axis_aligned_1to1(plan) {
+        for j in 0..n_dy {
+            let y = y0 + j
+            let row_i = (plan.cy0 - 0.5 + plan.step_y * j.to_f32()).round().to_i64()
+            if row_i < 0i64 || row_i >= src_h.to_i64() { continue }
+            let row = row_i.to_u64()
+            for i in 0..n_dx {
+                let x = x0 + i
+                let col_i = (plan.cx0 - 0.5 + plan.step_x * i.to_f32()).round().to_i64()
+                if col_i < 0i64 || col_i >= src_w.to_i64() { continue }
+                let p = img.rgba_at(row, col_i.to_u64(), fill)
+                if p.a == 0u8 { continue }
+                let cov = if clip.is_empty() {
+                    alpha_scale
+                } else {
+                    (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+                }
+                if cov > 0.0 { blend_at(mut canvas, x, y, p, cov) }
+            }
+        }
+        return
+    }
+    let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
+    let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
+    for j in 0..n_dy {
+        let y = y0 + j
+        let ya = yt.off[j]
+        let yb = yt.off[j + 1u64]
+        for i in 0..n_dx {
+            let x = x0 + i
+            let xa = xt.off[i]
+            let xb = xt.off[i + 1u64]
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            let sa = 0.0f32
+            for ty in ya..yb {
+                let wy = yt.weight[ty]
+                let sy = yt.idx[ty]
+                for tx in xa..xb {
+                    let wt = wy * xt.weight[tx]
+                    let p = img.rgba_at(sy, xt.idx[tx], fill)
+                    sr = sr + p.r.to_f32() * wt
+                    sg = sg + p.g.to_f32() * wt
+                    sb = sb + p.b.to_f32() * wt
+                    sa = sa + p.a.to_f32() * wt
+                }
+            }
+            let a = sa.round().clamp(0.0, 255.0).to_u8()
+            if a == 0u8 { continue }
+            let cov = if clip.is_empty() {
+                alpha_scale
+            } else {
+                (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
+            }
+            if cov > 0.0 {
+                blend_at(
+                    mut canvas, x, y,
+                    Rgba {
+                        r: sr.round().clamp(0.0, 255.0).to_u8(),
+                        g: sg.round().clamp(0.0, 255.0).to_u8(),
+                        b: sb.round().clamp(0.0, 255.0).to_u8(),
+                        a,
+                    },
+                    cov,
+                )
             }
         }
     }
@@ -1222,8 +1394,15 @@ fn draw_image(mut canvas: Canvas, clip: [u8], img: ImageData, gs: GfxState, page
         draw_image_axis_opaque(mut canvas, clip, img, m, inv, x0, x1, y0, y1, alpha_scale)
         return
     }
-    let plane = img.premul_plane(gs.fill)
-    if plane.len() == 0u64 { return }
+    let plane = img.rgba_plane(gs.fill)
+    if plane.len() == 0u64 {
+        if axis_aligned {
+            draw_image_axis_direct(mut canvas, clip, img, gs.fill, m, inv, x0, x1, y0, y1, alpha_scale)
+        } else {
+            draw_image_affine_direct(mut canvas, clip, img, gs.fill, inv, x0, x1, y0, y1, alpha_scale)
+        }
+        return
+    }
     if axis_aligned {
         draw_image_axis(mut canvas, clip, img, plane.view_of(), m, inv, x0, x1, y0, y1, alpha_scale)
     } else {

@@ -140,7 +140,7 @@ test "indexed image maps 4-bit indices through palette" {
         width: 2u64,
         height: 1u64,
         format: .Indexed,
-        decode: default_decode(1u64),
+        decode: Vec.new<f32>(),
         samples,
         palette,
         index_bits: 4u64,
@@ -169,7 +169,7 @@ test "image alpha plane modulates pixel opacity" {
     assert p.r == 255u8 && p.g == 0u8 && p.a == 128u8
 }
 
-test "image premul plane multiplies rgb by alpha" {
+test "image rgba plane keeps rgb straight and carries alpha" {
     let samples = Vec.new<u8>()
     samples.push(255u8); samples.push(0u8); samples.push(0u8)
     let alpha = Vec.new<u8>()
@@ -182,9 +182,9 @@ test "image premul plane multiplies rgb by alpha" {
         samples,
         alpha,
     }
-    let plane = img.premul_plane(Rgba.rgb(0u8, 0u8, 0u8))
+    let plane = img.rgba_plane(Rgba.rgb(0u8, 0u8, 0u8))
     assert plane.len() == 4u64
-    assert plane[0] == 128u8 && plane[1] == 0u8 && plane[2] == 0u8 && plane[3] == 128u8
+    assert plane[0] == 255u8 && plane[1] == 0u8 && plane[2] == 0u8 && plane[3] == 128u8
 }
 
 test "image rejects overflowing dimensions" {
@@ -199,6 +199,6 @@ test "image rejects overflowing dimensions" {
         samples,
     }
     assert !img.valid()
-    let plane = img.premul_plane(Rgba.rgb(0u8, 0u8, 0u8))
+    let plane = img.rgba_plane(Rgba.rgb(0u8, 0u8, 0u8))
     assert plane.len() == 0u64
 }
