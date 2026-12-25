@@ -259,7 +259,7 @@ static HRESULT print_page(HDC dc, DEVMODEW *mode, PdfPage *page) {
 
     mode->dmFields |= DM_ORIENTATION;
     mode->dmOrientation = inches_w > inches_h ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
-    if (!ResetDCW(dc, mode)) return HRESULT_FROM_WIN32(GetLastError());
+    if (!ResetDCW(dc, mode)) return E_FAIL;
 
     double area_w = GetDeviceCaps(dc, HORZRES);
     double area_h = GetDeviceCaps(dc, VERTRES);
