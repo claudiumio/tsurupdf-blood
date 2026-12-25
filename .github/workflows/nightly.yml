@@ -1,0 +1,221 @@
+name: Nightly
+
+# Unstable channel: each half-hour tick and each merge on main pass through the
+# same gate, which publishes only after 6 h since the last nightly and when main
+# is ahead of it (~4 builds/day). Each build ships as a prerelease on its own tag
+# `v<version>-nightly.<date>.<run>`, never as `latest`; the stable release keeps
+# coming only from `release.yml` (tag `v*`).
+on:
+  schedule:
+    - cron: "8,38 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build only; keep the artifact in the run without publishing a release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      reason: ${{ steps.plan.outputs.reason }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      name: ${{ steps.plan.outputs.name }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Version, tag and gate
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PAUSE_NIGHTLY: ${{ vars.PAUSE_NIGHTLY }}
+        run: bun scripts/nightly-release.ts plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-20 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libdbus-1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev
+
+      - name: Install wgpu-native v29
+        run: |
+          WGPU_SHA256="cf614af80f23c6364a13f6569e7ae4ca7367ebf6062e3d3d6e80e205264636b4"
+          curl -fsSL --max-time 180 -o wgpu-native.zip \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
+          unzip -q wgpu-native.zip -d wgpu-native
+          sudo cp -r wgpu-native/include/webgpu /usr/local/include/
+          sudo cp wgpu-native/lib/libwgpu_native.so /usr/local/lib/
+          test -f /usr/local/lib/libwgpu_native.so
+          test -f /usr/local/include/webgpu/webgpu.h
+
+      - name: Configure clang wrapper
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cc"
+          cat > "$RUNNER_TEMP/cc/clang" <<'CC_EOF'
+          #!/bin/bash
+          args=()
+          for arg in "$@"; do
+            case "$arg" in
+              -fno-gnu-inline-asm|-fno-asm-blocks) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          exec /usr/bin/clang-20 "${args[@]}"
+          CC_EOF
+          chmod +x "$RUNNER_TEMP/cc/clang"
+          echo "BLOOD_CC=$RUNNER_TEMP/cc/clang" >> "$GITHUB_ENV"
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
+
+      # The nightly version enters only at packaging, after the tests: the
+      # `app version matches the package manifest` test expects APP_VERSION and
+      # app/package.blood to agree on the stable version.
+      - name: Apply nightly version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bun scripts/nightly-release.ts apply --version "$VERSION"
+
+      - name: Linux tarball
+        run: ./scripts/bundle-linux.sh
+
+      - name: Verify tarball
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          TARBALL="dist/TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          test -f "$TARBALL"
+          tar -tJf "$TARBALL" | grep -qE '^TsuruPDF-blood-.*/tsuro-app$'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-tarball
+          path: dist/TsuruPDF-blood-*-x86_64-unknown-linux-gnu.tar.xz
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      needs.plan.outputs.run == 'true' &&
+      needs.plan.outputs.dry_run != 'true' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-tarball
+          path: dist
+
+      - name: Check nightly order
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bun scripts/nightly-release.ts assert-order --tag "$TAG"
+
+      - name: Publish nightly
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NAME: ${{ needs.plan.outputs.name }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          test -f "dist/$TARBALL"
+          ( cd dist && sha256sum "$TARBALL" > SHA256SUMS && cat SHA256SUMS )
+          NOTES="$(mktemp)"
+          SHORT="${SHA:0:7}"
+          cat >"$NOTES" <<EOF
+          > [!WARNING]
+          > **Unstable build from main at ${SHORT}.** Nightly is a rolling
+          > prerelease for testing: it can be broken, receives no fixes, and is not
+          > supported. It never becomes the stable release — /releases/latest still
+          > points at the stable channel.
+          >
+          > **Build instável da main no commit ${SHORT}.** O nightly é uma
+          > prerelease rolante para teste: pode quebrar, não recebe correção e não tem
+          > suporte. Ele nunca vira a release estável — /releases/latest continua no
+          > canal estável.
+          EOF
+          if [ -n "$PREVIOUS_TAG" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$PREVIOUS_TAG" "$TAG" >>"$NOTES"
+          fi
+          ASSETS=("dist/$TARBALL" dist/SHA256SUMS)
+          # A rerun of the same run_number lands on the same tag: update the
+          # assets instead of recreating tag or release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --draft=false --title "$NAME" --notes-file "$NOTES" --prerelease --latest=false
+          else
+            gh release create "$TAG" --target "$SHA" --title "$NAME" \
+              --notes-file "$NOTES" --prerelease --draft --latest=false "${ASSETS[@]}"
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          fi

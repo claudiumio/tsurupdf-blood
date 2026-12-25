@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    # `!v*-nightly.*`: the unstable channel (nightly.yml) creates one tag per
+    # build and must not trigger the stable pipeline.
+    tags:
+      - "v*"
+      - "!v*-nightly.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' app/package.blood | head -n 1)"
+          test -n "$VERSION"
+          TAG="$GITHUB_REF_NAME"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid tag: $TAG"
+            exit 1
+          fi
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match app/package.blood ($VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-20 libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libdbus-1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev
+
+      - name: Install wgpu-native v29
+        run: |
+          WGPU_SHA256="cf614af80f23c6364a13f6569e7ae4ca7367ebf6062e3d3d6e80e205264636b4"
+          curl -fsSL --max-time 180 -o wgpu-native.zip \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
+          unzip -q wgpu-native.zip -d wgpu-native
+          sudo cp -r wgpu-native/include/webgpu /usr/local/include/
+          sudo cp wgpu-native/lib/libwgpu_native.so /usr/local/lib/
+          test -f /usr/local/lib/libwgpu_native.so
+          test -f /usr/local/include/webgpu/webgpu.h
+
+      - name: Configure clang wrapper
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cc"
+          cat > "$RUNNER_TEMP/cc/clang" <<'CC_EOF'
+          #!/bin/bash
+          args=()
+          for arg in "$@"; do
+            case "$arg" in
+              -fno-gnu-inline-asm|-fno-asm-blocks) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          exec /usr/bin/clang-20 "${args[@]}"
+          CC_EOF
+          chmod +x "$RUNNER_TEMP/cc/clang"
+          echo "BLOOD_CC=$RUNNER_TEMP/cc/clang" >> "$GITHUB_ENV"
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        env:
+          BLOOD_TEST_VM: "1"
+        run: blood test
+
+      - name: Linux tarball
+        run: ./scripts/bundle-linux.sh
+
+      - name: Verify tarball
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TARBALL="dist/TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          test -f "$TARBALL"
+          tar -tJf "$TARBALL" | grep -qE '^TsuruPDF-blood-.*/tsuro-app$'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-tarball
+          path: dist/TsuruPDF-blood-*-x86_64-unknown-linux-gnu.tar.xz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-tarball
+          path: dist
+
+      - name: SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          test -f "dist/$TARBALL"
+          ( cd dist && sha256sum "$TARBALL" > SHA256SUMS && cat SHA256SUMS )
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          TARBALL="TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
+          gh release create "$TAG" \
+            --title "TsuruPDF Blood $TAG" \
+            --generate-notes \
+            "dist/$TARBALL" \
+            dist/SHA256SUMS
