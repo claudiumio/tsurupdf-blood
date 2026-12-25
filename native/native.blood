@@ -213,7 +213,8 @@ pub fn parse_release(code: i32, url: str) -> ReleaseReply {
     .Failed
 }
 
-/// Lowercase hex SHA-256 through the system libcrypto; `.None` without it.
+/// Lowercase hex SHA-256 through the system crypto provider (OpenSSL libcrypto
+/// on Linux/macOS, Windows CNG on Windows); `.None` without it.
 pub fn sha256(data: [u8]) -> Option<str> needs { Native } {
     provide { std.mem.Arena } {
         let out: [u8] = std.slice.new<u8>(65u64, 0)
@@ -223,8 +224,8 @@ pub fn sha256(data: [u8]) -> Option<str> needs { Native } {
     }
 }
 
-/// Lowercase hex SHA-256 of a file streamed in blocks through libcrypto;
-/// `.None` when the file or libcrypto is unavailable.
+/// Lowercase hex SHA-256 of a file streamed in blocks through the system
+/// crypto provider; `.None` when the file or provider is unavailable.
 pub fn sha256_file(path: str) -> Option<str> needs { Native } {
     provide { std.mem.Arena } {
         let out: [u8] = std.slice.new<u8>(65u64, 0)

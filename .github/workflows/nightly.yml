@@ -151,7 +151,7 @@ jobs:
         run: |
           TARBALL="dist/TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
           test -f "$TARBALL"
-          tar -tJf "$TARBALL" | grep -qE '^TsuruPDF-blood-.*/tsuro-app$'
+          tar -tJf "$TARBALL" | grep -E '^TsuruPDF-blood-.*/tsuro-app$' >/dev/null
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

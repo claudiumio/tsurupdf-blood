@@ -27,6 +27,12 @@ Copy-Item (Join-Path $Root "assets\*") (Join-Path $WinDir "assets") -Recurse
 Copy-Item (Join-Path $Root "samples\*") (Join-Path $WinDir "samples") -Recurse
 [System.IO.File]::WriteAllText((Join-Path $WinDir "VERSION"), "$Version`n", [System.Text.UTF8Encoding]::new($false))
 
+$UninstallList = Get-ChildItem -Path $WinDir -Recurse -File | Sort-Object FullName | ForEach-Object {
+  $rel = $_.FullName.Substring($WinDir.Length + 1)
+  'Delete "$INSTDIR\' + $rel + '"'
+}
+[System.IO.File]::WriteAllLines((Join-Path $WinDir "uninstall-files.nsh"), $UninstallList, [System.Text.UTF8Encoding]::new($false))
+
 $Makensis = $null
 foreach ($candidate in @(
   "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
