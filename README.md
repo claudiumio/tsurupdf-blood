@@ -75,7 +75,7 @@ cd TsuruPDF-blood-0.1.0
 ./tsuro-app samples/guia-folio.pdf
 ```
 
-The macOS DMG opens to `TsuruPDF Blood.app` and an `Applications` symlink; drag the app there. The app bundle ships a compiled `tsuro-app` launcher as `CFBundleExecutable` (LaunchServices rejects script executables), `tsuro-app.bin` in `Contents/MacOS`, `libwgpu_native.dylib` in `Contents/Frameworks`, and `assets/`, `samples/` and `VERSION` in `Contents/Resources`. The launcher changes into `Contents/Resources` before executing the binary so the relative `assets/` and `samples/` paths resolve; `Contents/MacOS/probe` can be run from that directory for headless checks:
+The macOS DMG opens to `TsuruPDF Blood.app` and an `Applications` symlink; drag the app there. The app bundle ships a compiled `tsuro-app` launcher as `CFBundleExecutable` (LaunchServices rejects script executables), `tsuro-app.bin` in `Contents/MacOS`, `libwgpu_native.dylib` in `Contents/Frameworks`, and `assets/`, `samples/` and `VERSION` in `Contents/Resources`. The launcher resolves relative document arguments against the caller's directory, then changes into `Contents/Resources` before executing the binary so the relative `assets/` and `samples/` paths resolve. `Contents/MacOS/probe` can be run from that directory for headless checks:
 
 ```sh
 cd "/Applications/TsuruPDF Blood.app/Contents/Resources"
@@ -120,7 +120,7 @@ Release contract:
 | Stable | `vX.Y.Z` | `TsuruPDF-blood-X.Y.Z-x86_64-unknown-linux-gnu.tar.xz`, `TsuruPDF-blood-X.Y.Z-aarch64-apple-darwin.dmg`, `SHA256SUMS` |
 | Nightly (prerelease) | `vX.Y.(Z+1)-nightly.<yyyymmdd>.<run>` | `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-x86_64-unknown-linux-gnu.tar.xz`, `TsuruPDF-blood-X.Y.(Z+1)-nightly.<yyyymmdd>.<run>-aarch64-apple-darwin.dmg`, `SHA256SUMS` |
 
-`scripts/bundle-linux.sh` and `scripts/bundle-macos.sh` write `VERSION` from `app/package.blood` and the Linux installed app reports that version; `APP_VERSION` (`app/update.blood`) is the fallback when `VERSION` is missing, and a test keeps it equal to `app/package.blood`. The macOS `.app` records the same version in `Contents/Resources/VERSION` and `Info.plist`, and in-app updates remain Linux-only.
+`scripts/bundle-linux.sh` and `scripts/bundle-macos.sh` write `VERSION` from `app/package.blood`, and both the Linux tarball and the macOS `.app` report that version (`Contents/Resources/VERSION` and `Info.plist` on macOS); `APP_VERSION` (`app/update.blood`) is the fallback when `VERSION` is missing, and a test keeps it equal to `app/package.blood`. In-app updates remain Linux-only.
 
 ## Documentation
 
