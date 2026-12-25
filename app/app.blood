@@ -3283,6 +3283,10 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         }) { mut v =>
                             settings_text_button(mut v, t, "settings_forget", t.lang.pick("Esquecer diários de recuperação…", "Forget recovery journals…"), false, true, Msg.ForgetRecoveryAsk)
                         }
+                        v.text("settings_forget_hint", recovery_forget_hint(t.lang), v.style(ui.Style {
+                            font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                            color: .Some(t.muted),
+                        }))
                     }
                     if s.settings_note is .Some(note) {
                         v.text("settings_recovery_note", note, v.style(ui.Style {
@@ -3306,6 +3310,10 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                         settings_segment_button(mut v, t, "channel_stable", t.lang.pick("Estável", "Stable"), s.channel() == Channel.Stable, !busy, Msg.SetChannel { channel: Channel.Stable })
                         settings_segment_button(mut v, t, "channel_nightly", "Nightly", s.channel() == Channel.Nightly, !busy, Msg.SetChannel { channel: Channel.Nightly })
                     }
+                    v.text("settings_channel_hint", update_channel_hint(t.lang), v.style(ui.Style {
+                        font: ui.Font.sized(SMALL_PT, FACE_REGULAR),
+                        color: .Some(t.muted),
+                    }))
                     v.row("settings_update_row", ui.Box {
                         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
                     }) { mut v =>
