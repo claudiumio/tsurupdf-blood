@@ -103,7 +103,7 @@ jobs:
         run: |
           TARBALL="dist/TsuruPDF-blood-$VERSION-x86_64-unknown-linux-gnu.tar.xz"
           test -f "$TARBALL"
-          tar -tJf "$TARBALL" | grep -qE '^TsuruPDF-blood-.*/tsuro-app$'
+          tar -tJf "$TARBALL" | grep -E '^TsuruPDF-blood-.*/tsuro-app$' >/dev/null
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -131,6 +131,7 @@ jobs:
             https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-macos-aarch64-release.zip
           echo "$WGPU_SHA256  wgpu-native.zip" | sha256sum -c -
           unzip -q wgpu-native.zip -d wgpu-native
+          sudo mkdir -p /usr/local/lib /usr/local/include
           sudo cp -r wgpu-native/include/webgpu /usr/local/include/
           sudo cp wgpu-native/lib/libwgpu_native.dylib /usr/local/lib/
           test -f /usr/local/lib/libwgpu_native.dylib
