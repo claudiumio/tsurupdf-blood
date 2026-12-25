@@ -26,3 +26,12 @@ test "encrypted PDF gets its own open message in both languages" {
     assert open_error_text(Lang.Pt, sumi.OpenError.Encrypted).contains("criptografado")
     assert open_error_text(Lang.En, sumi.OpenError.Encrypted).contains("encrypted")
 }
+
+test "settings recovery and update channel hints localize in both languages" {
+    assert recovery_forget_hint(Lang.Pt).contains("diários") && recovery_forget_hint(Lang.Pt).contains("não estão abertos") && recovery_forget_hint(Lang.Pt).contains("reabrir")
+    assert recovery_forget_hint(Lang.En).contains("journals") && recovery_forget_hint(Lang.En).contains("not open") && recovery_forget_hint(Lang.En).contains("reopening")
+    assert update_channel_hint(Lang.Pt).contains("release") && update_channel_hint(Lang.Pt).contains("diários")
+    assert update_channel_hint(Lang.En).contains("release") && update_channel_hint(Lang.En).contains("daily")
+    assert recovery_forget_hint(Lang.Pt) != recovery_forget_hint(Lang.En)
+    assert update_channel_hint(Lang.Pt) != update_channel_hint(Lang.En)
+}

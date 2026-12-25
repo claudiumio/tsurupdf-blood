@@ -91,6 +91,20 @@ pub fn Screen.forget_recovery_confirm(mut s: Screen) {
     s.dirty = true
 }
 
+pub fn recovery_forget_hint(lang: Lang) -> str {
+    lang.pick(
+        "Apaga os diários de marcações e notas não salvas de documentos que não estão abertos. Esses diários permitem recuperar as alterações ao reabrir o documento.",
+        "Deletes unsaved mark and note journals for documents that are not open. These journals restore changes when reopening the document.",
+    )
+}
+
+pub fn update_channel_hint(lang: Lang) -> str {
+    lang.pick(
+        "Estável: versões de release; Nightly: builds automáticos diários.",
+        "Stable: release versions; Nightly: automatic daily builds.",
+    )
+}
+
 pub fn mark_color_selected(active: Option<MarkColor>, choice: Option<MarkColor>) -> bool {
     match active {
         .None => choice is .None,
