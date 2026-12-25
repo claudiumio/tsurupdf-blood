@@ -19,9 +19,11 @@ Before proposing or implementing a change, ask: does this make reading, annotati
 - **Workspace:** `workspace.blood` with members `app`, `sumi`, `probe` and `native`:
   - `app/` — package `tsuro`, entry `tsuro.main`. Desktop UI built on the Blood `ui`, `ui.app` and `svg` packages. Chrome and UI state live here; no PDF parsing.
   - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content, raster, text extraction/search, detached signature extraction and `/Sig` field detection (`sumi/sign.blood`) and print selection PDF assembly (`sumi/print.blood`) live here; no I/O.
-  - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification (including certificate clock checks), `tsuro_native_prefers_dark` for System theme detection (macOS `defaults`, Linux gsettings/GTK_THEME, `TSURO_OS_THEME` override), and `tsuro_native_set_default_reader` (Linux checks `tsurupdf.desktop` in XDG dirs and runs `xdg-mime` with a bounded wait; macOS reports manual Finder instructions; Windows opens `ms-settings:defaultapps`), `parse_release` for the `/releases/latest` redirect and `tsuro_native_sha256`/`tsuro_native_sha256_file` for downloaded updates (the file variant streams 64 KiB chunks and returns the hex digest without buffering the whole file; Linux/macOS use `libcrypto`, Windows uses CNG/BCrypt from the system `bcrypt` library). The update processes (`curl`, `tar`) run from `app/update_io.blood`. Windows otherwise remains a compiling stub for print/CMS with the registry AppsUseLightTheme probe, `shell32` for Settings and `bcrypt` for SHA-256. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
+  - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification (including certificate clock checks); on Windows list printers with winspool, rasterize the print PDF with `Windows.Data.Pdf` and print it with GDI, and verify CMS with CryptoAPI (`crypt32`), all OS components (C tests in `native/tests/windows_test.c`, run by the `windows-native` CI job); `tsuro_native_prefers_dark` for System theme detection (macOS `defaults`, Linux gsettings/GTK_THEME, `TSURO_OS_THEME` override), and `tsuro_native_set_default_reader` (Linux checks `tsurupdf.desktop` in XDG dirs and runs `xdg-mime` with a bounded wait; macOS reports manual Finder instructions; Windows opens `ms-settings:defaultapps`), `parse_release` for the `/releases/latest` redirect and `tsuro_native_sha256`/`tsuro_native_sha256_file` for downloaded updates (the file variant streams 64 KiB chunks and returns the hex digest without buffering the whole file; Linux/macOS use `libcrypto`, Windows uses CNG/BCrypt from the system `bcrypt` library). The update processes (`curl`, `tar`) run from `app/update_io.blood`. Windows also probes the registry AppsUseLightTheme and uses `shell32` for Settings. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
   - `probe/` — package `probe`. Headless CLI for render/text/find/outline/save plus `--printers`, `--verify`, `--spool <printer>` and `--default-reader` checks.
   - `scripts/install-linux-desktop.sh` — POC Linux user desktop entry installer for default-reader registration (repo-root `Path`, escaped `Exec`, foreign-entry guard with `--force`). `scripts/test-install-linux-desktop.sh` tests it.
+  - `scripts/bundle-linux.sh` — Linux x86_64 build (Blood `app`) packaged as `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz`; `scripts/test-bundle-linux.sh` tests the tarball and launcher.
+  - `scripts/bundle-macos.sh` — macOS arm64 build (`app` plus `probe`) packaged as `dist/TsuruPDF Blood.app` and `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg`, with a compiled C launcher as `CFBundleExecutable`, `libwgpu_native.dylib`, assets, samples and version. `scripts/test-bundle-macos.sh` tests the DMG, codesign, launcher and bundled probe.
   - `scripts/bundle-windows.ps1` — builds `blood build app` and a CurrentUser NSIS installer `dist/TsuruPDF-blood-{version}-x86_64-pc-windows-msvc-setup.exe` (`tsuro-app.exe`, `VERSION`, `assets/`, `samples/`; `scripts/windows/tsuro.nsi`). The Windows UI links the native D3D12/DirectWrite shell, so no external DLL is bundled. `scripts/test-bundle-windows.ps1` silently installs/uninstalls the installer, checks the installed window opens and runs `probe.exe`.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
@@ -40,7 +42,11 @@ blood check                        # typecheck and ownership
 blood test                         # tests in app, sumi, native and probe
 blood build app -o tsuro-app      # build tsuro.main -> ./tsuro-app
 ./tsuro-app                        # run the app
+blood build probe -o probe         # headless probe CLI -> ./probe
 ./scripts/bundle-linux.sh          # Linux tarball in dist/
+./scripts/test-bundle-linux.sh     # test the Linux tarball with ./tsuro-app
+./scripts/bundle-macos.sh          # macOS .app and DMG in dist/ (macOS arm64, Xcode CLT)
+./scripts/test-bundle-macos.sh     # test the macOS DMG with ./tsuro-app and ./probe
 ```
 
 On Windows (PowerShell; needs Visual Studio C++ Build Tools, LLVM `clang.exe`/`lld-link.exe` and NSIS):
@@ -82,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1
 - **Never reintroduce a web frontend.** The UI is native Blood (`app/` on the `ui` package): no HTML/CSS/JS frontend, no webview.
 - **Ask before adding dependencies** (a new `Dep` in `package.blood`) or changing `package.lock`.
 - **Never edit `.blood/`** (vendored packages) or `package.lock` by hand.
-- **Keep layers apart:** PDF parsing, geometry, rasterization and raw `/ByteRange` signature extraction belong in `sumi/`; UI chrome and UI state belong in `app/`; all FFI/C lives in `native/`. `app/` never calls `pdf.*` directly, and signatures verify through `tsuro.native`/OpenSSL, never hand-rolled crypto.
+- **Keep layers apart:** PDF parsing, geometry, rasterization and raw `/ByteRange` signature extraction belong in `sumi/`; UI chrome and UI state belong in `app/`; all FFI/C lives in `native/`. `app/` never calls `pdf.*` directly, and signatures verify through `tsuro.native` (OpenSSL, or CryptoAPI on Windows), never hand-rolled crypto.
 - **Never commit secrets, keys or tokens.**
 - **Never run destructive git commands** (`push --force`, `reset --hard`) without explicit approval.
 

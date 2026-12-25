@@ -132,6 +132,8 @@ test "return to stable checks stable and installs what it finds" {
 }
 
 test "the bundle VERSION file overrides the compiled fallback" {
+    assert version_dir("") == "."
+    assert version_dir("/opt/tsuro") == "/opt/tsuro"
     provide { std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("tsuro-version")?
         defer tmp.close_quiet()

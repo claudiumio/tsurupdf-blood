@@ -37,6 +37,22 @@ jobs:
       - name: Test nightly release script
         run: bun test scripts/nightly-release.test.ts
 
+  # The Blood app job below builds with Blood 0.0.22; this exercises the C
+  # bridge directly with the flags from native/package.blood.
+  windows-native:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test the Windows bridge
+        shell: bash
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror native/tests/windows_test.c -o windows_test.exe \
+            -ladvapi32 -lbcrypt -lcrypt32 -lgdi32 -lole32 -lruntimeobject -lshcore -lshell32 -lshlwapi \
+            -luser32 -luuid -lwindowscodecs -lwinspool
+          ./windows_test.exe
+
   macos:
     runs-on: macos-15
     steps:
