@@ -272,15 +272,22 @@ fn coverage_rows(width: u64, height: u64, subpaths: Vec<Subpath>, rule: FillRule
     }
 }
 
-fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
-    let dx = b.x - a.x
-    let dy = b.y - a.y
-    let len2 = dx * dx + dy * dy
-    if len2 <= 0.0 { return ((p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y)).sqrt() }
-    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
-    let cx = a.x + t * dx
-    let cy = a.y + t * dy
-    ((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy)).sqrt()
+@derive(Copy)
+struct Seg {
+    ax: f32,
+    ay: f32,
+    dx: f32,
+    dy: f32,
+    // 1 / length squared, or 0 for a point.
+    inv: f32,
+}
+
+// Squared distance from a point to the segment.
+fn dist2(s: Seg, x: f32, y: f32) -> f32 {
+    let t = (((x - s.ax) * s.dx + (y - s.ay) * s.dy) * s.inv).clamp(0.0, 1.0)
+    let ex = x - (s.ax + t * s.dx)
+    let ey = y - (s.ay + t * s.dy)
+    ex * ex + ey * ey
 }
 
 const STROKE_TILE: u64 = 16u64
@@ -296,11 +303,17 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
     stroke_clipped(mut canvas, subpaths, paint, width, unclipped.view_of())
 }
 
+@overflow(wrap)
 fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32, clip: [u8]) {
     let half = width.max(0.0) * 0.5
     if half <= 0.0 || canvas.width == 0u64 || canvas.height == 0u64 { return }
     let w = canvas.width.to_f32()
     let h = canvas.height.to_f32()
+    let half2 = half * half
+    let reach2 = (half + SAMPLE_REACH) * (half + SAMPLE_REACH)
+    // Negative when the stroke is too thin for any pixel to be wholly inside.
+    let core = half - SAMPLE_REACH
+    let core2 = if core >= 0.0 { core * core } else { -1.0 }
     let tiles_x = (canvas.width + STROKE_TILE - 1u64) / STROKE_TILE
     let tiles_y = (canvas.height + STROKE_TILE - 1u64) / STROKE_TILE
     let slots = Vec.new<i64>()
@@ -319,6 +332,14 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
             let x1f = (a.x.max(b.x) + half + 1.0).ceil().max(0.0).min(w)
             let y1f = (a.y.max(b.y) + half + 1.0).ceil().max(0.0).min(h)
             if x1f <= x0f || y1f <= y0f { continue }
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len2 = dx * dx + dy * dy
+            let seg = Seg { ax: a.x, ay: a.y, dx: dx, dy: dy, inv: if len2 > 0.0 { 1.0 / len2 } else { 0.0 } }
+            // A flat segment has no useful band: the whole box is already thin.
+            let steep = x1f - x0f > 32.0 && dy.abs() * 64.0 > dx.abs()
+            let lean = if steep { dx / dy } else { 0.0 }
+            let band = if steep { (half + SAMPLE_REACH) * (1.0 + lean * lean).sqrt() + 1.0 } else { w + a.x.abs() + b.x.abs() }
             let x0 = x0f.to_u64()
             let y0 = y0f.to_u64()
             let x1 = x1f.to_u64()
@@ -345,12 +366,16 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                     let ix1 = if x1 < tile_left + STROKE_TILE { x1 } else { tile_left + STROKE_TILE }
                     let iy1 = if y1 < tile_top + STROKE_TILE { y1 } else { tile_top + STROKE_TILE }
                     for y in iy0..iy1 {
-                        for x in ix0..ix1 {
+                        // Outside this band the center is farther than any sample can reach.
+                        let cx = a.x + (y.to_f32() + 0.5 - a.y) * lean
+                        let lx = (cx - band).floor().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
+                        let rx = (cx + band).ceil().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
+                        for x in lx..rx {
                             let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
                             if masks[idx] == 15u8 { continue }
-                            let center = dist_to_segment(Pt { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 }, a, b)
-                            if center > half + SAMPLE_REACH { continue }
-                            if center <= half - SAMPLE_REACH {
+                            let center = dist2(seg, x.to_f32() + 0.5, y.to_f32() + 0.5)
+                            if center > reach2 { continue }
+                            if center <= core2 {
                                 masks[idx] = 15u8
                                 continue
                             }
@@ -359,7 +384,7 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                                 for si in 0..2u64 {
                                     let px = x.to_f32() + (si.to_f32() + 0.5) * 0.5
                                     let py = y.to_f32() + (sj.to_f32() + 0.5) * 0.5
-                                    if dist_to_segment(Pt { x: px, y: py }, a, b) <= half {
+                                    if dist2(seg, px, py) <= half2 {
                                         let bit = (sj * 2u64 + si).to_u8()
                                         mut_bits = mut_bits | (1u8 << bit)
                                     }
