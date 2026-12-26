@@ -57,26 +57,34 @@ pub enum FillRule { NonZero, EvenOdd }
 
 const SUBSAMPLES: u64 = 8u64
 
+@overflow(wrap)
 fn blend_pixel(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
     if x >= canvas.width || y >= canvas.height { return }
     let cov = coverage.clamp(0.0, 1.0)
     let sa = (paint.a.to_f32() / 255.0) * cov
     if sa <= 0.0 { return }
     let i = (y * canvas.width + x) * 4u64
+    let px = canvas.rgba.items.slice_mut(i, i + 4u64)
     if sa >= 1.0 {
-        canvas.rgba[i] = paint.r
-        canvas.rgba[i + 1u64] = paint.g
-        canvas.rgba[i + 2u64] = paint.b
-        canvas.rgba[i + 3u64] = 255u8
+        px[0u64] = paint.r
+        px[1u64] = paint.g
+        px[2u64] = paint.b
+        px[3u64] = 255u8
         return
     }
     let keep = 1.0 - sa
-    canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 2u64] = ((paint.b.to_f32() * sa + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
-    let oa = sa + da * keep
-    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
+    px[0u64] = mix(paint.r, px[0u64], sa, keep)
+    px[1u64] = mix(paint.g, px[1u64], sa, keep)
+    px[2u64] = mix(paint.b, px[2u64], sa, keep)
+    if px[3u64] != 255u8 {
+        let oa = sa + px[3u64].to_f32() / 255.0 * keep
+        px[3u64] = (oa * 255.0 + 0.5).to_u8()
+    }
+}
+
+// Rounds to nearest; the conversion saturates at 255.
+fn mix(src: u8, dst: u8, sa: f32, keep: f32) -> u8 {
+    (src.to_f32() * sa + dst.to_f32() * keep + 0.5).to_u8()
 }
 
 @derive(Copy)
