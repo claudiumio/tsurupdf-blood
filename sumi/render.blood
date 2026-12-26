@@ -9,6 +9,9 @@ const PDF_BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
 const PDF_LETTER: Rect = Rect { x: 0.0, y: 0.0, w: 612.0, h: 792.0 }
 const FLATTEN_TOLERANCE: f32 = 0.1
 const MAX_FORM_DEPTH: u64 = 8u64
+const MAX_SPACE_DEPTH: u64 = 8u64
+const MAX_FUNCTION_DEPTH: u64 = 8u64
+const MAX_SAMPLED_VALUES: u64 = 4_194_304u64
 
 @derive(Copy)
 enum PaintSpace {
@@ -16,6 +19,8 @@ enum PaintSpace {
     Rgb,
     Cmyk,
     Indexed { src: Option<pdf.ObjId> },
+    Separation { alternate: Option<pdf.ObjId>, tint: Option<pdf.ObjId> },
+    DeviceN { components: u64, alternate: Option<pdf.ObjId>, tint: Option<pdf.ObjId> },
 }
 
 @derive(Copy)
@@ -466,7 +471,276 @@ fn alpha_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Optio
     }
 }
 
+// Reads a dictionary entry that is an array of numbers.
+fn dict_numbers(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<Vec<f32>> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return .None }
+    let out = Vec.new<f32>()
+    for i in 0..len.to_u64() {
+        let item = doc.arena.items()[start.to_u64() + i]
+        let .Some(x) = num_of(data, mut doc, item)? else { return .None }
+        out.push(x)
+    }
+    .Some(out)
+}
+
+fn dict_number(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<f32> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let v = num_of(data, mut doc, id)?
+    v
+}
+
+fn lerp_f(x: f32, xmin: f32, xmax: f32, ymin: f32, ymax: f32) -> f32 {
+    if xmin == xmax { return ymin }
+    ymin + (x - xmin) * (ymax - ymin) / (xmax - xmin)
+}
+
+// Reads one 1..32-bit big-endian sample from a packed byte stream.
+fn read_sample_bits(data: [u8], bit_pos: u64, bits: u64) -> Option<u64> {
+    if bits == 0u64 || bits > 32u64 { return .None }
+    if bit_pos + bits > data.len() * 8u64 { return .None }
+    let byte_i = bit_pos / 8u64
+    let shift = bit_pos % 8u64
+    let byte_count = (shift + bits + 7u64) / 8u64
+    let acc = 0u64
+    for k in 0..byte_count {
+        let idx = byte_i + k
+        if idx >= data.len() { return .None }
+        acc = (acc << 8u64) | data[idx].to_u64()
+    }
+    let extra = byte_count * 8u64 - shift - bits
+    let mask = (1u64 << bits.to_u8()) - 1u64
+    .Some((acc >> extra) & mask)
+}
+
+// Multilinear sampled-function interpolation; strides follow PDF sample layout
+// (output component innermost, input dimension 0 next and varying fastest).
+fn sampled_value(
+    samples: [f32],
+    strides: [u64],
+    e0: [u64],
+    e1: [u64],
+    frac: [f32],
+    dim: u64,
+    out_i: u64,
+) -> f32 {
+    let idx0 = e0[dim] * strides[dim] + out_i
+    let idx1 = e1[dim] * strides[dim] + out_i
+    if dim == 0u64 {
+        let a = samples[idx0]
+        let b = samples[idx1]
+        return a + (b - a) * frac[0]
+    }
+    let a = sampled_value(samples, strides, e0, e1, frac, dim - 1u64, idx0)
+    let b = sampled_value(samples, strides, e0, e1, frac, dim - 1u64, idx1)
+    a + (b - a) * frac[dim]
+}
+
+fn range_clip(v: f32, range: [f32], has_range: bool, idx: u64) -> f32 {
+    if has_range {
+        let lo = range[idx * 2u64]
+        let hi = range[idx * 2u64 + 1u64]
+        return v.clamp(lo, hi)
+    }
+    v
+}
+
+// Evaluates a PDF function (Type 0 sampled, Type 2 exponential, Type 3
+// stitching) into exactly `want` outputs.
+// shortcut: Type 4 PostScript calculator functions are not interpreted; callers
+// fall back to the tint mapped to every alternate component. Upgrade when
+// PostScript spot-color transforms become common in real documents.
+fn eval_function(
+    data: [u8],
+    mut doc: pdf.Doc,
+    fn_id: pdf.ObjId,
+    inputs: [f32],
+    want: u64,
+    depth: u64,
+) -> Option<Vec<f32>> fails { pdf.Error } {
+    if depth > MAX_FUNCTION_DEPTH || want == 0u64 { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, fn_id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Dict { .. } => {},
+        .Stream { .. } => {},
+        _ => return .None,
+    }
+    let ftype = int_field(data, mut doc, rid, "FunctionType", -1i64)?
+    let .Some(domain) = dict_numbers(data, mut doc, rid, "Domain")? else { return .None }
+    if domain.len() < 2u64 || domain.len() % 2u64 != 0u64 { return .None }
+    let n_in = domain.len() / 2u64
+    if inputs.len() != n_in { return .None }
+    let range_opt = dict_numbers(data, mut doc, rid, "Range")?
+    let has_range = range_opt is .Some(_)
+    let range = match range_opt {
+        .Some(r) => r,
+        .None => Vec.new<f32>(),
+    }
+    if has_range {
+        if range.len() / 2u64 < want { return .None }
+        for j in 0..want {
+            if range[j * 2u64] > range[j * 2u64 + 1u64] { return .None }
+        }
+    }
+    if ftype == 2i64 {
+        if n_in != 1u64 { return .None }
+        let .Some(exponent) = dict_number(data, mut doc, rid, "N")? else { return .None }
+        if domain[0] > domain[1] { return .None }
+        let x = inputs[0].clamp(domain[0], domain[1])
+        let power = x.pow(exponent)
+        if std.f32.is_nan(power) { power = 0.0 }
+        let c0_opt = dict_numbers(data, mut doc, rid, "C0")?
+        let c1_opt = dict_numbers(data, mut doc, rid, "C1")?
+        let out = Vec.new<f32>()
+        for j in 0..want {
+            let c0 = 0.0f32
+            let c1 = 1.0f32
+            if c0_opt is .Some(c0s) && c0s.len() > j { c0 = c0s[j] }
+            if c1_opt is .Some(c1s) && c1s.len() > j { c1 = c1s[j] }
+            let y = c0 + power * (c1 - c0)
+            out.push(range_clip(y, range.view_of(), has_range, j))
+        }
+        return .Some(out)
+    }
+    if ftype == 0i64 {
+        if !has_range { return .None }
+        let .Some(span) = stream_parts(data, mut doc, rid)? else { return .None }
+        let .Some(sizes_f) = dict_numbers(data, mut doc, rid, "Size")? else { return .None }
+        if sizes_f.len() < n_in { return .None }
+        let sizes = Vec.new<u64>()
+        for i in 0..n_in {
+            let s = sizes_f[i]
+            if s < 1.0 || s.floor() != s { return .None }
+            sizes.push(s.to_u64())
+        }
+        let bits_i = int_field(data, mut doc, rid, "BitsPerSample", 0i64)?
+        if bits_i != 1i64 && bits_i != 2i64 && bits_i != 4i64 && bits_i != 8i64
+            && bits_i != 12i64 && bits_i != 16i64 && bits_i != 24i64 && bits_i != 32i64 {
+            return .None
+        }
+        let bits = bits_i.to_u64()
+        let total = want
+        for i in 0..n_in {
+            let s = sizes[i]
+            if s == 0u64 || total > MAX_SAMPLED_VALUES / s { return .None }
+            total = total * s
+        }
+        let raw = data[span.start..(span.start + span.len)]
+        let decoded = decode_stream(data, mut doc, span.dict, raw, pdf.MAX_STREAM_DECODE)?
+        if total * bits > decoded.len() * 8u64 { return .None }
+        let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
+        let samples = Vec.with_capacity<f32>(total)
+        for i in 0..total {
+            let .Some(sample) = read_sample_bits(decoded.view_of(), i * bits, bits) else { return .None }
+            samples.push(sample.to_f32() / max_v)
+        }
+        let encode_opt = dict_numbers(data, mut doc, rid, "Encode")?
+        let decode_opt = dict_numbers(data, mut doc, rid, "Decode")?
+        let e0 = Vec.new<u64>()
+        let e1 = Vec.new<u64>()
+        let frac = Vec.new<f32>()
+        let strides = Vec.new<u64>()
+        let stride = want
+        for i in 0..n_in {
+            let lo = domain[i * 2u64]
+            let hi = domain[i * 2u64 + 1u64]
+            if lo > hi { return .None }
+            let enc_lo = 0.0f32
+            let enc_hi = if sizes[i] > 1u64 { (sizes[i] - 1u64).to_f32() } else { 1.0f32 }
+            if encode_opt is .Some(enc) && enc.len() >= (i + 1u64) * 2u64 {
+                enc_lo = enc[i * 2u64]
+                enc_hi = enc[i * 2u64 + 1u64]
+            }
+            let x = inputs[i].clamp(lo, hi)
+            let encoded = lerp_f(x, lo, hi, enc_lo, enc_hi).clamp(0.0, (sizes[i] - 1u64).to_f32())
+            let f0 = encoded.floor()
+            e0.push(f0.to_u64())
+            e1.push(encoded.ceil().to_u64())
+            frac.push(encoded - f0)
+            strides.push(stride)
+            stride = stride * sizes[i]
+        }
+        let out = Vec.new<f32>()
+        for j in 0..want {
+            let dec_lo = range[j * 2u64]
+            let dec_hi = range[j * 2u64 + 1u64]
+            if decode_opt is .Some(dec) && dec.len() >= (j + 1u64) * 2u64 {
+                dec_lo = dec[j * 2u64]
+                dec_hi = dec[j * 2u64 + 1u64]
+            }
+            let s = sampled_value(
+                samples.view_of(), strides.view_of(), e0.view_of(), e1.view_of(), frac.view_of(),
+                n_in - 1u64, j,
+            )
+            let y = lerp_f(s, 0.0, 1.0, dec_lo, dec_hi)
+            out.push(range_clip(y, range.view_of(), true, j))
+        }
+        return .Some(out)
+    }
+    if ftype == 3i64 {
+        if n_in != 1u64 { return .None }
+        let .Some(funcs_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "Functions")
+        else { return .None }
+        let frid = pdf.resolve_obj(data, mut doc, funcs_id)?
+        let .Array { start: fs, len: fl } = pdf.arena_get(doc.arena, frid) else { return .None }
+        let k = fl.to_u64()
+        if k == 0u64 { return .None }
+        let bounds = dict_numbers(data, mut doc, rid, "Bounds")? ?? Vec.new<f32>()
+        if k > 1u64 && bounds.len() < k - 1u64 { return .None }
+        let .Some(enc) = dict_numbers(data, mut doc, rid, "Encode")? else { return .None }
+        if enc.len() < k * 2u64 { return .None }
+        if domain[0] > domain[1] { return .None }
+        let x = inputs[0].clamp(domain[0], domain[1])
+        let idx = k - 1u64
+        for i in 0..(k - 1u64) {
+            if x < bounds[i] { idx = i; break }
+        }
+        let low = if idx == 0u64 { domain[0] } else { bounds[idx - 1u64] }
+        let high = if idx == k - 1u64 { domain[1] } else { bounds[idx] }
+        let mapped = lerp_f(x, low, high, enc[idx * 2u64], enc[idx * 2u64 + 1u64])
+        let sub_inputs = Vec.new<f32>()
+        sub_inputs.push(mapped)
+        let sub_item = doc.arena.items()[fs.to_u64() + idx]
+        let .Some(res) = eval_function(data, mut doc, sub_item, sub_inputs.view_of(), want, depth + 1u64)?
+        else { return .None }
+        let out = Vec.new<f32>()
+        for j in 0..want { out.push(range_clip(res[j], range.view_of(), has_range, j)) }
+        return .Some(out)
+    }
+    .None
+}
+
 fn paint_space_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<PaintSpace> fails { pdf.Error } {
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Array { start, len } => {
+            let s = start.to_u64()
+            if len.to_u64() >= 4u64 {
+                let first = doc.arena.items()[s]
+                let frid = pdf.resolve_obj(data, mut doc, first)?
+                if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "Separation") {
+                    return .Some(.Separation {
+                        alternate: Option.Some(doc.arena.items()[s + 2u64]),
+                        tint: Option.Some(doc.arena.items()[s + 3u64]),
+                    })
+                }
+                if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), frid, "DeviceN") {
+                    let names = doc.arena.items()[s + 1u64]
+                    let nrid = pdf.resolve_obj(data, mut doc, names)?
+                    let .Array { len: nl, .. } = pdf.arena_get(doc.arena, nrid) else { return .None }
+                    let count = nl.to_u64()
+                    if count == 0u64 { return .None }
+                    return .Some(.DeviceN {
+                        components: count,
+                        alternate: Option.Some(doc.arena.items()[s + 2u64]),
+                        tint: Option.Some(doc.arena.items()[s + 3u64]),
+                    })
+                }
+            }
+        },
+        _ => {},
+    }
     let .Some(space) = space_of_obj(data, mut doc, id)? else { return .None }
     match space.format {
         .Gray => .Some(.Gray),
@@ -504,10 +778,55 @@ fn space_components(space: PaintSpace) -> u64 {
         .Rgb => 3u64,
         .Cmyk => 4u64,
         .Indexed { src: _ } => 1u64,
+        .Separation { alternate: _, tint: _ } => 1u64,
+        .DeviceN { components, alternate: _, tint: _ } => components,
     }
 }
 
+// Resolves a Separation/DeviceN tint to the alternate colour space. Without a
+// usable tint transform (missing, malformed or Type 4) every alternate
+// component receives the tint (the mean tint for DeviceN); for DeviceGray that
+// is the tint as gray, matching PDFium. Unknown alternate spaces fall back to
+// gray(tint).
+fn separation_color(
+    data: [u8],
+    mut doc: pdf.Doc,
+    alternate: Option<pdf.ObjId>,
+    tint: Option<pdf.ObjId>,
+    inputs: [f32],
+    fallback_tint: f32,
+    depth: u64,
+) -> Option<Rgba> fails { pdf.Error } {
+    if depth > MAX_SPACE_DEPTH { return .Some(gray(fallback_tint)) }
+    let alt_opt: Option<PaintSpace> = match alternate {
+        .Some(id) => paint_space_of(data, mut doc, id)?,
+        .None => .None,
+    }
+    let .Some(alt) = alt_opt else { return .Some(gray(fallback_tint)) }
+    let want = space_components(alt)
+    let func_opt: Option<Vec<f32>> = match tint {
+        .Some(fid) => eval_function(data, mut doc, fid, inputs, want, 0u64)?,
+        .None => .None,
+    }
+    let vals = Vec.new<f64>()
+    if func_opt is .Some(out) {
+        for i in 0..out.len() { vals.push(out[i].to_f64()) }
+    } else {
+        for _ in 0..want { vals.push(fallback_tint.to_f64()) }
+    }
+    let colored = apply_space_color_depth(data, mut doc, alt, vals.view_of(), depth + 1u64)?
+    if colored is .Some(c) { return .Some(c) }
+    .Some(gray(fallback_tint))
+}
+
 fn apply_space_color(data: [u8], mut doc: pdf.Doc, space: PaintSpace, nums: [f64]) -> Option<Rgba> fails { pdf.Error } {
+    apply_space_color_depth(data, mut doc, space, nums, 0u64)?
+}
+
+fn apply_space_color_depth(
+    data: [u8], mut doc: pdf.Doc, space: PaintSpace, nums: [f64], depth: u64,
+) -> Option<Rgba> fails { pdf.Error } {
+    if depth > MAX_SPACE_DEPTH { return .None }
     let n = nums.len()
     let need = space_components(space)
     if n < need { return .None }
@@ -524,6 +843,23 @@ fn apply_space_color(data: [u8], mut doc: pdf.Doc, space: PaintSpace, nums: [f64
             let base = raw.floor().to_u64() * 3u64
             if base + 2u64 >= palette.len() { return .None }
             .Some(Rgba.rgb(palette[base], palette[base + 1u64], palette[base + 2u64]))
+        },
+        .Separation { alternate, tint } => {
+            let t = v(nums, 1u64)
+            let inputs = Vec.new<f32>()
+            inputs.push(t)
+            separation_color(data, mut doc, alternate, tint, inputs.view_of(), t.clamp(0.0, 1.0), depth)?
+        },
+        .DeviceN { components, alternate, tint } => {
+            let inputs = Vec.new<f32>()
+            let sum = 0.0f32
+            for i in 0..components {
+                let x = v(nums, components - i)
+                inputs.push(x)
+                sum = sum + x
+            }
+            let mean = (sum / components.to_f32()).clamp(0.0, 1.0)
+            separation_color(data, mut doc, alternate, tint, inputs.view_of(), mean, depth)?
         },
     }
 }
