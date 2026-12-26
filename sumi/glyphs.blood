@@ -13,6 +13,8 @@ const MAX_CACHED_ORIGIN: f32 = 1000000.0
 const MAX_MASK_SIDE: f32 = 256.0
 // Coverage samples kept (4 MiB); once full, the cache starts over at the next string.
 const MAX_CACHED_COVERAGE: u64 = 1048576u64
+// Charged per mask for its key and bookkeeping, so empty outlines count too.
+const MASK_OVERHEAD: u64 = 64u64
 
 @derive(Copy, Eq, Hash)
 struct GlyphKey { face: i64, gid: u16, a: u32, b: u32, c: u32, d: u32, phase_x: u32, phase_y: u32 }
@@ -107,13 +109,24 @@ fn glyph_place(mut cache: GlyphCache, face: Face, face_idx: i64, gid: u16, trm: 
             if cache.samples > MAX_CACHED_COVERAGE { return .None }
             let at = Matrix { e: phase_x.to_f32() / GLYPH_PHASES, f: phase_y.to_f32() / GLYPH_PHASES, ..trm }
             let .Some(built) = glyph_mask(face.outline(gid), at) else { return .None }
-            cache.samples = cache.samples + built.coverage.len()
+            cache.samples = cache.samples + built.coverage.len() + MASK_OVERHEAD
             let mask = cache.masks.len()
             cache.masks.push(built)
             cache.index.insert(key, mask)
             .Some(PlacedGlyph { mask, x, y })
         }
     }
+}
+
+// Masks for a whole string, or None if any glyph has to be filled as a path, so
+// that a string is never painted in two passes.
+fn glyph_place_all(mut cache: GlyphCache, face: Face, face_idx: i64, glyphs: Vec<(u16, Matrix)>) -> Option<Vec<PlacedGlyph>> {
+    let placed = Vec.new<PlacedGlyph>()
+    for glyph in glyphs {
+        let .Some(at) = glyph_place(mut cache, face, face_idx, glyph.0, glyph.1) else { return .None }
+        placed.push(at)
+    }
+    .Some(placed)
 }
 
 // Adds the coverage of a whole string before painting, so a pixel shared by two

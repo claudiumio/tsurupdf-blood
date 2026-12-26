@@ -41,28 +41,42 @@ test "text above the cached size keeps its exact position" {
     assert gc_max_diff(at, near) > 0u8
 }
 
-test "outlines far bigger than the em and a full cache fall back to the path" {
+// The second glyph is far bigger than the cache keeps, as a font with a wrong em would be.
+test "a string with one uncacheable glyph is not cached at all" {
     let font = ttf_font(false, false)
     let .Some(face) = Face.parse(font.view_of()) else { assert false; return }
+    let upem = face.units_per_em().to_f32()
+    let small = Matrix { a: 6.0 / upem, b: 0.0, c: 0.0, d: -6.0 / upem, e: 10.0, f: 50.0 }
+    let huge = Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 10.0, f: 50.0 }
     let cache = GlyphCache.new()
-    let huge = Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 0.0 }
-    assert glyph_place(mut cache, face, 0i64, 1u16, huge).is_none()
-    let small = Matrix { a: 0.02, b: 0.0, c: 0.0, d: -0.02, e: 0.0, f: 0.0 }
-    cache.samples = MAX_CACHED_COVERAGE + 1u64
-    assert glyph_place(mut cache, face, 0i64, 1u16, small).is_none()
-    assert cache.masks.is_empty()
+    let glyphs = Vec.new<(u16, Matrix)>()
+    glyphs.push((1u16, small))
+    assert glyph_place_all(mut cache, face, 0i64, glyphs).is_some()
+    glyphs.push((1u16, huge))
+    assert glyph_place_all(mut cache, face, 0i64, glyphs).is_none()
 }
 
-test "a repeated glyph is rasterized once per phase" {
+test "a glyph is reused at every position with the same phase" {
     let font = ttf_font(false, false)
     let .Some(face) = Face.parse(font.view_of()) else { assert false; return }
     let cache = GlyphCache.new()
-    for i in 0..1000u64 {
-        let trm = Matrix { a: 0.02, b: 0.0, c: 0.0, d: -0.02, e: i.to_f32() * 12.25, f: 50.0 }
-        assert glyph_place(mut cache, face, 0i64, 1u16, trm).is_some()
+    let trm = Matrix { a: 0.02, b: 0.0, c: 0.0, d: -0.02, e: 10.25, f: 50.0 }
+    let .Some(first) = glyph_place(mut cache, face, 0i64, 1u16, trm) else { assert false; return }
+    let .Some(moved) = glyph_place(mut cache, face, 0i64, 1u16, Matrix { e: 310.25, f: 90.0, ..trm }) else { assert false; return }
+    let .Some(shifted) = glyph_place(mut cache, face, 0i64, 1u16, Matrix { e: 10.5, ..trm }) else { assert false; return }
+    assert moved.mask == first.mask
+    assert shifted.mask != first.mask
+}
+
+test "the cache fills up even when every outline is empty" {
+    let font = ttf_font(false, false)
+    let .Some(face) = Face.parse(font.view_of()) else { assert false; return }
+    let cache = GlyphCache.new()
+    let kept = true
+    for i in 0..20000u64 {
+        let size = 0.001 + i.to_f32() * 0.0000001
+        let trm = Matrix { a: size, b: 0.0, c: 0.0, d: -size, e: 0.0, f: 0.0 }
+        kept = glyph_place(mut cache, face, 0i64, 0u16, trm).is_some()
     }
-    assert cache.masks.len() == 4u64
-    cache.samples = MAX_CACHED_COVERAGE + 1u64
-    glyph_cache_trim(mut cache)
-    assert cache.masks.len() == 0u64
+    assert !kept
 }
