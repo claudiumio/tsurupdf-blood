@@ -882,6 +882,14 @@ fn axis_weight(af: AxisTaps, i: u64, t: u64) -> f32 {
     }
 }
 
+// Taps are cached only up to this many source positions, so a huge image drawn
+// into a few pixels does not allocate in proportion to its size.
+const MAX_CACHED_TAPS: u64 = 65536u64
+
+fn axis_tap(af: AxisTaps, i: u64, t: u64, stride: u64) -> (u64, f64) {
+    (axis_index(af, i, t) * stride, axis_weight(af, i, t).to_f64())
+}
+
 fn axis_wsum(af: AxisTaps, i: u64) -> f32 {
     if af.is_box {
         (af.box_b[i] - af.box_a[i]) / af.box_step
@@ -1121,15 +1129,14 @@ fn draw_image_axis_opaque(
     for j in 0..n_dy {
         y_wsum.push(axis_wsum(yt, j))
     }
+    let cache_x = src_w <= MAX_CACHED_TAPS
     let x_taps = Vec.new<(u64, f64)>()
-    let x_first = Vec.with_capacity<u64>(n_dx + 1u64)
+    let x_first = Vec.with_capacity<u64>(n_dx)
     for i in 0..n_dx {
         x_first.push(x_taps.len())
-        for tx in 0..axis_count(xt, i) {
-            x_taps.push((axis_index(xt, i, tx) * 4u64, axis_weight(xt, i, tx).to_f64()))
-        }
+        if !cache_x { continue }
+        for tx in 0..axis_count(xt, i) { x_taps.push(axis_tap(xt, i, tx, 4u64)) }
     }
-    x_first.push(x_taps.len())
     let y_taps = Vec.new<(u64, f64)>()
     let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
@@ -1138,9 +1145,11 @@ fn draw_image_axis_opaque(
         let ysum = y_wsum[j]
         if ysum <= 0.0 { continue }
         std.Vec.consume(mut temp, temp.len())
+        let n_ty = axis_count(yt, j)
+        let cache_y = n_ty <= MAX_CACHED_TAPS
         y_taps.clear()
-        for ty in 0..axis_count(yt, j) {
-            y_taps.push((axis_index(yt, j, ty) * src_w, axis_weight(yt, j, ty).to_f64()))
+        if cache_y {
+            for ty in 0..n_ty { y_taps.push(axis_tap(yt, j, ty, src_w)) }
         }
         let inv_y = 1.0f64 / ysum.to_f64()
         for c in 0..src_w {
@@ -1148,14 +1157,16 @@ fn draw_image_axis_opaque(
             let sg = 0.0f64
             let sb = 0.0f64
             if rgb {
-                for tap in y_taps {
+                for ty in 0..n_ty {
+                    let tap = if cache_y { y_taps[ty] } else { axis_tap(yt, j, ty, src_w) }
                     let base = (tap.0 + c) * 3u64
                     sr = sr + samples[base].to_f64() * tap.1
                     sg = sg + samples[base + 1u64].to_f64() * tap.1
                     sb = sb + samples[base + 2u64].to_f64() * tap.1
                 }
             } else {
-                for tap in y_taps {
+                for ty in 0..n_ty {
+                    let tap = if cache_y { y_taps[ty] } else { axis_tap(yt, j, ty, src_w) }
                     let v = samples[tap.0 + c].to_f64() * tap.1
                     sr = sr + v
                     sg = sg + v
@@ -1177,8 +1188,8 @@ fn draw_image_axis_opaque(
             let sr = 0.0f64
             let sg = 0.0f64
             let sb = 0.0f64
-            for t in x_first[i]..x_first[i + 1u64] {
-                let tap = x_taps[t]
+            for tx in 0..axis_count(xt, i) {
+                let tap = if cache_x { x_taps[x_first[i] + tx] } else { axis_tap(xt, i, tx, 4u64) }
                 sr = sr + temp[tap.0].to_f64() * tap.1
                 sg = sg + temp[tap.0 + 1u64].to_f64() * tap.1
                 sb = sb + temp[tap.0 + 2u64].to_f64() * tap.1
