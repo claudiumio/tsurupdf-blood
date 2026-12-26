@@ -328,6 +328,7 @@ test "fill keeps fractional ends on wide and one-pixel spans" {
 }
 
 // Black on white, against every pixel's 2x2 samples measured one by one.
+// Strokes thinner than half a pixel also keep the analytic coverage floor.
 fn assert_stroke_covers(a: Pt, b: Pt, width: f32) {
     let canvas = Canvas.new(64u64, 64u64, WHITE)
     let points = Vec.new<Pt>()
@@ -339,6 +340,7 @@ fn assert_stroke_covers(a: Pt, b: Pt, width: f32) {
     let shades = [255u8, 191u8, 128u8, 64u8, 0u8]
     let dx = b.x - a.x
     let dy = b.y - a.y
+    let thin = width < 0.5
     for y in 0..64 {
         for x in 0..64 {
             let hits = 0u64
@@ -350,7 +352,19 @@ fn assert_stroke_covers(a: Pt, b: Pt, width: f32) {
                 let ey = py - a.y - t * dy
                 if (ex * ex + ey * ey).sqrt() <= width * 0.5 { hits = hits + 1u64 }
             }
-            assert pixel(canvas, x, y).r == shades[hits]
+            let cov = hits.to_f32() / 4.0
+            if thin {
+                let px = x.to_f32() + 0.5
+                let py = y.to_f32() + 0.5
+                let t = (((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0)
+                let ex = px - a.x - t * dx
+                let ey = py - a.y - t * dy
+                let floor = (width * 0.5 + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, width)
+                if floor > cov { assert pixel(canvas, x, y).r == (255.0 * (1.0 - floor) + 0.5).to_u8() }
+                else { assert pixel(canvas, x, y).r == (255.0 * (1.0 - cov) + 0.5).to_u8() }
+            } else {
+                assert pixel(canvas, x, y).r == shades[hits]
+            }
         }
     }
 }
@@ -360,6 +374,33 @@ test "stroke covers long slanted, near-flat and flat segments" {
     assert_stroke_covers(Pt { x: 60.0, y: 2.0 }, Pt { x: 4.0, y: 63.0 }, 0.4)
     assert_stroke_covers(Pt { x: -20.0, y: 30.0 }, Pt { x: 90.0, y: 32.0 }, 5.0)
     assert_stroke_covers(Pt { x: 2.0, y: 20.3 }, Pt { x: 62.0, y: 20.3 }, 2.0)
+}
+
+test "thin strokes keep coverage proportional to their width" {
+    let edge = Canvas.new(8u64, 8u64, WHITE)
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 4.0, y: 1.0 })
+    points.push(Pt { x: 4.0, y: 7.0 })
+    let edge_paths = Vec.new<Subpath>()
+    edge_paths.push(Subpath { points, closed: false })
+    stroke(mut edge, edge_paths, BLACK, 0.2)
+    // Straddles two pixels: 0.1 coverage on each, nothing beside them.
+    assert pixel(edge, 3u64, 4u64).r == 230u8
+    assert pixel(edge, 4u64, 4u64).r == 230u8
+    assert pixel(edge, 2u64, 4u64).r == 255u8
+    assert pixel(edge, 5u64, 4u64).r == 255u8
+
+    let middle = Canvas.new(8u64, 8u64, WHITE)
+    let centered = Vec.new<Pt>()
+    centered.push(Pt { x: 4.5, y: 1.0 })
+    centered.push(Pt { x: 4.5, y: 7.0 })
+    let middle_paths = Vec.new<Subpath>()
+    middle_paths.push(Subpath { points: centered, closed: false })
+    stroke(mut middle, middle_paths, BLACK, 0.4)
+    // Covers 0.4 of its own pixel and stays out of its neighbours.
+    assert pixel(middle, 4u64, 4u64).r == 153u8
+    assert pixel(middle, 3u64, 4u64).r == 255u8
+    assert pixel(middle, 5u64, 4u64).r == 255u8
 }
 
 test "stroke masks take one bit per sample" {
