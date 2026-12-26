@@ -366,6 +366,11 @@ struct Seg {
     dy: f32,
     // 1 / length squared, or 0 for a point.
     inv: f32,
+    len: f32,
+    ux: f32,
+    uy: f32,
+    cap_start: u8,
+    cap_end: u8,
 }
 
 // Squared distance from eight points on one row to the segment.
@@ -385,16 +390,176 @@ const SAMPLE_PLANES: u64 = 0x0001000100010001u64
 // Slightly over the distance from a pixel center to its 2x2 samples (0.3536).
 const SAMPLE_REACH: f32 = 0.36
 
-// Round joins and caps: distance to each segment sampled on a 2x2 grid, unioned
-// across segments in touched tiles so each pixel blends once without scanning
-// the empty interior of the path bounding box.
+fn dash_is_solid(pattern: [f32]) -> bool {
+    if pattern.len() == 0u64 { return true }
+    let total = 0.0f32
+    for v in pattern {
+        if v < 0.0 || std.f32.is_nan(v) { return true }
+        total = total + v
+    }
+    total <= 0.0
+}
+
+// Splits flattened subpaths into the painted pieces of a dash pattern. Lengths
+// and phase are in device units; an odd pattern repeats to an even pair count.
+fn dash_subpaths(subpaths: Vec<Subpath>, pattern: [f32], phase: f32) -> Vec<Subpath> {
+    let out = Vec.new<Subpath>()
+    let n = pattern.len()
+    let m = if n % 2u64 == 1u64 { n * 2u64 } else { n }
+    let total = 0.0f32
+    for i in 0..m { total = total + pattern[i % n] }
+    if total <= 0.0 { return out }
+    let on_start = Vec.new<f32>()
+    let on_end = Vec.new<f32>()
+    let cur = 0.0f32
+    for i in 0..m {
+        let len = pattern[i % n]
+        if i % 2u64 == 0u64 {
+            on_start.push(cur)
+            on_end.push(cur + len)
+        }
+        cur = cur + len
+    }
+    let ph = phase - (phase / total).floor() * total
+    for sp in subpaths {
+        let count = sp.points.len()
+        if count < 2u64 { continue }
+        let edges = if sp.closed { count } else { count - 1u64 }
+        let dist0 = 0.0f32
+        for i in 0..edges {
+            let a = sp.points[i]
+            let b = sp.points[(i + 1u64) % count]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len = (dx * dx + dy * dy).sqrt()
+            let u0 = ph + dist0
+            let u1 = u0 + len
+            if len > 0.0 {
+                for k in 0..on_start.len() {
+                    let s = on_start[k]
+                    let e = on_end[k]
+                    let k0 = ((u0 - e) / total).ceil().to_i64()
+                    loop (rep: i64 = if k0 > 0i64 { k0 } else { 0i64 }) {
+                        let start_u = rep.to_f32() * total + s
+                        if start_u > u1 { break }
+                        let end_u = rep.to_f32() * total + e
+                        let lo = if start_u > u0 { start_u } else { u0 }
+                        let hi = if end_u < u1 { end_u } else { u1 }
+                        if hi > lo {
+                            let t0 = (lo - u0) / len
+                            let t1 = (hi - u0) / len
+                            let pts = Vec.new<Pt>()
+                            pts.push(Pt { x: a.x + dx * t0, y: a.y + dy * t0 })
+                            pts.push(Pt { x: a.x + dx * t1, y: a.y + dy * t1 })
+                            out.push(Subpath { points: pts, closed: false })
+                        } else if s == e && start_u >= u0 && start_u <= u1 {
+                            let t0 = (start_u - u0) / len
+                            let p = Pt { x: a.x + dx * t0, y: a.y + dy * t0 }
+                            let pts = Vec.new<Pt>()
+                            pts.push(p)
+                            pts.push(p)
+                            out.push(Subpath { points: pts, closed: false })
+                        }
+                        continue(rep + 1i64)
+                    }
+                }
+            }
+            dist0 = dist0 + len
+        }
+    }
+    out
+}
+
+fn stroke_pattern_clipped(
+    mut canvas: Canvas,
+    subpaths: Vec<Subpath>,
+    paint: Rgba,
+    width: f32,
+    clip: [u8],
+    dash: [f32],
+    phase: f32,
+    cap: u8,
+) {
+    if dash_is_solid(dash) {
+        stroke_clipped_caps(mut canvas, subpaths, paint, width, clip, cap)
+        return
+    }
+    let pieces = dash_subpaths(subpaths, dash, phase)
+    stroke_clipped_caps(mut canvas, pieces, paint, width, clip, cap)
+}
+
+// Distance to a segment whose ends use PDF line caps (0 butt, 1 round,
+// 2 square). Round ends are plain capsule caps; square and butt constrain the
+// projection along the segment, and internal joins stay round.
+fn dist2_capped(s: Seg, x: simd<f32, 8>, y: f32, half: f32) -> simd<f32, 8> {
+    let ax = std.simd.f32x8.splat(s.ax)
+    let ay = std.simd.f32x8.splat(s.ay)
+    let dpx = x - ax
+    let dpy = std.simd.f32x8.splat(y) - ay
+    if s.len <= 0.0 {
+        if s.cap_start == 0u8 && s.cap_end == 0u8 {
+            return std.simd.f32x8.splat(1.0e30f32)
+        }
+        let radial = dpx * dpx + dpy * dpy
+        if s.cap_start == 2u8 && s.cap_end == 2u8 {
+            let md = std.simd.f32x8.max(std.simd.f32x8.abs(dpx), std.simd.f32x8.abs(dpy))
+            return md * md
+        }
+        return radial
+    }
+    let ux = std.simd.f32x8.splat(s.ux)
+    let uy = std.simd.f32x8.splat(s.uy)
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let halfv = std.simd.f32x8.splat(half)
+    let lenv = std.simd.f32x8.splat(s.len)
+    let big = std.simd.f32x8.splat(1.0e30f32)
+    let proj = dpx * ux + dpy * uy
+    let perp = (zero - dpx) * uy + dpy * ux
+    let perp2 = perp * perp
+    let d = perp2
+    if s.cap_start == 0u8 {
+        d = std.simd.f32x8.select(proj < zero, big, d)
+    } else if s.cap_start == 2u8 {
+        d = std.simd.f32x8.select(proj < zero - halfv, big, d)
+    } else {
+        let radial = proj * proj + perp2
+        d = std.simd.f32x8.select(proj < zero, radial, d)
+    }
+    let past = proj > lenv
+    if s.cap_end == 0u8 {
+        d = std.simd.f32x8.select(past, big, d)
+    } else if s.cap_end == 2u8 {
+        d = std.simd.f32x8.select(proj > lenv + halfv, big, d)
+    } else {
+        let beyond = proj - lenv
+        let radial = beyond * beyond + perp2
+        d = std.simd.f32x8.select(past, radial, d)
+    }
+    d
+}
+
+// Round joins and caps by default, with butt/square caps on subpath ends when
+// asked: distance to each segment sampled on a 2x2 grid, unioned across
+// segments in touched tiles so each pixel blends once without scanning the
+// empty interior of the path bounding box.
 pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32) {
     let unclipped = Vec.new<u8>()
     stroke_clipped(mut canvas, subpaths, paint, width, unclipped.view_of())
 }
 
-@overflow(wrap)
 fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32, clip: [u8]) {
+    stroke_clipped_caps(mut canvas, subpaths, paint, width, clip, 1u8)
+}
+
+@overflow(wrap)
+fn stroke_clipped_caps(
+    mut canvas: Canvas,
+    subpaths: Vec<Subpath>,
+    paint: Rgba,
+    width: f32,
+    clip: [u8],
+    cap: u8,
+) {
     let half = width.max(0.0) * 0.5
     if half <= 0.0 || canvas.width == 0u64 || canvas.height == 0u64 { return }
     let w = canvas.width.to_f32()
@@ -429,6 +594,8 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
         for i in 0..edges {
             let a = sp.points[i]
             let b = sp.points[(i + 1u64) % n]
+            let cap_start = if !sp.closed && i == 0u64 { cap } else { 1u8 }
+            let cap_end = if !sp.closed && i + 1u64 == edges { cap } else { 1u8 }
             let x0f = (a.x.min(b.x) - reach).floor().max(0.0).min(w)
             let y0f = (a.y.min(b.y) - reach).floor().max(0.0).min(h)
             let x1f = (a.x.max(b.x) + reach).ceil().max(0.0).min(w)
@@ -437,7 +604,16 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
             let dx = b.x - a.x
             let dy = b.y - a.y
             let len2 = dx * dx + dy * dy
-            let seg = Seg { ax: a.x, ay: a.y, dx: dx, dy: dy, inv: if len2 > 0.0 { 1.0 / len2 } else { 0.0 } }
+            let seg = Seg {
+                ax: a.x, ay: a.y, dx: dx, dy: dy,
+                inv: if len2 > 0.0 { 1.0 / len2 } else { 0.0 },
+                len: len2.sqrt(),
+                ux: if len2 > 0.0 { dx / len2.sqrt() } else { 0.0 },
+                uy: if len2 > 0.0 { dy / len2.sqrt() } else { 0.0 },
+                cap_start,
+                cap_end,
+            }
+            let use_caps = cap_start != 1u8 || cap_end != 1u8
             // A flat segment has no useful band: the whole box is already thin.
             let steep = x1f - x0f > 32.0 && dy.abs() * 64.0 > dx.abs()
             let lean = if steep { dx / dy } else { 0.0 }
@@ -481,19 +657,43 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                             if at >= rx { break }
                             let n = if rx - at < 8u64 { rx - at } else { 8u64 }
                             let x = std.simd.f32x8.splat(at.to_f32()) + lanes
-                            let center = dist2(seg, x + mid, py + 0.5)
+                            let center = if use_caps {
+                                dist2_capped(seg, x + mid, py + 0.5, half)
+                            } else {
+                                dist2(seg, x + mid, py + 0.5)
+                            }
                             // Lanes past n and centers out of reach stay uncovered.
                             let valid = (1u32 << n.to_u8()) - 1u32
                             let near = valid ^ (valid & (center > far).bitmask())
                             if near != 0u32 {
-                                let full = near & (center <= inside).bitmask()
+                                let full = if use_caps {
+                                    0u32
+                                } else {
+                                    near & (center <= inside).bitmask()
+                                }
                                 let edge = near ^ full
                                 let bits = full.to_u64() * SAMPLE_PLANES
                                 if edge != 0u32 {
-                                    let s0 = (dist2(seg, x + low, py + 0.25) <= edge2).bitmask() & edge
-                                    let s1 = (dist2(seg, x + high, py + 0.25) <= edge2).bitmask() & edge
-                                    let s2 = (dist2(seg, x + low, py + 0.75) <= edge2).bitmask() & edge
-                                    let s3 = (dist2(seg, x + high, py + 0.75) <= edge2).bitmask() & edge
+                                    let s0 = (if use_caps {
+                                        dist2_capped(seg, x + low, py + 0.25, half)
+                                    } else {
+                                        dist2(seg, x + low, py + 0.25)
+                                    } <= edge2).bitmask() & edge
+                                    let s1 = (if use_caps {
+                                        dist2_capped(seg, x + high, py + 0.25, half)
+                                    } else {
+                                        dist2(seg, x + high, py + 0.25)
+                                    } <= edge2).bitmask() & edge
+                                    let s2 = (if use_caps {
+                                        dist2_capped(seg, x + low, py + 0.75, half)
+                                    } else {
+                                        dist2(seg, x + low, py + 0.75)
+                                    } <= edge2).bitmask() & edge
+                                    let s3 = (if use_caps {
+                                        dist2_capped(seg, x + high, py + 0.75, half)
+                                    } else {
+                                        dist2(seg, x + high, py + 0.75)
+                                    } <= edge2).bitmask() & edge
                                     bits = bits | s0.to_u64() | (s1.to_u64() << 16u8) | (s2.to_u64() << 32u8) | (s3.to_u64() << 48u8)
                                 }
                                 word = word | (bits << (at - tile_left).to_u8())

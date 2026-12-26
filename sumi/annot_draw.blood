@@ -393,7 +393,8 @@ fn ad_draw_appearance(
         .Some(r) => Option.Some(r),
         .None => page_resources,
     }
-    run_stream(ap.content.view_of(), mut canvas, init, page_matrix, data, mut doc, resources, mut bank, 0u64, clip)?
+    let no_dash = Vec.new<f32>()
+    run_stream(ap.content.view_of(), mut canvas, init, page_matrix, data, mut doc, resources, mut bank, 0u64, clip, no_dash.view_of(), 0.0)?
 }
 
 // Renders annotations with /AP normal appearance streams when a PDF document
