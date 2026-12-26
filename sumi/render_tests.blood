@@ -98,6 +98,8 @@ test "render draws Form XObject with matrix" {
     assert white.r == 255u8 && white.g == 255u8
 }
 
+const FORM_BBOX_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 16 >>\nstream\n1 0 0 rg /Fm1 Do\nendstream\nendobj\n5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Matrix [1 0 0 1 0 0] /Resources << >> /Length 14 >>\nstream\n0 0 10 10 re f\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000309 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n458\n%%EOF\n"
+
 const CLIP_RECT_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 38 >>\nstream\n0 0 5 5 re W n 1 0 0 rg 0 0 10 10 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n305\n%%EOF\n"
 
 const CLIP_EVENODD_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 52 >>\nstream\n0 0 10 10 re 2 2 6 6 re W* n 1 0 0 rg 0 0 10 10 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000217 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n319\n%%EOF\n"
@@ -111,6 +113,14 @@ const IMAGE_RGB_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>
 const IMAGE_MASK_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 33 >>\nstream\n1 0 0 rg 10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true /BitsPerComponent 1 /Filter /ASCIIHexDecode >>\nstream\n80>\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000326 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n488\n%%EOF\n"
 
 const IMAGE_GRAY_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 24 >>\nstream\n10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\n80>\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000317 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n487\n%%EOF\n"
+
+test "render clips Form XObject content to its BBox" {
+    let c = render_page(FORM_BBOX_PDF, 0u64, 1.0)?
+    let inside = rp_pixel(c, 2u64, 7u64)
+    assert inside.r > 200u8 && inside.g < 30u8 && inside.b < 30u8
+    let outside = rp_pixel(c, 7u64, 2u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+}
 
 test "render clips fill to W rectangle" {
     let c = render_page(CLIP_RECT_PDF, 0u64, 1.0)?
