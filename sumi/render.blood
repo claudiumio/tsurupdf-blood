@@ -29,6 +29,7 @@ struct GfxState {
     fill: Rgba,
     stroke: Rgba,
     line_width: f32,
+    line_cap: u8 = 0u8,
     text: TextState,
     font_idx: i64,
     fill_alpha: f32 = 1.0,
@@ -223,6 +224,8 @@ fn paint_path(
     do_fill: bool,
     do_stroke: bool,
     rule: FillRule,
+    dash: [f32],
+    dash_phase: f32,
 ) {
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
@@ -232,8 +235,14 @@ fn paint_path(
     if do_stroke {
         let m = Matrix.multiply(gs.ctm, page_matrix)
         let det = (m.a * m.d - m.b * m.c).abs()
-        let width = gs.line_width * det.sqrt()
-        stroke_clipped(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width, clip)
+        let scale = det.sqrt()
+        let width = gs.line_width * scale
+        let scaled = Vec.with_capacity<f32>(dash.len())
+        for d in dash { scaled.push(d * scale) }
+        stroke_pattern_clipped(
+            mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width, clip,
+            scaled.view_of(), dash_phase * scale, gs.line_cap,
+        )
     }
 }
 
@@ -280,15 +289,17 @@ fn paint_clipped(
     do_fill: bool,
     do_stroke: bool,
     rule: FillRule,
+    dash: [f32],
+    dash_phase: f32,
 ) {
     // Fill then stroke must be composited through the clip as one object.
     if clip.is_empty() || !(do_fill && do_stroke) {
-        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule)
+        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase)
         return
     }
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
     let unclipped = Vec.new<u8>()
-    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
+    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase)
     composite(mut canvas, layer, clip)
 }
 
@@ -470,6 +481,7 @@ fn build_soft_mask(
             }
             let mask_canvas = Canvas.new(width, height, PDF_TRANSPARENT)
             let empty = Vec.new<u8>()
+            let no_dash = Vec.new<f32>()
             let mask_clip = Vec.new<u8>()
             let bbox_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "BBox")
             let bbox = rect_of(data, mut doc, bbox_opt)?
@@ -485,7 +497,8 @@ fn build_soft_mask(
             }
             run_stream(
                 decoded.view_of(), mut mask_canvas, inner_gs, page_matrix,
-                data, mut doc, fres, mut bank, depth + 1u64, mask_clip, mut masks,
+                data, mut doc, fres, mut bank, depth + 1u64, mask_clip,
+                no_dash.view_of(), 0.0, mut masks,
             )?
             let n = width * height
             let out = Vec.filled(n, 0u8)
@@ -891,6 +904,493 @@ fn eval_function(
         return .Some(out)
     }
     .None
+}
+
+// Scalar 1-input PDF function (Types 0, 2 and 3) compiled for shading colour
+// evaluation. Vectors live in one table so each node stays Copy and per-pixel
+// evaluation allocates nothing.
+@derive(Copy)
+enum ShadeNode {
+    Exp {
+        domain_lo: f32,
+        domain_hi: f32,
+        exponent: f32,
+        c0: f32,
+        c1: f32,
+        range_lo: f32,
+        range_hi: f32,
+        has_range: bool,
+    },
+    Sampled {
+        domain_lo: f32,
+        domain_hi: f32,
+        size: u64,
+        samples_start: u64,
+        out_idx: u64,
+        want: u64,
+        encode_lo: f32,
+        encode_hi: f32,
+        decode_lo: f32,
+        decode_hi: f32,
+        range_lo: f32,
+        range_hi: f32,
+    },
+    Stitch {
+        domain_lo: f32,
+        domain_hi: f32,
+        bounds_start: u64,
+        bounds_len: u64,
+        encode_start: u64,
+        children_start: u64,
+        children_len: u64,
+        range_lo: f32,
+        range_hi: f32,
+        has_range: bool,
+    },
+}
+
+struct ShadeTable {
+    nodes: Vec<ShadeNode>,
+    samples: Vec<f32>,
+    bounds: Vec<f32>,
+    encode: Vec<f32>,
+    children: Vec<u64>,
+}
+
+fn ShadeTable.new() -> ShadeTable {
+    ShadeTable {
+        nodes: Vec.new<ShadeNode>(),
+        samples: Vec.new<f32>(),
+        bounds: Vec.new<f32>(),
+        encode: Vec.new<f32>(),
+        children: Vec.new<u64>(),
+    }
+}
+
+fn compile_shade_node(
+    data: [u8],
+    mut doc: pdf.Doc,
+    fn_id: pdf.ObjId,
+    want: u64,
+    out_idx: u64,
+    depth: u64,
+    mut table: ShadeTable,
+) -> Option<u64> fails { pdf.Error } {
+    if depth > MAX_FUNCTION_DEPTH || want == 0u64 || out_idx >= want { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, fn_id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Dict { .. } => {},
+        .Stream { .. } => {},
+        _ => return .None,
+    }
+    let ftype = int_field(data, mut doc, rid, "FunctionType", -1i64)?
+    let .Some(domain) = dict_numbers(data, mut doc, rid, "Domain")? else { return .None }
+    if domain.len() != 2u64 || domain[0] > domain[1] { return .None }
+    let range_opt = dict_numbers(data, mut doc, rid, "Range")?
+    let has_range = range_opt is .Some(_)
+    let range_lo = 0.0f32
+    let range_hi = 1.0f32
+    if range_opt is .Some(r) {
+        if r.len() < want * 2u64 { return .None }
+        for j in 0..want {
+            if r[j * 2u64] > r[j * 2u64 + 1u64] { return .None }
+        }
+        range_lo = r[out_idx * 2u64]
+        range_hi = r[out_idx * 2u64 + 1u64]
+    }
+    if ftype == 2i64 {
+        let .Some(exponent) = dict_number(data, mut doc, rid, "N")? else { return .None }
+        let c0_vals = dict_numbers(data, mut doc, rid, "C0")? ?? Vec.new<f32>()
+        let c1_vals = dict_numbers(data, mut doc, rid, "C1")? ?? Vec.new<f32>()
+        let c0 = if c0_vals.len() > out_idx { c0_vals[out_idx] } else { 0.0f32 }
+        let c1 = if c1_vals.len() > out_idx { c1_vals[out_idx] } else { 1.0f32 }
+        let idx = table.nodes.len()
+        table.nodes.push(ShadeNode.Exp {
+            domain_lo: domain[0],
+            domain_hi: domain[1],
+            exponent,
+            c0,
+            c1,
+            range_lo,
+            range_hi,
+            has_range,
+        })
+        return .Some(idx)
+    }
+    if ftype == 0i64 {
+        if !has_range { return .None }
+        let .Some(span) = stream_parts(data, mut doc, rid)? else { return .None }
+        let .Some(sizes_f) = dict_numbers(data, mut doc, rid, "Size")? else { return .None }
+        if sizes_f.len() < 1u64 { return .None }
+        let s0 = sizes_f[0]
+        if s0 < 1.0 || s0.floor() != s0 { return .None }
+        let size = s0.to_u64()
+        let bits_i = int_field(data, mut doc, rid, "BitsPerSample", 0i64)?
+        if bits_i != 1i64 && bits_i != 2i64 && bits_i != 4i64 && bits_i != 8i64
+            && bits_i != 12i64 && bits_i != 16i64 && bits_i != 24i64 && bits_i != 32i64 {
+            return .None
+        }
+        let bits = bits_i.to_u64()
+        if want > MAX_SAMPLED_VALUES / size { return .None }
+        let total = want * size
+        let raw = data[span.start..(span.start + span.len)]
+        let decoded = decode_stream(data, mut doc, span.dict, raw, pdf.MAX_STREAM_DECODE)?
+        if total * bits > decoded.len() * 8u64 { return .None }
+        let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
+        let samples_start = table.samples.len()
+        for i in 0..total {
+            let .Some(sample) = read_sample_bits(decoded.view_of(), i * bits, bits) else { return .None }
+            table.samples.push(sample.to_f32() / max_v)
+        }
+        let encode_lo = 0.0f32
+        let encode_hi = if size > 1u64 { (size - 1u64).to_f32() } else { 1.0f32 }
+        let enc_opt = dict_numbers(data, mut doc, rid, "Encode")?
+        if enc_opt is .Some(enc) && enc.len() >= 2u64 {
+            encode_lo = enc[0]
+            encode_hi = enc[1]
+        }
+        let decode_lo = range_lo
+        let decode_hi = range_hi
+        let dec_opt = dict_numbers(data, mut doc, rid, "Decode")?
+        if dec_opt is .Some(dec) && dec.len() >= (out_idx + 1u64) * 2u64 {
+            decode_lo = dec[out_idx * 2u64]
+            decode_hi = dec[out_idx * 2u64 + 1u64]
+        }
+        let idx = table.nodes.len()
+        table.nodes.push(ShadeNode.Sampled {
+            domain_lo: domain[0],
+            domain_hi: domain[1],
+            size,
+            samples_start,
+            out_idx,
+            want,
+            encode_lo,
+            encode_hi,
+            decode_lo,
+            decode_hi,
+            range_lo,
+            range_hi,
+        })
+        return .Some(idx)
+    }
+    if ftype == 3i64 {
+        let .Some(funcs_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "Functions")
+        else { return .None }
+        let frid = pdf.resolve_obj(data, mut doc, funcs_id)?
+        let .Array { start: fs, len: fl } = pdf.arena_get(doc.arena, frid) else { return .None }
+        let k = fl.to_u64()
+        if k == 0u64 { return .None }
+        let bounds_opt = dict_numbers(data, mut doc, rid, "Bounds")?
+        let bounds = bounds_opt ?? Vec.new<f32>()
+        if k > 1u64 && bounds.len() < k - 1u64 { return .None }
+        let .Some(enc) = dict_numbers(data, mut doc, rid, "Encode")? else { return .None }
+        if enc.len() < k * 2u64 { return .None }
+        let child_ids = Vec.new<u64>()
+        for i in 0..k {
+            let item = doc.arena.items()[fs.to_u64() + i]
+            let .Some(child) = compile_shade_node(data, mut doc, item, want, out_idx, depth + 1u64, mut table)?
+            else { return .None }
+            child_ids.push(child)
+        }
+        let bounds_start = table.bounds.len()
+        for i in 0..(k - 1u64) { table.bounds.push(bounds[i]) }
+        let encode_start = table.encode.len()
+        for i in 0..(k * 2u64) { table.encode.push(enc[i]) }
+        let children_start = table.children.len()
+        for c in child_ids { table.children.push(c) }
+        let idx = table.nodes.len()
+        table.nodes.push(ShadeNode.Stitch {
+            domain_lo: domain[0],
+            domain_hi: domain[1],
+            bounds_start,
+            bounds_len: k - 1u64,
+            encode_start,
+            children_start,
+            children_len: k,
+            range_lo,
+            range_hi,
+            has_range,
+        })
+        return .Some(idx)
+    }
+    .None
+}
+
+fn compile_shading_nodes(
+    data: [u8],
+    mut doc: pdf.Doc,
+    id: pdf.ObjId,
+    want: u64,
+    mut table: ShadeTable,
+) -> Option<Vec<u64>> fails { pdf.Error } {
+    let out = Vec.new<u64>()
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Array { start, len } => {
+            let k = len.to_u64()
+            if k == 1u64 {
+                let item = doc.arena.items()[start.to_u64()]
+                for j in 0..want {
+                    let .Some(idx) = compile_shade_node(data, mut doc, item, want, j, 0u64, mut table)?
+                    else { return .None }
+                    out.push(idx)
+                }
+                return .Some(out)
+            }
+            if k == want {
+                for i in 0..k {
+                    let item = doc.arena.items()[start.to_u64() + i]
+                    let .Some(idx) = compile_shade_node(data, mut doc, item, 1u64, 0u64, 0u64, mut table)?
+                    else { return .None }
+                    out.push(idx)
+                }
+                return .Some(out)
+            }
+            .None
+        },
+        _ => {
+            for j in 0..want {
+                let .Some(idx) = compile_shade_node(data, mut doc, id, want, j, 0u64, mut table)?
+                else { return .None }
+                out.push(idx)
+            }
+            .Some(out)
+        },
+    }
+}
+
+fn eval_shade_node(table: ShadeTable, idx: u64, x: f32) -> f32 {
+    match table.nodes[idx] {
+        .Exp { domain_lo, domain_hi, exponent, c0, c1, range_lo, range_hi, has_range } => {
+            let xc = x.clamp(domain_lo, domain_hi)
+            let power = xc.pow(exponent)
+            let p = if std.f32.is_nan(power) { 0.0f32 } else { power }
+            let y = c0 + p * (c1 - c0)
+            if has_range { y.clamp(range_lo, range_hi) } else { y }
+        },
+        .Sampled {
+            domain_lo, domain_hi, size, samples_start, out_idx, want,
+            encode_lo, encode_hi, decode_lo, decode_hi, range_lo, range_hi,
+        } => {
+            let xc = x.clamp(domain_lo, domain_hi)
+            let pos = lerp_f(xc, domain_lo, domain_hi, encode_lo, encode_hi)
+                .clamp(0.0, (size - 1u64).to_f32())
+            let base = pos.floor()
+            let i0 = base.to_u64()
+            let i1 = if i0 + 1u64 < size { i0 + 1u64 } else { i0 }
+            let frac = pos - base
+            let a = table.samples[samples_start + i0 * want + out_idx]
+            let b = table.samples[samples_start + i1 * want + out_idx]
+            let s = a + (b - a) * frac
+            let y = lerp_f(s, 0.0, 1.0, decode_lo, decode_hi)
+            y.clamp(range_lo, range_hi)
+        },
+        .Stitch {
+            domain_lo, domain_hi, bounds_start, bounds_len, encode_start,
+            children_start, children_len, range_lo, range_hi, has_range,
+        } => {
+            let xc = x.clamp(domain_lo, domain_hi)
+            let chosen = bounds_len
+            for i in 0..bounds_len {
+                if xc < table.bounds[bounds_start + i] { chosen = i; break }
+            }
+            let low = if chosen == 0u64 { domain_lo } else { table.bounds[bounds_start + chosen - 1u64] }
+            let high = if chosen == bounds_len { domain_hi } else { table.bounds[bounds_start + chosen] }
+            let mapped = lerp_f(
+                xc, low, high,
+                table.encode[encode_start + chosen * 2u64],
+                table.encode[encode_start + chosen * 2u64 + 1u64],
+            )
+            let child = table.children[children_start + chosen]
+            let y = eval_shade_node(table, child, mapped)
+            if has_range { y.clamp(range_lo, range_hi) } else { y }
+        },
+    }
+}
+
+fn bool_array_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Vec<bool> fails { pdf.Error } {
+    let out = Vec.new<bool>()
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return out }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return out }
+    for i in 0..len.to_u64() {
+        let item = doc.arena.items()[start.to_u64() + i]
+        let irid = pdf.resolve_obj(data, mut doc, item)?
+        match pdf.arena_get(doc.arena, irid) {
+            .Bool(v) => out.push(v),
+            _ => out.push(false),
+        }
+    }
+    out
+}
+
+fn paint_shading(
+    mut canvas: Canvas,
+    clip: [u8],
+    gs: GfxState,
+    page_matrix: Matrix,
+    data: [u8],
+    mut doc: pdf.Doc,
+    shading_ref: pdf.ObjId,
+) fails { pdf.Error } {
+    if canvas.width == 0u64 || canvas.height == 0u64 { return }
+    let alpha_scale = gs.fill_alpha.clamp(0.0, 1.0)
+    if alpha_scale <= 0.0 { return }
+    let rid = pdf.resolve_obj(data, mut doc, shading_ref)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Dict { .. } => {},
+        .Stream { .. } => {},
+        _ => return,
+    }
+    let stype = int_field(data, mut doc, rid, "ShadingType", -1i64)?
+    if stype != 2i64 && stype != 3i64 { return }
+    let .Some(cs_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "ColorSpace")
+    else { return }
+    let space_opt = paint_space_of(data, mut doc, cs_id)?
+    let .Some(space) = space_opt else { return }
+    let want = space_components(space)
+    if want == 0u64 { return }
+    let .Some(fn_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "Function")
+    else { return }
+    let table = ShadeTable.new()
+    let fn_opt = compile_shading_nodes(data, mut doc, fn_id, want, mut table)?
+    let .Some(nodes) = fn_opt else { return }
+    let .Some(coords) = dict_numbers(data, mut doc, rid, "Coords")? else { return }
+    if stype == 2i64 && coords.len() < 4u64 { return }
+    if stype == 3i64 && coords.len() < 6u64 { return }
+    let t0 = 0.0f32
+    let t1 = 1.0f32
+    let dom_opt = dict_numbers(data, mut doc, rid, "Domain")?
+    if dom_opt is .Some(d) && d.len() >= 2u64 {
+        t0 = d[0]
+        t1 = d[1]
+    }
+    let ext = bool_array_field(data, mut doc, rid, "Extend")?
+    let extend0 = if ext.len() > 0u64 { ext[0] } else { false }
+    let extend1 = if ext.len() > 1u64 { ext[1] } else { false }
+    let m = Matrix.multiply(gs.ctm, page_matrix)
+    let .Some(inv) = Matrix.inverse(m) else { return }
+    let wf = canvas.width.to_f32()
+    let hf = canvas.height.to_f32()
+    let x0 = 0u64
+    let x1 = canvas.width
+    let y0 = 0u64
+    let y1 = canvas.height
+    let bbox_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), rid, "BBox")
+    let bbox = rect_of(data, mut doc, bbox_opt)?
+    if bbox is .Some(b) {
+        let p0 = dev(m, b.x, b.y)
+        let p1 = dev(m, b.x + b.w, b.y)
+        let p2 = dev(m, b.x + b.w, b.y + b.h)
+        let p3 = dev(m, b.x, b.y + b.h)
+        let min_x = p0.x.min(p1.x).min(p2.x).min(p3.x)
+        let max_x = p0.x.max(p1.x).max(p2.x).max(p3.x)
+        let min_y = p0.y.min(p1.y).min(p2.y).min(p3.y)
+        let max_y = p0.y.max(p1.y).max(p2.y).max(p3.y)
+        x0 = min_x.max(0.0).min(wf).floor().to_u64()
+        x1 = max_x.max(0.0).min(wf).ceil().to_u64()
+        y0 = min_y.max(0.0).min(hf).floor().to_u64()
+        y1 = max_y.max(0.0).min(hf).ceil().to_u64()
+    }
+    if x1 <= x0 || y1 <= y0 { return }
+    let width = canvas.width
+    let vals = Vec.filled(want, 0.0f32)
+    let coeffs = Vec.with_capacity<f64>(want)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let cov = if clip.is_empty() {
+                1.0f32
+            } else {
+                clip[y * width + x].to_f32() / 255.0
+            }
+            if cov <= 0.0 { continue }
+            let q = inv.apply(Point { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            let s = 0.0f32
+            if stype == 2i64 {
+                let dx = coords[2] - coords[0]
+                let dy = coords[3] - coords[1]
+                let len2 = dx * dx + dy * dy
+                if len2 <= 0.0 { continue }
+                let proj = ((q.x - coords[0]) * dx + (q.y - coords[1]) * dy) / len2
+                if proj < 0.0 {
+                    if !extend0 { continue }
+                    s = 0.0f32
+                } else if proj > 1.0 {
+                    if !extend1 { continue }
+                    s = 1.0f32
+                } else {
+                    s = proj
+                }
+            } else {
+                let dx = coords[3] - coords[0]
+                let dy = coords[4] - coords[1]
+                let dr = coords[5] - coords[2]
+                let sr = coords[2]
+                let qa = dx * dx + dy * dy - dr * dr
+                let px = q.x - coords[0]
+                let py = q.y - coords[1]
+                let qb = -2.0 * (px * dx + py * dy + sr * dr)
+                let qc = px * px + py * py - sr * sr
+                let a_zero = qa.abs() < 0.000001
+                let b_zero = qb.abs() < 0.000001
+                let raw_s = 0.0f32
+                let ok = true
+                if b_zero {
+                    if a_zero {
+                        ok = false
+                    } else {
+                        let v = -qc / qa
+                        if v < 0.0 { ok = false } else { raw_s = v.sqrt() }
+                    }
+                } else if a_zero {
+                    raw_s = -qc / qb
+                } else {
+                    let disc = qb * qb - 4.0 * qa * qc
+                    if disc < 0.0 {
+                        ok = false
+                    } else {
+                        let root = disc.sqrt()
+                        let ta = (-qb - root) / (2.0 * qa)
+                        let tb = (-qb + root) / (2.0 * qa)
+                        let s1 = if qa <= 0.0 { tb } else { ta }
+                        let s2 = if qa <= 0.0 { ta } else { tb }
+                        let decreasing = dr < 0.0 && (dx * dx + dy * dy).sqrt() < -dr
+                        if decreasing {
+                            raw_s = if s1 >= 0.0 || extend0 { s1 } else { s2 }
+                        } else {
+                            raw_s = if s2 <= 1.0 || extend1 { s2 } else { s1 }
+                        }
+                        if sr + raw_s * dr < 0.0 { ok = false }
+                    }
+                }
+                if !ok || std.f32.is_nan(raw_s) { continue }
+                if raw_s < 0.0 {
+                    if !extend0 { continue }
+                    s = 0.0f32
+                } else if raw_s > 1.0 {
+                    if !extend1 { continue }
+                    s = 1.0f32
+                } else {
+                    s = raw_s
+                }
+            }
+            let input = t0 + s * (t1 - t0)
+            for j in 0..want { vals[j] = eval_shade_node(table, nodes[j], input) }
+            let color: Option<Rgba> = match space {
+                .Gray => .Some(gray(vals[0])),
+                .Rgb => .Some(rgb(vals[0], vals[1], vals[2])),
+                .Cmyk => .Some(cmyk(vals[0], vals[1], vals[2], vals[3])),
+                _ => {
+                    coeffs.clear()
+                    for j in 0..want { coeffs.push(vals[j].to_f64()) }
+                    apply_space_color(data, mut doc, space, coeffs.view_of())?
+                },
+            }
+            if color is .Some(px) {
+                blend_pixel(mut canvas, x, y, px, cov * alpha_scale)
+            }
+        }
+    }
 }
 
 fn paint_space_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<PaintSpace> fails { pdf.Error } {
@@ -2146,12 +2646,19 @@ fn run_stream(
     mut bank: FontBank,
     depth: u64,
     init_clip: Vec<u8>,
+    init_dash: [f32],
+    init_phase: f32,
     mut masks: Vec<SoftMask>,
 ) fails { pdf.Error } {
     let gs = init
     let clip = init_clip.clone()
+    let dash = Vec.new<f32>()
+    for d in init_dash { dash.push(d) }
+    let dash_phase = init_phase
     let saved = Vec.new<GfxState>()
     let saved_clips = Vec.new<Vec<u8>>()
+    let saved_dash = Vec.new<Vec<f32>>()
+    let saved_phase = Vec.new<f32>()
     let toks = parse_tokens(stream)
     let nums = Vec.new<f64>()
     let name = ""
@@ -2178,10 +2685,37 @@ fn run_stream(
                 if op == "q" {
                     saved.push(gs)
                     saved_clips.push(clip.clone())
+                    saved_dash.push(dash.clone())
+                    saved_phase.push(dash_phase)
                 } else if op == "Q" {
                     gs = saved.pop() ?? gs
                     let prev_clip = saved_clips.pop() ?? clip.clone()
                     clip = prev_clip
+                    let prev_dash = saved_dash.pop() ?? Vec.new<f32>()
+                    dash = prev_dash
+                    dash_phase = saved_phase.pop() ?? 0.0
+                } else if op == "d" {
+                    let phase = if nums.len() >= 1u64 { v(nums.view_of(), 1u64) } else { 0.0 }
+                    dash.clear()
+                    let items = std.mem.replace<Vec<Token>>(mut arr, [])
+                    let good = true
+                    for item in move items {
+                        match item {
+                            .Int(x) => {
+                                if x < 0i64 { good = false } else { dash.push(x.to_f32()) }
+                            },
+                            .Real(x) => {
+                                if x < 0.0 || std.f32.is_nan(x.to_f32()) {
+                                    good = false
+                                } else {
+                                    dash.push(x.to_f32())
+                                }
+                            },
+                            _ => {},
+                        }
+                    }
+                    if !good { dash.clear() }
+                    dash_phase = phase
                 } else if op == "gs" {
                     let gs_ref = resource_entry(data, mut doc, resources, "ExtGState", name)?
                     if gs_ref is .Some(gid_ref) {
@@ -2334,10 +2868,10 @@ fn run_stream(
                     let rule: FillRule = if op == "f*" || op == "B*" || op == "b*" { .EvenOdd } else { .NonZero }
                     if gs.blend != .Normal || gs.soft_mask >= 0i64 {
                         let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-                        paint_clipped(mut layer, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
+                        paint_clipped(mut layer, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
                         composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks.view_of(), gs.soft_mask))
                     } else {
-                        paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
+                        paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
                     }
                     path = Path.new()
                     has_cur = false
@@ -2347,6 +2881,11 @@ fn run_stream(
                 } else if op == "w" {
                     if nums.len() >= 1u64 {
                         gs.line_width = v(nums.view_of(), 1u64).max(0.0)
+                    }
+                } else if op == "J" {
+                    if nums.len() >= 1u64 {
+                        let cap = v(nums.view_of(), 1u64).to_i64()
+                        gs.line_cap = if cap == 1i64 || cap == 2i64 { cap.to_u8() } else { 0u8 }
                     }
                 } else if op == "g" {
                     if nums.len() >= 1u64 {
@@ -2470,6 +3009,11 @@ fn run_stream(
                             _ => {}
                         }
                     }
+                } else if op == "sh" {
+                    let sh_ref = resource_entry(data, mut doc, resources, "Shading", name)?
+                    if sh_ref is .Some(ref_id) {
+                        paint_shading(mut canvas, clip.view_of(), gs, page_matrix, data, mut doc, ref_id)?
+                    }
                 } else if op == "Do" {
                     if depth < MAX_FORM_DEPTH {
                         let xref = xobject_ref(data, mut doc, resources, name)?
@@ -2543,7 +3087,8 @@ fn run_stream(
                                             if !isolated { copy_backdrop(mut layer, canvas, form_clip.view_of()) }
                                             run_stream(
                                                 decoded.view_of(), mut layer, inner_gs, page_matrix,
-                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip, mut masks,
+                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip,
+                                                dash.view_of(), dash_phase, mut masks,
                                             )?
                                             composite_layer(
                                                 mut canvas, layer, outer_gs.blend, outer_gs.fill_alpha,
@@ -2552,7 +3097,8 @@ fn run_stream(
                                         } else {
                                             run_stream(
                                                 decoded.view_of(), mut canvas, inner_gs, page_matrix,
-                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip, mut masks,
+                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip,
+                                                dash.view_of(), dash_phase, mut masks,
                                             )?
                                         }
                                         gs = outer_gs
@@ -2618,10 +3164,11 @@ fn render_page_impl(
     }
     let bank = FontBank.new(fallback_regular, fallback_bold)
     let no_clip = Vec.new<u8>()
+    let no_dash = Vec.new<f32>()
     let masks = Vec.new<SoftMask>()
     // Page contents blend against a transparent backdrop, then the page is
     // composited over white paper.
-    run_stream(content.view_of(), mut layer, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip.clone(), mut masks)?
+    run_stream(content.view_of(), mut layer, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip.clone(), no_dash.view_of(), 0.0, mut masks)?
     let canvas = Canvas.new(width, height, PDF_WHITE)
     composite_layer(mut canvas, layer, .Normal, 1.0, no_clip.view_of())
     let anns = an_page_annotations(data, mut doc, page_index)?

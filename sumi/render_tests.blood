@@ -996,6 +996,109 @@ test "render falls back when a Separation tint transform is Type 4" {
     assert p.r == 76u8 && p.g == 66u8 && p.b == 64u8
 }
 
+// Dashes a horizontal stroke with an initial phase of 3: the first gap starts
+// at x=17 instead of x=20, and the last on-run reaches x=90.
+fn rp_dash_phase_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>"))
+    let content = tcontent("0 0 0 RG 6 w 0 J [10 10] 3 d 10 50 m 90 50 l S\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render applies dash pattern with initial phase" {
+    let data = rp_dash_phase_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let start = rp_pixel(c, 12u64, 50u64)
+    assert start.r == 0u8 && start.g == 0u8 && start.b == 0u8
+    let early_gap = rp_pixel(c, 18u64, 50u64)
+    assert early_gap.r == 255u8 && early_gap.g == 255u8 && early_gap.b == 255u8
+    let gap = rp_pixel(c, 20u64, 50u64)
+    assert gap.r == 255u8 && gap.g == 255u8 && gap.b == 255u8
+    let second = rp_pixel(c, 30u64, 50u64)
+    assert second.r == 0u8 && second.g == 0u8 && second.b == 0u8
+    let next_gap = rp_pixel(c, 40u64, 50u64)
+    assert next_gap.r == 255u8 && next_gap.g == 255u8 && next_gap.b == 255u8
+    let tail = rp_pixel(c, 88u64, 50u64)
+    assert tail.r == 0u8 && tail.g == 0u8 && tail.b == 0u8
+}
+
+// Axial DeviceRGB shading from black to red across [0,100], clipped to a
+// rectangle that leaves the page edges untouched.
+fn rp_axial_shading_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >> /Extend [true true] >> >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q 10 60 80 30 re W n /Sh sh Q\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render paints axial shading clipped to a rectangle" {
+    let data = rp_axial_shading_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let outside = rp_pixel(c, 5u64, 25u64)
+    assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
+    let below = rp_pixel(c, 50u64, 60u64)
+    assert below.r == 255u8 && below.g == 255u8 && below.b == 255u8
+    let low = rp_pixel(c, 25u64, 25u64)
+    assert low.r >= 62u8 && low.r <= 68u8 && low.g == 0u8 && low.b == 0u8
+    let mid = rp_pixel(c, 50u64, 25u64)
+    assert mid.r >= 126u8 && mid.r <= 132u8 && mid.g == 0u8 && mid.b == 0u8
+    let high = rp_pixel(c, 75u64, 25u64)
+    assert high.r >= 190u8 && high.r <= 196u8 && high.g == 0u8 && high.b == 0u8
+}
+
+// Stitched axial shading: blue to black over the first half, black to red over
+// the second half.
+fn rp_stitched_shading_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [ << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 0] /N 1 >> << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >> ] >> /Extend [true true] >> >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q 0 0 100 100 re W n /Sh sh Q\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render paints axial shading through a stitched function" {
+    let data = rp_stitched_shading_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let low = rp_pixel(c, 25u64, 50u64)
+    assert low.r < 5u8 && low.g == 0u8 && low.b >= 120u8 && low.b <= 135u8
+    let mid = rp_pixel(c, 50u64, 50u64)
+    assert mid.r < 10u8 && mid.g < 5u8 && mid.b < 10u8
+    let high = rp_pixel(c, 75u64, 50u64)
+    assert high.r >= 125u8 && high.r <= 140u8 && high.g == 0u8 && high.b < 5u8
+}
+
+// Concentric radial shading: center at (50,50), start radius 5 (blue) and end
+// radius 45 (red), extending both ends.
+fn rp_radial_shading_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 5 50 50 45] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [1 0 0] /N 1 >> /Extend [true true] >> >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q 0 0 100 100 re W n /Sh sh Q\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render paints radial shading and extends both ends" {
+    let data = rp_radial_shading_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let center = rp_pixel(c, 50u64, 50u64)
+    assert center.r == 0u8 && center.g == 0u8 && center.b == 255u8
+    let inside = rp_pixel(c, 51u64, 50u64)
+    assert inside.r == 0u8 && inside.g == 0u8 && inside.b == 255u8
+    let mid = rp_pixel(c, 75u64, 50u64)
+    assert mid.r >= 125u8 && mid.r <= 137u8 && mid.g == 0u8 && mid.b >= 118u8 && mid.b <= 130u8
+    let corner = rp_pixel(c, 5u64, 5u64)
+    assert corner.r == 255u8 && corner.g == 0u8 && corner.b == 0u8
+}
 const BLEND_MODES_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 10] /Resources 5 0 R /Contents 4 0 R  >>\nendobj\n4 0 obj\n<< /Length 278  >>\nstream\nq 0.8 0.4 0.2 rg 0 0 40 10 re f Q\nq /B0 gs 0.5 0.5 0.5 rg 0 0 8 10 re f Q\nq /B1 gs 0.2 0.3 0.1 rg 8 0 8 10 re f Q\nq /B2 gs 0.9 0.2 0.7 rg 16 0 8 10 re f Q\nq /B3 gs 0.1 0.9 0.2 rg 24 0 8 10 re f Q\nq /B4 gs 0.2 0.6 0.8 rg 32 0 8 10 re f Q\nq /B1 gs 0.2 0.6 0.8 rg 40 0 10 10 re f Q\nendstream\nendobj\n5 0 obj\n<< /ExtGState << /B0 6 0 R /B1 7 0 R /B2 8 0 R /B3 9 0 R /B4 10 0 R >> >>\nendobj\n6 0 obj\n<< /Type /ExtGState /BM /Multiply >>\nendobj\n7 0 obj\n<< /Type /ExtGState /BM /Screen >>\nendobj\n8 0 obj\n<< /Type /ExtGState /BM /Darken >>\nendobj\n9 0 obj\n<< /Type /ExtGState /BM /Lighten >>\nendobj\n10 0 obj\n<< /Type /ExtGState /BM /Overlay >>\nendobj\nxref\n0 11\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000218 00000 n \n0000000548 00000 n \n0000000637 00000 n \n0000000689 00000 n \n0000000739 00000 n \n0000000789 00000 n \n0000000840 00000 n \ntrailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n892\n%%EOF\n"
 const SMASK_LUM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 72  >>\nstream\nq 0.1 0.4 0.9 rg 0 0 10 10 re f Q\nq /GS gs 0.9 0.2 0.1 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >>\nendobj\n6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 6 6] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << >> /Length 35 >>\nstream\n0 g 0 0 6 6 re f 0.8 g 2 2 4 4 re f\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000244 00000 n \n0000000367 00000 n \n0000000442 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n644\n%%EOF\n"
 const SMASK_ALPHA_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 72  >>\nstream\nq 0.1 0.4 0.9 rg 0 0 10 10 re f Q\nq /GS gs 0.9 0.2 0.1 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /SMask << /S /Alpha /G 6 0 R >> >>\nendobj\n6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << >> /Length 16 >>\nstream\n1 g 2 2 4 4 re f\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000244 00000 n \n0000000367 00000 n \n0000000437 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n622\n%%EOF\n"
@@ -1088,4 +1191,3 @@ test "render applies group blend mode and alpha when compositing a group" {
     assert px.g >= 124u8 && px.g <= 132u8
     assert px.b >= 22u8 && px.b <= 30u8
 }
-
