@@ -1,0 +1,68 @@
+namespace sumi
+
+// Text rendered from the glyph cache, against the path rasterizer.
+
+fn gc_render(content: str) -> Canvas fails { pdf.Error } {
+    let font = ttf_font(false, false)
+    let empty = Vec.new<u8>()
+    let doc = tpdf_doc_text(tcontent(content).view_of(), tembedded_font_body(true), font.view_of(), empty.view_of())
+    render_page(doc.view_of(), 0u64, 1.0)?
+}
+
+fn gc_max_diff(a: Canvas, b: Canvas) -> u8 {
+    let worst = 0u8
+    for i in 0..a.rgba.len() {
+        let x = a.rgba[i]
+        let y = b.rgba[i]
+        worst = std.num.max(worst, if x > y { x - y } else { y - x })
+    }
+    worst
+}
+
+// A shear of 0.000001 moves nothing visibly but keeps the text off the cache.
+test "cached glyphs match the path rasterizer on the phase grid" {
+    let cached = gc_render("BT /F1 20 Tf 1 0 0 1 10.25 50.75 Tm (ABBA) Tj 1 0 0 1 -5.5 80 Tm (AB) Tj 0 1 -1 0 90.5 10 Tm (AB) Tj ET q 0 0 33 100 re W n 0 0 1 rg BT /F1 20 Tf 1 0 0 1 20 20 Tm (ABA) Tj ET Q")?
+    let path = gc_render("BT /F1 20 Tf 1 0.000001 0 1 10.25 50.75 Tm (ABBA) Tj 1 0.000001 0 1 -5.5 80 Tm (AB) Tj 0.000001 1 -1 0.000001 90.5 10 Tm (AB) Tj ET q 0 0 33 100 re W n 0 0 1 rg BT /F1 20 Tf 1 0.000001 0 1 20 20 Tm (ABA) Tj ET Q")?
+    assert tdark(cached, 16u64, 42u64)
+    assert gc_max_diff(cached, path) <= 1u8
+}
+
+test "glyph origins are rounded to quarter pixels" {
+    let at = gc_render("BT /F1 20 Tf 10 50 Td (AB) Tj ET")?
+    let near = gc_render("BT /F1 20 Tf 10.05 50.05 Td (AB) Tj ET")?
+    let quarter = gc_render("BT /F1 20 Tf 10.25 50 Td (AB) Tj ET")?
+    assert gc_max_diff(at, near) == 0u8
+    assert gc_max_diff(at, quarter) > 0u8
+}
+
+test "text above the cached size keeps its exact position" {
+    let at = gc_render("BT /F1 80 Tf 10 20 Td (A) Tj ET")?
+    let near = gc_render("BT /F1 80 Tf 10.05 20 Td (A) Tj ET")?
+    assert gc_max_diff(at, near) > 0u8
+}
+
+test "outlines far bigger than the em and a full cache fall back to the path" {
+    let font = ttf_font(false, false)
+    let .Some(face) = Face.parse(font.view_of()) else { assert false; return }
+    let cache = GlyphCache.new()
+    let huge = Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 0.0 }
+    assert glyph_place(mut cache, face, 0i64, 1u16, huge).is_none()
+    let small = Matrix { a: 0.02, b: 0.0, c: 0.0, d: -0.02, e: 0.0, f: 0.0 }
+    cache.samples = MAX_CACHED_COVERAGE + 1u64
+    assert glyph_place(mut cache, face, 0i64, 1u16, small).is_none()
+    assert cache.masks.is_empty()
+}
+
+test "a repeated glyph is rasterized once per phase" {
+    let font = ttf_font(false, false)
+    let .Some(face) = Face.parse(font.view_of()) else { assert false; return }
+    let cache = GlyphCache.new()
+    for i in 0..1000u64 {
+        let trm = Matrix { a: 0.02, b: 0.0, c: 0.0, d: -0.02, e: i.to_f32() * 12.25, f: 50.0 }
+        assert glyph_place(mut cache, face, 0i64, 1u16, trm).is_some()
+    }
+    assert cache.masks.len() == 4u64
+    cache.samples = MAX_CACHED_COVERAGE + 1u64
+    glyph_cache_trim(mut cache)
+    assert cache.masks.len() == 0u64
+}

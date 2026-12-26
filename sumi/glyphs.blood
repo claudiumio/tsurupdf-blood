@@ -1,0 +1,168 @@
+namespace sumi
+
+// Text set upright (or turned by quarter turns) is rasterized once per glyph,
+// size and quarter-pixel phase, then composed from those coverage masks, so a
+// repeated glyph is not outlined again. Glyph origins are rounded to the phase
+// grid: at most 1/8 px away from their exact position on each axis.
+
+const GLYPH_PHASES: f32 = 4.0
+// Larger text is rare, costly to keep and rasterized exactly as before.
+const MAX_CACHED_EM: f32 = 64.0
+const MAX_CACHED_ORIGIN: f32 = 1000000.0
+// A font can declare outlines far bigger than its em; those are not kept.
+const MAX_MASK_SIDE: f32 = 256.0
+// Coverage samples kept (4 MiB); once full, the cache starts over at the next string.
+const MAX_CACHED_COVERAGE: u64 = 1048576u64
+
+@derive(Copy, Eq, Hash)
+struct GlyphKey { face: i64, gid: u16, a: u32, b: u32, c: u32, d: u32, phase_x: u32, phase_y: u32 }
+
+// Coverage of one glyph; left and top are relative to the pixel of its origin.
+struct GlyphMask { left: i64, top: i64, width: u64, height: u64, coverage: Vec<f32> }
+
+struct GlyphCache { index: Map<GlyphKey, u64>, masks: Vec<GlyphMask>, samples: u64 }
+
+@derive(Copy)
+struct PlacedGlyph { mask: u64, x: i64, y: i64 }
+
+fn GlyphCache.new() -> GlyphCache {
+    GlyphCache { index: Map.new<GlyphKey, u64>(), masks: Vec.new<GlyphMask>(), samples: 0u64 }
+}
+
+// Placed glyphs refer to masks by position, so the cache only starts over between strings.
+fn glyph_cache_trim(mut cache: GlyphCache) {
+    if cache.samples > MAX_CACHED_COVERAGE { cache = GlyphCache.new() }
+}
+
+fn glyph_cacheable(trm: Matrix, upem: f32) -> bool {
+    let turned = (trm.b == 0.0 && trm.c == 0.0) || (trm.a == 0.0 && trm.d == 0.0)
+    let em = trm.a.abs().max(trm.b.abs()).max(trm.c.abs()).max(trm.d.abs()) * upem
+    turned && em <= MAX_CACHED_EM
+}
+
+// Whole pixel and quarter-pixel phase nearest to a device coordinate.
+fn glyph_snap(at: f32) -> (i64, u32) {
+    let step = (at * GLYPH_PHASES).round()
+    let pixel = (step / GLYPH_PHASES).floor()
+    (pixel.to_i64(), (step - pixel * GLYPH_PHASES).to_u32())
+}
+
+fn glyph_mask(segs: Vec<PathSeg>, trm: Matrix) -> Option<GlyphMask> {
+    let subs = flatten(glyph_path(segs, trm), FLATTEN_TOLERANCE)
+    if subs.is_empty() {
+        return .Some(GlyphMask { left: 0i64, top: 0i64, width: 0u64, height: 0u64, coverage: Vec.new<f32>() })
+    }
+    let min_x = 1.0e30f32
+    let min_y = 1.0e30f32
+    let max_x = -1.0e30f32
+    let max_y = -1.0e30f32
+    for sp in subs {
+        for p in sp.points {
+            min_x = min_x.min(p.x)
+            min_y = min_y.min(p.y)
+            max_x = max_x.max(p.x)
+            max_y = max_y.max(p.y)
+        }
+    }
+    let left = min_x.floor()
+    let top = min_y.floor()
+    let side = (max_x.ceil() - left).max(max_y.ceil() - top)
+    let reach = left.abs().max(top.abs())
+    if !(side <= MAX_MASK_SIDE && reach < MAX_CACHED_ORIGIN) { return .None }
+    let width = (max_x.ceil() - left).to_u64()
+    let height = (max_y.ceil() - top).to_u64()
+    let shifted = Vec.new<Subpath>()
+    for sp in subs {
+        let points = Vec.new<Pt>()
+        for p in sp.points { points.push(Pt { x: p.x - left, y: p.y - top }) }
+        shifted.push(Subpath { points, closed: sp.closed })
+    }
+    let coverage = Vec.filled(width * height, 0.0f32)
+    coverage_rows(width, height, shifted, .NonZero, |y: u64, x0: u64, row: [f32]| -> () {
+        for x in 0..row.len() { coverage[y * width + x0 + x] = row[x] }
+    })
+    .Some(GlyphMask { left: left.to_i64(), top: top.to_i64(), width, height, coverage })
+}
+
+// The mask for one glyph at its device position, rasterized on first use.
+// None means the glyph has to be filled as a path.
+fn glyph_place(mut cache: GlyphCache, face: Face, face_idx: i64, gid: u16, trm: Matrix) -> Option<PlacedGlyph> {
+    // Also rejects NaN; such a glyph is far off any page.
+    if !(trm.e.abs() < MAX_CACHED_ORIGIN && trm.f.abs() < MAX_CACHED_ORIGIN) { return .None }
+    let (x, phase_x) = glyph_snap(trm.e)
+    let (y, phase_y) = glyph_snap(trm.f)
+    let key = GlyphKey {
+        face: face_idx,
+        gid,
+        a: trm.a.to_bits(),
+        b: trm.b.to_bits(),
+        c: trm.c.to_bits(),
+        d: trm.d.to_bits(),
+        phase_x,
+        phase_y,
+    }
+    match cache.index.lookup(key) {
+        .Some(mask) => .Some(PlacedGlyph { mask, x, y }),
+        .None => {
+            if cache.samples > MAX_CACHED_COVERAGE { return .None }
+            let at = Matrix { e: phase_x.to_f32() / GLYPH_PHASES, f: phase_y.to_f32() / GLYPH_PHASES, ..trm }
+            let .Some(built) = glyph_mask(face.outline(gid), at) else { return .None }
+            cache.samples = cache.samples + built.coverage.len()
+            let mask = cache.masks.len()
+            cache.masks.push(built)
+            cache.index.insert(key, mask)
+            .Some(PlacedGlyph { mask, x, y })
+        }
+    }
+}
+
+// Adds the coverage of a whole string before painting, so a pixel shared by two
+// glyphs is blended once, as when the string is filled as one path.
+fn paint_glyphs(mut canvas: Canvas, cache: GlyphCache, placed: Vec<PlacedGlyph>, paint: Rgba, clip: [u8]) {
+    let min_x = canvas.width.to_i64()
+    let min_y = canvas.height.to_i64()
+    let max_x = 0i64
+    let max_y = 0i64
+    for p in placed {
+        let left = p.x + cache.masks[p.mask].left
+        let top = p.y + cache.masks[p.mask].top
+        min_x = std.num.min(min_x, left)
+        min_y = std.num.min(min_y, top)
+        max_x = std.num.max(max_x, left + cache.masks[p.mask].width.to_i64())
+        max_y = std.num.max(max_y, top + cache.masks[p.mask].height.to_i64())
+    }
+    min_x = std.num.max(min_x, 0i64)
+    min_y = std.num.max(min_y, 0i64)
+    max_x = std.num.min(max_x, canvas.width.to_i64())
+    max_y = std.num.min(max_y, canvas.height.to_i64())
+    if max_x <= min_x || max_y <= min_y { return }
+    let width = (max_x - min_x).to_u64()
+    let height = (max_y - min_y).to_u64()
+    let sum = Vec.filled(width * height, 0.0f32)
+    for p in placed {
+        let left = p.x + cache.masks[p.mask].left - min_x
+        let top = p.y + cache.masks[p.mask].top - min_y
+        let mask_w = cache.masks[p.mask].width.to_i64()
+        let x0 = std.num.max(0i64 - left, 0i64)
+        let x1 = std.num.min(mask_w, width.to_i64() - left)
+        let y0 = std.num.max(0i64 - top, 0i64)
+        let y1 = std.num.min(cache.masks[p.mask].height.to_i64(), height.to_i64() - top)
+        if x1 <= x0 || y1 <= y0 { continue }
+        for row in y0.to_u64()..y1.to_u64() {
+            let from = row * mask_w.to_u64()
+            let to = (top + row.to_i64()).to_u64() * width
+            for col in x0.to_u64()..x1.to_u64() {
+                let i = to + (left + col.to_i64()).to_u64()
+                sum[i] = sum[i] + cache.masks[p.mask].coverage[from + col]
+            }
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let cov = sum[y * width + x]
+            if cov > 0.0 {
+                blend_clipped(mut canvas, min_x.to_u64() + x, min_y.to_u64() + y, paint, cov, clip)
+            }
+        }
+    }
+}

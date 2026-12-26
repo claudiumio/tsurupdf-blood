@@ -45,6 +45,7 @@ struct FontBank {
     keys: Vec<(pdf.ObjId, i64)>,
     regular_face: i64,
     bold_face: i64,
+    glyphs: GlyphCache,
 }
 
 fn FontBank.new(regular: [u8], bold: [u8]) -> FontBank {
@@ -75,6 +76,7 @@ fn FontBank.new(regular: [u8], bold: [u8]) -> FontBank {
         keys: Vec.new<(pdf.ObjId, i64)>(),
         regular_face,
         bold_face,
+        glyphs: GlyphCache.new(),
     }
 }
 
@@ -868,10 +870,23 @@ fn tp(p: Pt, m: Matrix) -> Pt {
     Pt { x: q.x, y: q.y }
 }
 
+fn glyph_path(segs: Vec<PathSeg>, trm: Matrix) -> Path {
+    let p = Path.new()
+    for seg in segs {
+        match seg {
+            .Move(q) => p.move_to(tp(q, trm)),
+            .Line(q) => p.line_to(tp(q, trm)),
+            .Cubic { c1, c2, end } => p.curve_to(tp(c1, trm), tp(c2, trm), tp(end, trm)),
+            .Close => p.close(),
+        }
+    }
+    p
+}
+
 fn show_bytes(
     mut canvas: Canvas,
     clip: [u8],
-    bank: FontBank,
+    mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
     tm: Matrix,
@@ -896,6 +911,9 @@ fn show_bytes(
     let cur_tm = tm
     let total: f32 = 0.0
     let subs = Vec.new<Subpath>()
+    let cached = glyph_cacheable(Matrix.multiply(gmat, Matrix.multiply(tm, screen)), upem)
+    let placed = Vec.new<PlacedGlyph>()
+    glyph_cache_trim(mut bank.glyphs)
     for i in 0..bytes.len() {
         let code = bytes[i]
         let (_, gid_opt) = font_code_map(bank, fi, code)
@@ -905,20 +923,23 @@ fn show_bytes(
         if visible && ts.font_size > 0.0 {
             match gid_opt {
                 .Some(gid) => {
-                    let segs = bank_outline(bank, font.face_idx, gid)
-                    if !segs.is_empty() {
-                        let trm = Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))
-                        let p = Path.new()
-                        for seg in segs {
-                            match seg {
-                                .Move(q) => p.move_to(tp(q, trm)),
-                                .Line(q) => p.line_to(tp(q, trm)),
-                                .Cubic { c1, c2, end } => p.curve_to(tp(c1, trm), tp(c2, trm), tp(end, trm)),
-                                .Close => p.close(),
-                            }
+                    let trm = Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))
+                    let at: Option<PlacedGlyph> = if cached {
+                        match bank.faces.get_view(font.face_idx.to_u64()) {
+                            .Some(face) => glyph_place(mut bank.glyphs, face, font.face_idx, gid, trm),
+                            .None => .None,
                         }
-                        let gsubs = flatten(p, FLATTEN_TOLERANCE)
-                        for sp in move gsubs { subs.push(sp) }
+                    } else {
+                        .None
+                    }
+                    if at is .Some(mask) {
+                        placed.push(mask)
+                    } else {
+                        let segs = bank_outline(bank, font.face_idx, gid)
+                        if !segs.is_empty() {
+                            let gsubs = flatten(glyph_path(segs, trm), FLATTEN_TOLERANCE)
+                            for sp in move gsubs { subs.push(sp) }
+                        }
                     }
                 },
                 .None => {}
@@ -931,6 +952,9 @@ fn show_bytes(
     if visible && !subs.is_empty() {
         fill_clipped(mut canvas, subs, gs.fill, .NonZero, clip)
     }
+    if !placed.is_empty() {
+        paint_glyphs(mut canvas, bank.glyphs, placed, gs.fill, clip)
+    }
     total
 }
 
@@ -938,14 +962,14 @@ fn show_bytes(
 fn show_text(
     mut canvas: Canvas,
     clip: [u8],
-    bank: FontBank,
+    mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
     tm: Matrix,
     page_matrix: Matrix,
     bytes: [u8],
 ) -> Matrix {
-    let dx = show_bytes(mut canvas, clip, bank, font_idx, gs, tm, page_matrix, bytes)
+    let dx = show_bytes(mut canvas, clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
     if dx == 0.0 { return tm }
     Matrix.multiply(Matrix.translate(dx, 0.0), tm)
 }
