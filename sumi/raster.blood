@@ -87,6 +87,33 @@ fn mix(src: u8, dst: u8, sa: f32, keep: f32) -> u8 {
     (src.to_f32() * sa + dst.to_f32() * keep + 0.5).to_u8()
 }
 
+// Premultiplied source-over through a coverage mask: source RGB is already
+// scaled by its alpha, so coverage scales it once instead of applying alpha twice.
+@overflow(wrap)
+fn blend_premult(mut canvas: Canvas, x: u64, y: u64, src: Rgba, coverage: f32) {
+    if x >= canvas.width || y >= canvas.height { return }
+    let cov = coverage.clamp(0.0, 1.0)
+    let sa = (src.a.to_f32() / 255.0) * cov
+    if sa <= 0.0 { return }
+    let i = (y * canvas.width + x) * 4u64
+    let px = canvas.rgba.items.slice_mut(i, i + 4u64)
+    if sa >= 1.0 {
+        px[0u64] = src.r
+        px[1u64] = src.g
+        px[2u64] = src.b
+        px[3u64] = 255u8
+        return
+    }
+    let keep = 1.0 - sa
+    px[0u64] = mix(src.r, px[0u64], cov, keep)
+    px[1u64] = mix(src.g, px[1u64], cov, keep)
+    px[2u64] = mix(src.b, px[2u64], cov, keep)
+    if px[3u64] != 255u8 {
+        let oa = sa + px[3u64].to_f32() / 255.0 * keep
+        px[3u64] = (oa * 255.0 + 0.5).to_u8()
+    }
+}
+
 // Integer part of eight values in [0.5, 256). f32x8.to_i32 converts lane by
 // lane, so read the mantissa shifted by the exponent through `scratch` instead.
 @overflow(wrap)
@@ -237,7 +264,7 @@ fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32,
         b: (paint.b.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
         a: (sa * 255.0).round().clamp(0.0, 255.0).to_u8(),
     }
-    blend_pixel(mut canvas, x, y, layer, c.to_f32() / 255.0)
+    blend_premult(mut canvas, x, y, layer, c.to_f32() / 255.0)
 }
 
 pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule) {

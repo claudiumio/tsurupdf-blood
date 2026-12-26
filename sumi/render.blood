@@ -257,7 +257,7 @@ fn composite(mut canvas: Canvas, layer: Canvas, clip: [u8]) {
         let c = clip[i]
         if a != 0u8 && c != 0u8 {
             let px = Rgba { r: layer.rgba[base], g: layer.rgba[base + 1u64], b: layer.rgba[base + 2u64], a }
-            blend_pixel(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
+            blend_premult(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
         }
     }
 }

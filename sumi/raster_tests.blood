@@ -265,6 +265,36 @@ test "clipped painting matches compositing a transparent page layer" {
     }
 }
 
+test "clipped translucent painting applies alpha once" {
+    let w = 4u64
+    let paint = Rgba { r: 200u8, g: 90u8, b: 40u8, a: 180u8 }
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(0.0, 0.0, 4.0, 4.0))
+    let clip = Vec.filled(w * w, 255u8)
+    let unclipped = Canvas.new(w, w, WHITE)
+    fill(mut unclipped, paths, paint, .NonZero)
+    let clipped = Canvas.new(w, w, WHITE)
+    fill_clipped(mut clipped, paths, paint, .NonZero, clip.view_of())
+    let stroked = Canvas.new(w, w, WHITE)
+    let outline = Vec.new<Subpath>()
+    let points = Vec.new<Pt>()
+    points.push(Pt { x: 0.5, y: 2.0 })
+    points.push(Pt { x: 3.5, y: 2.0 })
+    outline.push(Subpath { points, closed: false })
+    let plain_stroke = Canvas.new(w, w, WHITE)
+    stroke_clipped(mut stroked, outline, paint, 2.0, clip.view_of())
+    stroke(mut plain_stroke, outline, paint, 2.0)
+    let layer = Canvas.new(w, w, PDF_TRANSPARENT)
+    fill(mut layer, paths, paint, .NonZero)
+    let composited = Canvas.new(w, w, WHITE)
+    composite(mut composited, layer, clip.view_of())
+    for i in 0..(w * w * 4u64) {
+        assert clipped.rgba[i] == unclipped.rgba[i]
+        assert stroked.rgba[i] == plain_stroke.rgba[i]
+        assert composited.rgba[i] == unclipped.rgba[i]
+    }
+}
+
 // Sorting each scanline's crossings quadratically took about 10 s here; the
 // budget leaves well over 10x headroom for slow CI runners.
 test "fill stays fast with thousands of crossings per scanline" {
