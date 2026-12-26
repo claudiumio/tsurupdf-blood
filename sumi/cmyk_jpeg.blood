@@ -93,7 +93,7 @@ fn cmyk_decode_block(
     let dc_size = dc_sym.to_u32()
     if dc_size > 15u32 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DC size" } }
     let dc_raw = cmyk_read_bits(data, mut bits, end, dc_size)?
-    let pred = pred_in + cmyk_extend(dc_raw, dc_size)
+    let pred = pred_in.wrapping_add(cmyk_extend(dc_raw, dc_size))
     block[0] = pred.to_i16()
     let k = 1u32
     loop {
