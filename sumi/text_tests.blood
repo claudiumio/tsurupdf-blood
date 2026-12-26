@@ -289,6 +289,47 @@ test "Tc Tz Ts TD T* TL and invisible text mode" {
     assert twhite(c5, 27u64, 52u64)
 }
 
+test "Tr 4 and 7 add glyph outlines to the clip" {
+    let font = ttf_font(false, false)
+    let body = tembedded_font_body(true)
+    // Tr 4 paints nothing; the next fill is clipped to the glyph.
+    let d4 = tpdf_doc_text(
+        tcontent("BT /F1 24 Tf 4 Tr 20 40 Td (A) Tj ET 1 0 0 rg 0 0 100 100 re f").view_of(),
+        body,
+        font.view_of(),
+        [],
+    )
+    let c4 = render_page(d4.view_of(), 0u64, 1.0)?
+    let inside = rp_pixel(c4, 27u64, 52u64)
+    assert inside.r > 200u8 && inside.g < 100u8
+    assert twhite(c4, 20u64, 52u64)
+    assert twhite(c4, 27u64, 64u64)
+
+    // Tr 4 alone leaves the page white.
+    let d4_only = tpdf_doc_text(tcontent("BT /F1 24 Tf 4 Tr 20 40 Td (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c4_only = render_page(d4_only.view_of(), 0u64, 1.0)?
+    assert twhite(c4_only, 27u64, 52u64)
+
+    // Tr 7 paints the glyph itself and clips the following fill; Q restores the clip.
+    let d7 = tpdf_doc_text(
+        tcontent("q BT /F1 24 Tf 7 Tr 20 40 Td (A) Tj ET 1 0 0 rg 0 0 100 100 re f Q 0 0 1 rg 0 0 25 100 re f").view_of(),
+        body,
+        font.view_of(),
+        [],
+    )
+    let c7 = render_page(d7.view_of(), 0u64, 1.0)?
+    let red = rp_pixel(c7, 27u64, 52u64)
+    assert red.r > 200u8 && red.g < 100u8
+    let blue = rp_pixel(c7, 21u64, 52u64)
+    assert blue.b > 200u8 && blue.r < 100u8
+
+    // Tr 7 paints on its own.
+    let d7_only = tpdf_doc_text(tcontent("BT /F1 24 Tf 7 Tr 20 40 Td (A) Tj ET").view_of(), body, font.view_of(), [])
+    let c7_only = render_page(d7_only.view_of(), 0u64, 1.0)?
+    assert tdark(c7_only, 27u64, 52u64)
+    assert twhite(c7_only, 20u64, 52u64)
+}
+
 test "text inside Form XObject composes resources and matrix" {
     let font = ttf_font(false, false)
     let objs = Vec.new<Vec<u8>>()
