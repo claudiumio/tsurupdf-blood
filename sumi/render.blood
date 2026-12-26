@@ -207,6 +207,7 @@ fn dev(m: Matrix, x: f32, y: f32) -> Pt {
 
 fn paint_path(
     mut canvas: Canvas,
+    clip: [u8],
     path: Path,
     gs: GfxState,
     page_matrix: Matrix,
@@ -217,13 +218,13 @@ fn paint_path(
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
     if do_fill {
-        fill(mut canvas, subs, with_alpha(gs.fill, gs.fill_alpha), rule)
+        fill_clipped(mut canvas, subs, with_alpha(gs.fill, gs.fill_alpha), rule, clip)
     }
     if do_stroke {
         let m = Matrix.multiply(gs.ctm, page_matrix)
         let det = (m.a * m.d - m.b * m.c).abs()
         let width = gs.line_width * det.sqrt()
-        stroke(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width)
+        stroke_clipped(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width, clip)
     }
 }
 
@@ -276,12 +277,14 @@ fn paint_clipped(
     do_stroke: bool,
     rule: FillRule,
 ) {
-    if clip.is_empty() {
-        paint_path(mut canvas, path, gs, page_matrix, do_fill, do_stroke, rule)
+    // Fill then stroke must be composited through the clip as one object.
+    if clip.is_empty() || !(do_fill && do_stroke) {
+        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule)
         return
     }
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-    paint_path(mut layer, path, gs, page_matrix, do_fill, do_stroke, rule)
+    let unclipped = Vec.new<u8>()
+    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
     composite(mut canvas, layer, clip)
 }
 
@@ -300,13 +303,7 @@ fn draw_text(
     } else {
         GfxState { fill: with_alpha(gs.fill, gs.fill_alpha), ..gs }
     }
-    if clip.is_empty() {
-        return show_text(mut canvas, bank, font_idx, paint, tm, page_matrix, bytes)
-    }
-    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-    let next = show_text(mut layer, bank, font_idx, paint, tm, page_matrix, bytes)
-    composite(mut canvas, layer, clip)
-    next
+    show_text(mut canvas, clip, bank, font_idx, paint, tm, page_matrix, bytes)
 }
 
 fn int_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64) -> i64 fails { pdf.Error } {

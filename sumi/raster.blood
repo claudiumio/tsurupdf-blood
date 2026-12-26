@@ -140,7 +140,32 @@ fn crossing_x(key: u64) -> f32 {
     f32.from_bits(bits)
 }
 
+// One painted pixel under a page-sized clip mask (empty: unclipped). Same
+// result as painting a transparent layer and compositing it through the mask.
+fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32, clip: [u8]) {
+    if clip.is_empty() {
+        blend_pixel(mut canvas, x, y, paint, coverage)
+        return
+    }
+    let c = clip[y * canvas.width + x]
+    if c == 0u8 { return }
+    let sa = (paint.a.to_f32() / 255.0) * coverage.clamp(0.0, 1.0)
+    if sa <= 0.0 { return }
+    let layer = Rgba {
+        r: (paint.r.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        g: (paint.g.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        b: (paint.b.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        a: (sa * 255.0).round().clamp(0.0, 255.0).to_u8(),
+    }
+    blend_pixel(mut canvas, x, y, layer, c.to_f32() / 255.0)
+}
+
 pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule) {
+    let unclipped = Vec.new<u8>()
+    fill_clipped(mut canvas, subpaths, paint, rule, unclipped.view_of())
+}
+
+fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule, clip: [u8]) {
     let min_x = 1.0e30f32
     let min_y = 1.0e30f32
     let max_x = -1.0e30f32
@@ -208,7 +233,7 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
         }
         for x in 0..span_w {
             if row[x] > 0.0 {
-                blend_pixel(mut canvas, left + x, y, paint, row[x])
+                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
                 row[x] = 0.0
             }
         }
@@ -235,6 +260,11 @@ const SAMPLE_REACH: f32 = 0.36
 // across segments in touched tiles so each pixel blends once without scanning
 // the empty interior of the path bounding box.
 pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32) {
+    let unclipped = Vec.new<u8>()
+    stroke_clipped(mut canvas, subpaths, paint, width, unclipped.view_of())
+}
+
+fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32, clip: [u8]) {
     let half = width.max(0.0) * 0.5
     if half <= 0.0 || canvas.width == 0u64 || canvas.height == 0u64 { return }
     let w = canvas.width.to_f32()
@@ -324,7 +354,7 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                 let v = masks[base + (y - tile_top) * STROKE_TILE + (x - tile_left)]
                 if v == 0u8 { continue }
                 let hits = (v & 1u8) + ((v >> 1u8) & 1u8) + ((v >> 2u8) & 1u8) + ((v >> 3u8) & 1u8)
-                blend_pixel(mut canvas, x, y, paint, hits.to_f32() / 4.0)
+                blend_clipped(mut canvas, x, y, paint, hits.to_f32() / 4.0, clip)
             }
         }
     }
