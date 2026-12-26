@@ -644,6 +644,10 @@ fn normalize_samples(
     if decoded.len() < decoded_bytes { return empty }
     let out = Vec.with_capacity<u8>(need)
     if bits == 8u64 {
+        if decode_is_identity(decode, components) {
+            out.push_bytes(decoded[0u64..need])
+            return out
+        }
         for i in 0..need {
             let comp = i % components
             let raw = decoded[i].to_f32() / 255.0
