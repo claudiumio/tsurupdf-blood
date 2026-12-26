@@ -1129,6 +1129,16 @@ fn draw_image_axis_opaque(
     for j in 0..n_dy {
         y_wsum.push(axis_wsum(yt, j))
     }
+    let x_taps = Vec.new<(u64, f64)>()
+    let x_first = Vec.with_capacity<u64>(n_dx + 1u64)
+    for i in 0..n_dx {
+        x_first.push(x_taps.len())
+        for tx in 0..axis_count(xt, i) {
+            x_taps.push((axis_index(xt, i, tx) * 4u64, axis_weight(xt, i, tx).to_f64()))
+        }
+    }
+    x_first.push(x_taps.len())
+    let y_taps = Vec.new<(u64, f64)>()
     let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
         let cy = plan.cy0 + plan.step_y * j.to_f32()
@@ -1136,24 +1146,25 @@ fn draw_image_axis_opaque(
         let ysum = y_wsum[j]
         if ysum <= 0.0 { continue }
         std.Vec.consume(mut temp, temp.len())
-        let ycount = axis_count(yt, j)
+        y_taps.clear()
+        for ty in 0..axis_count(yt, j) {
+            y_taps.push((axis_index(yt, j, ty) * src_w, axis_weight(yt, j, ty).to_f64()))
+        }
         let inv_y = 1.0f64 / ysum.to_f64()
         for c in 0..src_w {
             let sr = 0.0f64
             let sg = 0.0f64
             let sb = 0.0f64
             if rgb {
-                for ty in 0..ycount {
-                    let wt = axis_weight(yt, j, ty).to_f64()
-                    let base = (axis_index(yt, j, ty) * src_w + c) * 3u64
-                    sr = sr + samples[base].to_f64() * wt
-                    sg = sg + samples[base + 1u64].to_f64() * wt
-                    sb = sb + samples[base + 2u64].to_f64() * wt
+                for tap in y_taps {
+                    let base = (tap.0 + c) * 3u64
+                    sr = sr + samples[base].to_f64() * tap.1
+                    sg = sg + samples[base + 1u64].to_f64() * tap.1
+                    sb = sb + samples[base + 2u64].to_f64() * tap.1
                 }
             } else {
-                for ty in 0..ycount {
-                    let wt = axis_weight(yt, j, ty).to_f64()
-                    let v = samples[axis_index(yt, j, ty) * src_w + c].to_f64() * wt
+                for tap in y_taps {
+                    let v = samples[tap.0 + c].to_f64() * tap.1
                     sr = sr + v
                     sg = sg + v
                     sb = sb + v
@@ -1174,13 +1185,11 @@ fn draw_image_axis_opaque(
             let sr = 0.0f64
             let sg = 0.0f64
             let sb = 0.0f64
-            let xcount = axis_count(xt, i)
-            for tx in 0..xcount {
-                let wt = axis_weight(xt, i, tx).to_f64()
-                let base = axis_index(xt, i, tx) * 4u64
-                sr = sr + temp[base].to_f64() * wt
-                sg = sg + temp[base + 1u64].to_f64() * wt
-                sb = sb + temp[base + 2u64].to_f64() * wt
+            for t in x_first[i]..x_first[i + 1u64] {
+                let tap = x_taps[t]
+                sr = sr + temp[tap.0].to_f64() * tap.1
+                sg = sg + temp[tap.0 + 1u64].to_f64() * tap.1
+                sb = sb + temp[tap.0 + 2u64].to_f64() * tap.1
             }
             let cov = if clip.is_empty() {
                 alpha_scale
