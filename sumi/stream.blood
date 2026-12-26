@@ -368,9 +368,16 @@ fn validate_dct_color_transform(raw: [u8], transform: u8) fails { pdf.Error } {
 }
 
 fn dct_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let info_opt = dct_frame_info(raw)
+    if info_opt is .Some(info) {
+        if info.components == 4u8 {
+            return cmyk_jpeg_decode(raw, limit)?
+        }
+    }
     let rgba = Vec.new<u8>()
+    let caps = image.Caps { max_pixels: limit / 3u64 }
     let (w, h) = image.decode_jpeg_into(
-        raw, image.Caps.default(), image.JpegOptions {}, mut rgba,
+        raw, caps, image.JpegOptions {}, mut rgba,
     ) catch {
         image.Error.Malformed => fail .BadDecompress { msg: "DCTDecode: malformed JPEG" },
         image.Error.Unsupported => fail .Unsupported { what: "DCTDecode JPEG variant" },

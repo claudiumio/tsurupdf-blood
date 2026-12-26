@@ -695,33 +695,48 @@ test "render decodes DCTDecode gray and CMYK JPEG images" {
     let cmyk_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode"
     let cmyk_doc = rp_image_pdf(cmyk_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
     let cmyk_canvas = render_page(cmyk_doc.view_of(), 0u64, 1.0)?
-    let red = rp_pixel(cmyk_canvas, 4u64, 4u64)
-    assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
+    let dark = rp_pixel(cmyk_canvas, 4u64, 4u64)
+    assert dark.r <= 1u8 && dark.g >= 14u8 && dark.g <= 15u8
+    assert dark.b >= 35u8 && dark.b <= 37u8
+
+    let ycck_jpg = dct_jpeg_cmyk_ycck()?
+    let ycck_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode"
+    let ycck_doc = rp_image_pdf(ycck_dict, ycck_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let ycck_canvas = render_page(ycck_doc.view_of(), 0u64, 1.0)?
+    let red = rp_pixel(ycck_canvas, 4u64, 4u64)
+    assert red.r >= 235u8 && red.r <= 236u8 && red.g >= 28u8 && red.g <= 30u8
+    assert red.b >= 35u8 && red.b <= 37u8
 }
 
-test "render rejects unsupported DCTDecode CMYK Decode and ColorTransform" {
+test "render honors Decode arrays and rejects mismatched ColorTransform for DCTDecode CMYK" {
     let cmyk_jpg = dct_jpeg_cmyk()?
     let ok_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0]"
     let ok_doc = rp_image_pdf(ok_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
     let ok_canvas = render_page(ok_doc.view_of(), 0u64, 1.0)?
     let red = rp_pixel(ok_canvas, 4u64, 4u64)
-    assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
+    assert red.r >= 236u8 && red.r <= 237u8 && red.g >= 27u8 && red.g <= 28u8
+    assert red.b >= 35u8 && red.b <= 37u8
 
     let identity_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [0 1 0 1 0 1 0 1]"
     let identity_doc = rp_image_pdf(identity_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
-    let identity_ok = try {
-        let _ = render_page(identity_doc.view_of(), 0u64, 1.0)?
-        true
-    } catch { _ => false }
-    assert !identity_ok
+    let identity_canvas = render_page(identity_doc.view_of(), 0u64, 1.0)?
+    let dark = rp_pixel(identity_canvas, 4u64, 4u64)
+    assert dark.r <= 1u8 && dark.g >= 14u8 && dark.g <= 15u8 && dark.b >= 35u8 && dark.b <= 37u8
 
-    let black_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0.5]"
-    let black_doc = rp_image_pdf(black_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
-    let black_ok = try {
-        let _ = render_page(black_doc.view_of(), 0u64, 1.0)?
-        true
-    } catch { _ => false }
-    assert !black_ok
+    let k_half_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [0 1 0 1 0 1 0 0.5]"
+    let k_half_doc = rp_image_pdf(k_half_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let k_half_canvas = render_page(k_half_doc.view_of(), 0u64, 1.0)?
+    let k_half = rp_pixel(k_half_canvas, 4u64, 4u64)
+    assert k_half.r <= 1u8 && k_half.g >= 93u8 && k_half.g <= 94u8
+    assert k_half.b >= 137u8 && k_half.b <= 138u8
+
+    let inv_k_half_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0.5]"
+    let inv_k_half_doc = rp_image_pdf(inv_k_half_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let inv_k_half_canvas = render_page(inv_k_half_doc.view_of(), 0u64, 1.0)?
+    let inv_k_half = rp_pixel(inv_k_half_canvas, 4u64, 4u64)
+    assert inv_k_half.r >= 135u8 && inv_k_half.r <= 136u8
+    assert inv_k_half.g >= 13u8 && inv_k_half.g <= 14u8
+    assert inv_k_half.b >= 17u8 && inv_k_half.b <= 18u8
 
     let ct_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /DecodeParms << /ColorTransform 1 >>"
     let ct_doc = rp_image_pdf(ct_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
@@ -730,6 +745,20 @@ test "render rejects unsupported DCTDecode CMYK Decode and ColorTransform" {
         true
     } catch { _ => false }
     assert !ct_ok
+}
+
+test "render rejects progressive DCTDecode CMYK JPEG as unsupported" {
+    let prog_jpg = dct_jpeg_cmyk_progressive()?
+    let prog_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode"
+    let prog_doc = rp_image_pdf(prog_dict, prog_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let unsupported = try {
+        let _ = render_page(prog_doc.view_of(), 0u64, 1.0)?
+        false
+    } catch {
+        pdf.Error.Unsupported { .. } => true,
+        _ => false,
+    }
+    assert unsupported
 }
 
 test "render applies DCTDecode SMask alpha" {
