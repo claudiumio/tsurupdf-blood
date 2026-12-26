@@ -232,20 +232,20 @@ const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
 
 // Coverage mask for the intersection of the current clip and path.
 fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> {
-    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+    let width = canvas.width
+    let out = Vec.filled(width * canvas.height, 0u8)
     let subs = flatten(path, FLATTEN_TOLERANCE)
-    fill(mut layer, subs, Rgba.rgb(255u8, 255u8, 255u8), rule)
-    let count = canvas.width * canvas.height
-    let out = Vec.new<u8>()
-    for i in 0..count {
-        let a = layer.rgba[i * 4u64 + 3u64]
-        if prev.is_empty() {
-            out.push(a)
-        } else {
-            let p = prev[i]
-            out.push(((a.to_u32() * p.to_u32() + 127u32) / 255u32).to_u8())
+    coverage_rows(width, canvas.height, subs, rule, |y: u64, left: u64, row: [f32]| -> () {
+        for x in 0..row.len() {
+            let a = (row[x].clamp(0.0, 1.0) * 255.0).round().to_u8()
+            let i = y * width + left + x
+            if prev.is_empty() {
+                out[i] = a
+            } else {
+                out[i] = ((a.to_u32() * prev[i].to_u32() + 127u32) / 255u32).to_u8()
+            }
         }
-    }
+    })
     out
 }
 
