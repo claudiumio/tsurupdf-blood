@@ -13,7 +13,11 @@ pub fn Rgba.with_alpha(c: Rgba, a: u8) -> Rgba { Rgba { r: c.r, g: c.g, b: c.b, 
 pub struct Canvas { pub width: u64, pub height: u64, pub rgba: Vec<u8> }
 
 pub fn Canvas.new(width: u64, height: u64, fill: Rgba) -> Canvas {
-    let rgba = Vec.new<u8>()
+    let len = width * height * 4u64
+    if fill.g == fill.r && fill.b == fill.r && fill.a == fill.r {
+        return Canvas { width, height, rgba: Vec.filled(len, fill.r) }
+    }
+    let rgba = Vec.with_capacity<u8>(len)
     for _ in 0..(width * height) {
         rgba.push(fill.r)
         rgba.push(fill.g)
@@ -59,6 +63,13 @@ fn blend_pixel(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
     let sa = (paint.a.to_f32() / 255.0) * cov
     if sa <= 0.0 { return }
     let i = (y * canvas.width + x) * 4u64
+    if sa >= 1.0 {
+        canvas.rgba[i] = paint.r
+        canvas.rgba[i + 1u64] = paint.g
+        canvas.rgba[i + 2u64] = paint.b
+        canvas.rgba[i + 3u64] = 255u8
+        return
+    }
     let keep = 1.0 - sa
     canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
     canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
@@ -68,41 +79,29 @@ fn blend_pixel(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
     canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
 }
 
+@derive(Copy)
+struct Edge { a: Pt, b: Pt, top: f32, bottom: f32 }
+
 // Treats every subpath as closed: PDF fills implicitly close each subpath.
-fn scanline_crossings(subpaths: Vec<Subpath>, sy: f32) -> Vec<(f32, i64)> {
-    let out = Vec.new<(f32, i64)>()
+// Returned in path order, plus sort keys ordering them by top so a scan can keep
+// only the edges crossing the current row.
+fn fill_edges(subpaths: Vec<Subpath>) -> (Vec<Edge>, Vec<u64>) {
+    let edges = Vec.new<Edge>()
+    let by_top = Vec.new<u64>()
     for sp in subpaths {
         let n = sp.points.len()
         if n < 2u64 { continue }
         for i in 0..n {
             let a = sp.points[i]
             let b = sp.points[(i + 1u64) % n]
-            if (a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy) {
-                let x = a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y)
-                let dir = if b.y > a.y { 1i64 } else { -1i64 }
-                out.push((x, dir))
-            }
+            if a.y == b.y { continue }
+            let top = a.y.min(b.y)
+            by_top.push(sort_key(top, edges.len(), false))
+            edges.push(Edge { a, b, top, bottom: a.y.max(b.y) })
         }
     }
-    sort_crossings(out)
-}
-
-fn sort_crossings(items: Vec<(f32, i64)>) -> Vec<(f32, i64)> {
-    let sorted = Vec.new<(f32, i64)>()
-    for item in items {
-        let next = Vec.new<(f32, i64)>()
-        let placed = false
-        for cur in sorted {
-            if !placed && item.0 < cur.0 {
-                next.push(item)
-                placed = true
-            }
-            next.push(cur)
-        }
-        if !placed { next.push(item) }
-        sorted = next
-    }
-    sorted
+    by_top.sort_unstable()
+    (edges, by_top)
 }
 
 // Coverage from vertical sample rows plus each span's horizontal fraction.
@@ -113,7 +112,13 @@ fn add_span(mut row: Vec<f32>, left: u64, right: u64, x0: f32, x1: f32, weight: 
     let first = a.floor().to_u64()
     let ceiling = b.ceil().to_u64()
     let last = if ceiling > right { right } else { ceiling }
+    let inner_start = a.ceil().to_u64()
+    let inner_end = b.floor().to_u64()
+    for x in inner_start..inner_end {
+        row[x - left] = row[x - left] + weight
+    }
     for x in first..last {
+        if x >= inner_start && x < inner_end { continue }
         let lo = a.max(x.to_f32())
         let hi = b.min((x + 1u64).to_f32())
         if hi > lo {
@@ -123,28 +128,48 @@ fn add_span(mut row: Vec<f32>, left: u64, right: u64, x0: f32, x1: f32, weight: 
     }
 }
 
-fn spans_for(crossings: Vec<(f32, i64)>, rule: FillRule, sy: f32) -> Vec<(f32, f32)> {
-    let out = Vec.new<(f32, f32)>()
-    let winding = 0i64
-    let start = 0.0f32
-    for c in crossings {
-        let before = winding != 0i64
-        match rule {
-            .NonZero => { winding = winding + c.1 }
-            .EvenOdd => { winding = (winding + 1i64) % 2i64 }
-        }
-        let after = winding != 0i64
-        if !before && after {
-            start = c.0
-        } else if before && !after {
-            if c.0 > start { out.push((start, c.0)) }
-        }
+// A coordinate packed with a path index as sortable bits: the value (IEEE total
+// order), then the index, then a flag in the low bit.
+fn sort_key(value: f32, index: u64, flag: bool) -> u64 {
+    let bits = (value + 0.0).to_bits()
+    let ordered = if (bits & 0x80000000u32) != 0u32 { bits ^ 0xFFFFFFFFu32 } else { bits | 0x80000000u32 }
+    (ordered.to_u64() << 32u8) | (index << 1u8) | (if flag { 1u64 } else { 0u64 })
+}
+
+fn key_index(key: u64) -> u64 { (key >> 1u8) & 0x7FFFFFFFu64 }
+
+fn key_value(key: u64) -> f32 {
+    let ordered = (key >> 32u8).to_u32()
+    let bits = if (ordered & 0x80000000u32) != 0u32 { ordered & 0x7FFFFFFFu32 } else { ordered ^ 0xFFFFFFFFu32 }
+    f32.from_bits(bits)
+}
+
+// One painted pixel under a page-sized clip mask (empty: unclipped). Same
+// result as painting a transparent layer and compositing it through the mask.
+fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32, clip: [u8]) {
+    if clip.is_empty() {
+        blend_pixel(mut canvas, x, y, paint, coverage)
+        return
     }
-    let _ = sy
-    out
+    let c = clip[y * canvas.width + x]
+    if c == 0u8 { return }
+    let sa = (paint.a.to_f32() / 255.0) * coverage.clamp(0.0, 1.0)
+    if sa <= 0.0 { return }
+    let layer = Rgba {
+        r: (paint.r.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        g: (paint.g.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        b: (paint.b.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
+        a: (sa * 255.0).round().clamp(0.0, 255.0).to_u8(),
+    }
+    blend_pixel(mut canvas, x, y, layer, c.to_f32() / 255.0)
 }
 
 pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule) {
+    let unclipped = Vec.new<u8>()
+    fill_clipped(mut canvas, subpaths, paint, rule, unclipped.view_of())
+}
+
+fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule, clip: [u8]) {
     let min_x = 1.0e30f32
     let min_y = 1.0e30f32
     let max_x = -1.0e30f32
@@ -169,20 +194,53 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
     if bottom <= top { return }
     let span_w = right - left
     let weight = 1.0 / SUBSAMPLES.to_f32()
+    let (edges, by_top) = fill_edges(subpaths)
+    let next = 0u64
+    let active = Vec.new<u64>()
+    let keys = Vec.new<u64>()
+    let row = Vec.filled(span_w, 0.0f32)
     for y in top..bottom {
-        let row = Vec.new<f32>()
-        for _ in 0..span_w { row.push(0.0) }
+        let row_top = y.to_f32()
+        for _ in next..by_top.len() {
+            let i = key_index(by_top[next])
+            if edges[i].top >= row_top + 1.0 { break }
+            active.push(i)
+            next = next + 1u64
+        }
+        active.retain(|i: u64| -> bool { edges[i].bottom > row_top })
+        if active.is_empty() { continue }
         for s in 0..SUBSAMPLES {
-            let sy = y.to_f32() + (s.to_f32() + 0.5) * weight
-            let crossings = scanline_crossings(subpaths, sy)
-            let spans = spans_for(crossings, rule, sy)
-            for span in spans {
-                add_span(mut row, left, right, span.0, span.1, weight)
+            let sy = row_top + (s.to_f32() + 0.5) * weight
+            keys.clear()
+            for i in active {
+                let e = edges[i]
+                if e.top <= sy && e.bottom > sy {
+                    let x = e.a.x + (sy - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y)
+                    keys.push(sort_key(x, i, e.b.y > e.a.y))
+                }
+            }
+            keys.sort_unstable()
+            let winding = 0i64
+            let start = 0.0f32
+            for key in keys {
+                let before = winding != 0i64
+                match rule {
+                    .NonZero => { winding = winding + (if (key & 1u64) != 0u64 { 1i64 } else { -1i64 }) }
+                    .EvenOdd => { winding = (winding + 1i64) % 2i64 }
+                }
+                let after = winding != 0i64
+                if !before && after {
+                    start = key_value(key)
+                } else if before && !after {
+                    let end = key_value(key)
+                    if end > start { add_span(mut row, left, right, start, end, weight) }
+                }
             }
         }
         for x in 0..span_w {
             if row[x] > 0.0 {
-                blend_pixel(mut canvas, left + x, y, paint, row[x])
+                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
+                row[x] = 0.0
             }
         }
     }
@@ -201,11 +259,18 @@ fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
 
 const STROKE_TILE: u64 = 16u64
 const STROKE_TILE_AREA: u64 = STROKE_TILE * STROKE_TILE
+// Slightly over the distance from a pixel center to its 2x2 samples (0.3536).
+const SAMPLE_REACH: f32 = 0.36
 
 // Round joins and caps: distance to each segment sampled on a 2x2 grid, unioned
 // across segments in touched tiles so each pixel blends once without scanning
 // the empty interior of the path bounding box.
 pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32) {
+    let unclipped = Vec.new<u8>()
+    stroke_clipped(mut canvas, subpaths, paint, width, unclipped.view_of())
+}
+
+fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f32, clip: [u8]) {
     let half = width.max(0.0) * 0.5
     if half <= 0.0 || canvas.width == 0u64 || canvas.height == 0u64 { return }
     let w = canvas.width.to_f32()
@@ -255,6 +320,14 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                     let iy1 = if y1 < tile_top + STROKE_TILE { y1 } else { tile_top + STROKE_TILE }
                     for y in iy0..iy1 {
                         for x in ix0..ix1 {
+                            let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
+                            if masks[idx] == 15u8 { continue }
+                            let center = dist_to_segment(Pt { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 }, a, b)
+                            if center > half + SAMPLE_REACH { continue }
+                            if center <= half - SAMPLE_REACH {
+                                masks[idx] = 15u8
+                                continue
+                            }
                             let mut_bits = 0u8
                             for sj in 0..2u64 {
                                 for si in 0..2u64 {
@@ -266,7 +339,6 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                                     }
                                 }
                             }
-                            let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
                             masks[idx] = masks[idx] | mut_bits
                         }
                     }
@@ -288,7 +360,7 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                 let v = masks[base + (y - tile_top) * STROKE_TILE + (x - tile_left)]
                 if v == 0u8 { continue }
                 let hits = (v & 1u8) + ((v >> 1u8) & 1u8) + ((v >> 2u8) & 1u8) + ((v >> 3u8) & 1u8)
-                blend_pixel(mut canvas, x, y, paint, hits.to_f32() / 4.0)
+                blend_clipped(mut canvas, x, y, paint, hits.to_f32() / 4.0, clip)
             }
         }
     }

@@ -207,6 +207,7 @@ fn dev(m: Matrix, x: f32, y: f32) -> Pt {
 
 fn paint_path(
     mut canvas: Canvas,
+    clip: [u8],
     path: Path,
     gs: GfxState,
     page_matrix: Matrix,
@@ -217,33 +218,17 @@ fn paint_path(
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
     if do_fill {
-        fill(mut canvas, subs, with_alpha(gs.fill, gs.fill_alpha), rule)
+        fill_clipped(mut canvas, subs, with_alpha(gs.fill, gs.fill_alpha), rule, clip)
     }
     if do_stroke {
         let m = Matrix.multiply(gs.ctm, page_matrix)
         let det = (m.a * m.d - m.b * m.c).abs()
         let width = gs.line_width * det.sqrt()
-        stroke(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width)
+        stroke_clipped(mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width, clip)
     }
 }
 
 const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
-
-// Source-over blend of a straight-alpha paint pixel with extra coverage.
-fn blend_at(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
-    if x >= canvas.width || y >= canvas.height { return }
-    let cov = coverage.clamp(0.0, 1.0)
-    let sa = (paint.a.to_f32() / 255.0) * cov
-    if sa <= 0.0 { return }
-    let i = (y * canvas.width + x) * 4u64
-    let keep = 1.0 - sa
-    canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 2u64] = ((paint.b.to_f32() * sa + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
-    let oa = sa + da * keep
-    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
-}
 
 // Coverage mask for the intersection of the current clip and path.
 fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> {
@@ -272,7 +257,7 @@ fn composite(mut canvas: Canvas, layer: Canvas, clip: [u8]) {
         let c = clip[i]
         if a != 0u8 && c != 0u8 {
             let px = Rgba { r: layer.rgba[base], g: layer.rgba[base + 1u64], b: layer.rgba[base + 2u64], a }
-            blend_at(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
+            blend_pixel(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
         }
     }
 }
@@ -287,12 +272,14 @@ fn paint_clipped(
     do_stroke: bool,
     rule: FillRule,
 ) {
-    if clip.is_empty() {
-        paint_path(mut canvas, path, gs, page_matrix, do_fill, do_stroke, rule)
+    // Fill then stroke must be composited through the clip as one object.
+    if clip.is_empty() || !(do_fill && do_stroke) {
+        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule)
         return
     }
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-    paint_path(mut layer, path, gs, page_matrix, do_fill, do_stroke, rule)
+    let unclipped = Vec.new<u8>()
+    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule)
     composite(mut canvas, layer, clip)
 }
 
@@ -311,13 +298,7 @@ fn draw_text(
     } else {
         GfxState { fill: with_alpha(gs.fill, gs.fill_alpha), ..gs }
     }
-    if clip.is_empty() {
-        return show_text(mut canvas, bank, font_idx, paint, tm, page_matrix, bytes)
-    }
-    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-    let next = show_text(mut layer, bank, font_idx, paint, tm, page_matrix, bytes)
-    composite(mut canvas, layer, clip)
-    next
+    show_text(mut canvas, clip, bank, font_idx, paint, tm, page_matrix, bytes)
 }
 
 fn int_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64) -> i64 fails { pdf.Error } {
@@ -655,6 +636,10 @@ fn normalize_samples(
     if decoded.len() < decoded_bytes { return empty }
     let out = Vec.with_capacity<u8>(need)
     if bits == 8u64 {
+        if decode_is_identity(decode, components) {
+            out.push_bytes(decoded[0u64..need])
+            return out
+        }
         for i in 0..need {
             let comp = i % components
             let raw = decoded[i].to_f32() / 255.0
@@ -897,6 +882,14 @@ fn axis_weight(af: AxisTaps, i: u64, t: u64) -> f32 {
     }
 }
 
+// Taps are cached only up to this many source positions, so a huge image drawn
+// into a few pixels does not allocate in proportion to its size.
+const MAX_CACHED_TAPS: u64 = 65536u64
+
+fn axis_tap(af: AxisTaps, i: u64, t: u64, stride: u64) -> (u64, f64) {
+    (axis_index(af, i, t) * stride, axis_weight(af, i, t).to_f64())
+}
+
 fn axis_wsum(af: AxisTaps, i: u64) -> f32 {
     if af.is_box {
         (af.box_b[i] - af.box_a[i]) / af.box_step
@@ -984,7 +977,7 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a },
                         cov,
@@ -1053,7 +1046,7 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba {
                             r: (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8(),
@@ -1119,7 +1112,7 @@ fn draw_image_axis_opaque(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
+                    blend_pixel(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
                 }
             }
         }
@@ -1136,6 +1129,15 @@ fn draw_image_axis_opaque(
     for j in 0..n_dy {
         y_wsum.push(axis_wsum(yt, j))
     }
+    let cache_x = src_w <= MAX_CACHED_TAPS
+    let x_taps = Vec.new<(u64, f64)>()
+    let x_first = Vec.with_capacity<u64>(n_dx)
+    for i in 0..n_dx {
+        x_first.push(x_taps.len())
+        if !cache_x { continue }
+        for tx in 0..axis_count(xt, i) { x_taps.push(axis_tap(xt, i, tx, 4u64)) }
+    }
+    let y_taps = Vec.new<(u64, f64)>()
     let temp = Vec.with_capacity<u8>(src_w * 4u64)
     for j in 0..n_dy {
         let cy = plan.cy0 + plan.step_y * j.to_f32()
@@ -1143,24 +1145,29 @@ fn draw_image_axis_opaque(
         let ysum = y_wsum[j]
         if ysum <= 0.0 { continue }
         std.Vec.consume(mut temp, temp.len())
-        let ycount = axis_count(yt, j)
+        let n_ty = axis_count(yt, j)
+        let cache_y = n_ty <= MAX_CACHED_TAPS
+        y_taps.clear()
+        if cache_y {
+            for ty in 0..n_ty { y_taps.push(axis_tap(yt, j, ty, src_w)) }
+        }
         let inv_y = 1.0f64 / ysum.to_f64()
         for c in 0..src_w {
             let sr = 0.0f64
             let sg = 0.0f64
             let sb = 0.0f64
             if rgb {
-                for ty in 0..ycount {
-                    let wt = axis_weight(yt, j, ty).to_f64()
-                    let base = (axis_index(yt, j, ty) * src_w + c) * 3u64
-                    sr = sr + samples[base].to_f64() * wt
-                    sg = sg + samples[base + 1u64].to_f64() * wt
-                    sb = sb + samples[base + 2u64].to_f64() * wt
+                for ty in 0..n_ty {
+                    let tap = if cache_y { y_taps[ty] } else { axis_tap(yt, j, ty, src_w) }
+                    let base = (tap.0 + c) * 3u64
+                    sr = sr + samples[base].to_f64() * tap.1
+                    sg = sg + samples[base + 1u64].to_f64() * tap.1
+                    sb = sb + samples[base + 2u64].to_f64() * tap.1
                 }
             } else {
-                for ty in 0..ycount {
-                    let wt = axis_weight(yt, j, ty).to_f64()
-                    let v = samples[axis_index(yt, j, ty) * src_w + c].to_f64() * wt
+                for ty in 0..n_ty {
+                    let tap = if cache_y { y_taps[ty] } else { axis_tap(yt, j, ty, src_w) }
+                    let v = samples[tap.0 + c].to_f64() * tap.1
                     sr = sr + v
                     sg = sg + v
                     sb = sb + v
@@ -1181,13 +1188,11 @@ fn draw_image_axis_opaque(
             let sr = 0.0f64
             let sg = 0.0f64
             let sb = 0.0f64
-            let xcount = axis_count(xt, i)
-            for tx in 0..xcount {
-                let wt = axis_weight(xt, i, tx).to_f64()
-                let base = axis_index(xt, i, tx) * 4u64
-                sr = sr + temp[base].to_f64() * wt
-                sg = sg + temp[base + 1u64].to_f64() * wt
-                sb = sb + temp[base + 2u64].to_f64() * wt
+            for tx in 0..axis_count(xt, i) {
+                let tap = if cache_x { x_taps[x_first[i] + tx] } else { axis_tap(xt, i, tx, 4u64) }
+                sr = sr + temp[tap.0].to_f64() * tap.1
+                sg = sg + temp[tap.0 + 1u64].to_f64() * tap.1
+                sb = sb + temp[tap.0 + 2u64].to_f64() * tap.1
             }
             let cov = if clip.is_empty() {
                 alpha_scale
@@ -1199,7 +1204,7 @@ fn draw_image_axis_opaque(
                 let r = (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
                 let g = (sg * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
                 let b = (sb * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
-                blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
+                blend_pixel(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
             }
         }
     }
@@ -1302,14 +1307,14 @@ fn draw_image_affine(
                     (1.0 - q.y) * hf - 0.5,
                 )
                 if a != 0u8 {
-                    blend_at(mut canvas, x, y, Rgba { r, g, b, a }, cov)
+                    blend_pixel(mut canvas, x, y, Rgba { r, g, b, a }, cov)
                 }
             } else {
                 let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
                 let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
                 let base = (row * w + col) * 4u64
                 if plane[base + 3u64] != 0u8 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a: plane[base + 3u64] },
                         cov,
@@ -1361,12 +1366,12 @@ fn draw_image_affine_direct(
             if cov <= 0.0 { continue }
             if interp {
                 let p = sample_image_bilinear(img, fill, q.x * wf - 0.5, (1.0 - q.y) * hf - 0.5)
-                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+                if p.a != 0u8 { blend_pixel(mut canvas, x, y, p, cov) }
             } else {
                 let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
                 let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
                 let p = img.rgba_at(row, col, fill)
-                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+                if p.a != 0u8 { blend_pixel(mut canvas, x, y, p, cov) }
             }
         }
     }
@@ -1407,7 +1412,7 @@ fn draw_image_axis_direct(
                 } else {
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
-                if cov > 0.0 { blend_at(mut canvas, x, y, p, cov) }
+                if cov > 0.0 { blend_pixel(mut canvas, x, y, p, cov) }
             }
         }
         return
@@ -1453,7 +1458,7 @@ fn draw_image_axis_direct(
                 (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
             }
             if cov > 0.0 {
-                blend_at(
+                blend_pixel(
                     mut canvas, x, y,
                     Rgba {
                         r: (sr * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8(),

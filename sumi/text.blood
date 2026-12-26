@@ -870,6 +870,7 @@ fn tp(p: Pt, m: Matrix) -> Pt {
 
 fn show_bytes(
     mut canvas: Canvas,
+    clip: [u8],
     bank: FontBank,
     font_idx: i64,
     gs: GfxState,
@@ -928,7 +929,7 @@ fn show_bytes(
     }
     // shortcut: Tr 1/5 stroke-only text is filled solid (same coverage); upgrade when outline-only text matters.
     if visible && !subs.is_empty() {
-        fill(mut canvas, subs, gs.fill, .NonZero)
+        fill_clipped(mut canvas, subs, gs.fill, .NonZero, clip)
     }
     total
 }
@@ -936,6 +937,7 @@ fn show_bytes(
 // Advances the text matrix by one shown string and returns the new matrix.
 fn show_text(
     mut canvas: Canvas,
+    clip: [u8],
     bank: FontBank,
     font_idx: i64,
     gs: GfxState,
@@ -943,7 +945,7 @@ fn show_text(
     page_matrix: Matrix,
     bytes: [u8],
 ) -> Matrix {
-    let dx = show_bytes(mut canvas, bank, font_idx, gs, tm, page_matrix, bytes)
+    let dx = show_bytes(mut canvas, clip, bank, font_idx, gs, tm, page_matrix, bytes)
     if dx == 0.0 { return tm }
     Matrix.multiply(Matrix.translate(dx, 0.0), tm)
 }
