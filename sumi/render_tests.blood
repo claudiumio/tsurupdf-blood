@@ -893,3 +893,105 @@ test "a tall image drawn wide averages its rows before widening them" {
     assert rp_pixel(c, 500u64, 2u64).r == 40u8
     assert rp_pixel(c, 3500u64, 2u64).r == 200u8
 }
+
+// Mirrors handoff/TSUR-fidelity/repro/05_separation_treated_gray.pdf.
+fn rp_separation_repro_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 288] /Resources << /ColorSpace << /CSep [ /Separation /SpotRed /DeviceCMYK 5 0 R ] >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q /CSep cs 0.0 scn 20 90 100 100 re f Q\nq /CSep cs 0.5 scn 130 90 60 100 re f Q\nq /CSep cs 1.0 scn 200 90 60 100 re f Q\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    objs.push(tpdf_obj("<< /C0 [ 0 0 0 0 ] /C1 [ 0 1 1 0 ] /Domain [ 0 1 ] /FunctionType 2 /N 1 >>"))
+    tpdf_bytes(objs)
+}
+
+test "render applies Separation tint transform to alternate space" {
+    let data = rp_separation_repro_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let white = rp_pixel(c, 40u64, 150u64)
+    assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
+    let half = rp_pixel(c, 160u64, 150u64)
+    assert half.r == 246u8 && half.g == 131u8 && half.b == 108u8
+    let full = rp_pixel(c, 230u64, 150u64)
+    assert full.r == 237u8 && full.g == 28u8 && full.b == 36u8
+}
+
+// DeviceN with two colorants through a 2x2 sampled Type 0 transform into
+// DeviceRGB. Corners are black, red, green and blue in colorant order.
+fn rp_devicen_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 100] /Resources << /ColorSpace << /CSN [ /DeviceN [ /SpotA /SpotB ] /DeviceRGB 5 0 R ] >> >> /Contents 4 0 R >>"))
+    let content = tcontent("/CSN cs\n0 0 scn 10 35 30 30 re f\n1 0 scn 45 35 30 30 re f\n0 1 scn 80 35 30 30 re f\n1 1 scn 115 35 30 30 re f\n0.5 0 scn 150 35 30 30 re f\n0.5 0.5 scn 185 35 30 30 re f\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    let samples = Vec.new<u8>()
+    for v in [0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8] {
+        samples.push(v)
+    }
+    objs.push(tpdf_stream_obj("/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8", samples.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render maps DeviceN colorants through sampled tint transform" {
+    let data = rp_devicen_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let black = rp_pixel(c, 25u64, 50u64)
+    assert black.r == 0u8 && black.g == 0u8 && black.b == 0u8
+    let red = rp_pixel(c, 60u64, 50u64)
+    assert red.r == 255u8 && red.g == 0u8 && red.b == 0u8
+    let green = rp_pixel(c, 95u64, 50u64)
+    assert green.r == 0u8 && green.g == 255u8 && green.b == 0u8
+    let blue = rp_pixel(c, 130u64, 50u64)
+    assert blue.r == 0u8 && blue.g == 0u8 && blue.b == 255u8
+    let half_a = rp_pixel(c, 165u64, 50u64)
+    assert half_a.r == 128u8 && half_a.g == 0u8 && half_a.b == 0u8
+    let half_ab = rp_pixel(c, 200u64, 50u64)
+    assert half_ab.r == 64u8 && half_ab.g == 64u8 && half_ab.b == 64u8
+}
+
+// Separation into DeviceGray through a Type 3 stitching function with two
+// exponential sub-functions.
+fn rp_stitch_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /CSep [ /Separation /SpotGray /DeviceGray 5 0 R ] >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q /CSep cs 0.25 scn 10 30 30 30 re f Q\nq /CSep cs 0.75 scn 60 30 30 30 re f Q\n")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    objs.push(tpdf_obj("<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [ 6 0 R 7 0 R ] >>"))
+    objs.push(tpdf_obj("<< /FunctionType 2 /Domain [0 1] /C0 [0.2] /C1 [0.6] /N 1 >>"))
+    objs.push(tpdf_obj("<< /FunctionType 2 /Domain [0 1] /C0 [0.6] /C1 [1] /N 1 >>"))
+    tpdf_bytes(objs)
+}
+
+test "render stitches Separation tint functions" {
+    let data = rp_stitch_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let low = rp_pixel(c, 25u64, 50u64)
+    assert low.r == 102u8 && low.g == 102u8 && low.b == 102u8
+    let high = rp_pixel(c, 75u64, 50u64)
+    assert high.r == 204u8 && high.g == 204u8 && high.b == 204u8
+}
+
+// Type 4 PostScript calculators are not interpreted: the tint maps to every
+// alternate component (cmyk 0.5 0.5 0.5 0.5).
+fn rp_type4_separation_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /CSep [ /Separation /SpotRed /DeviceCMYK 5 0 R ] >> >> /Contents 4 0 R >>"))
+    let content = tcontent("q /CSep cs 0.5 scn 10 10 80 80 re f Q")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    let fn_stream = tcontent("{ 0 }")
+    objs.push(tpdf_stream_obj("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]", fn_stream.view_of()))
+    tpdf_bytes(objs)
+}
+
+test "render falls back when a Separation tint transform is Type 4" {
+    let data = rp_type4_separation_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let p = rp_pixel(c, 50u64, 50u64)
+    assert p.r == 76u8 && p.g == 66u8 && p.b == 64u8
+}
