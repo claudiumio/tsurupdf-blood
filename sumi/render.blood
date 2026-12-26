@@ -1937,7 +1937,20 @@ fn run_stream(
                                         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
                                         let saved_gs = gs
                                         gs.ctm = Matrix.multiply(fm, gs.ctm)
-                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64, clip)?
+                                        let form_clip = clip.clone()
+                                        let bbox_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "BBox")
+                                        let bbox = rect_of(data, mut doc, bbox_opt)?
+                                        if bbox is .Some(b) {
+                                            let eff = Matrix.multiply(gs.ctm, page_matrix)
+                                            let bpath = Path.new()
+                                            bpath.move_to(dev(eff, b.x, b.y))
+                                            bpath.line_to(dev(eff, b.x + b.w, b.y))
+                                            bpath.line_to(dev(eff, b.x + b.w, b.y + b.h))
+                                            bpath.line_to(dev(eff, b.x, b.y + b.h))
+                                            bpath.close()
+                                            form_clip = clip_mask(canvas, bpath, .NonZero, clip.view_of())
+                                        }
+                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64, form_clip)?
                                         gs = saved_gs
                                     } else if is_image {
                                         let img_opt = load_image(data, mut doc, dict, raw)?
