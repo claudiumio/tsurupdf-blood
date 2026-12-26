@@ -180,11 +180,22 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
     fill_clipped(mut canvas, subpaths, paint, rule, unclipped.view_of())
 }
 
+@overflow(wrap)
 fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule, clip: [u8]) {
+    let solid = clip.is_empty() && paint.a == 255u8
     coverage_rows(canvas.width, canvas.height, subpaths, rule, |y: u64, left: u64, row: [f32]| -> () {
+        let first = (y * canvas.width + left) * 4u64
         for x in 0..row.len() {
-            if row[x] > 0.0 {
-                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
+            let cov = row[x]
+            // Most pixels of a large shape are fully covered by opaque paint.
+            if solid && cov >= 1.0 {
+                let px = canvas.rgba.items.slice_mut(first + x * 4u64, first + x * 4u64 + 4u64)
+                px[0u64] = paint.r
+                px[1u64] = paint.g
+                px[2u64] = paint.b
+                px[3u64] = 255u8
+            } else if cov > 0.0 {
+                blend_clipped(mut canvas, left + x, y, paint, cov, clip)
             }
         }
     })
@@ -310,14 +321,15 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
     let w = canvas.width.to_f32()
     let h = canvas.height.to_f32()
     let half2 = half * half
-    let reach2 = (half + SAMPLE_REACH) * (half + SAMPLE_REACH)
+    // No sample of a pixel is covered when its center is farther than this.
+    let reach = half + SAMPLE_REACH
+    let reach2 = reach * reach
     // Negative when the stroke is too thin for any pixel to be wholly inside.
     let core = half - SAMPLE_REACH
     let core2 = if core >= 0.0 { core * core } else { -1.0 }
     let tiles_x = (canvas.width + STROKE_TILE - 1u64) / STROKE_TILE
     let tiles_y = (canvas.height + STROKE_TILE - 1u64) / STROKE_TILE
-    let slots = Vec.new<i64>()
-    for _ in 0..(tiles_x * tiles_y) { slots.push(-1i64) }
+    let slots = Vec.filled(tiles_x * tiles_y, -1i64)
     let tiles = Vec.new<u64>()
     let masks = Vec.new<u8>()
     for sp in subpaths {
@@ -327,10 +339,10 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
         for i in 0..edges {
             let a = sp.points[i]
             let b = sp.points[(i + 1u64) % n]
-            let x0f = (a.x.min(b.x) - half - 1.0).floor().max(0.0).min(w)
-            let y0f = (a.y.min(b.y) - half - 1.0).floor().max(0.0).min(h)
-            let x1f = (a.x.max(b.x) + half + 1.0).ceil().max(0.0).min(w)
-            let y1f = (a.y.max(b.y) + half + 1.0).ceil().max(0.0).min(h)
+            let x0f = (a.x.min(b.x) - reach).floor().max(0.0).min(w)
+            let y0f = (a.y.min(b.y) - reach).floor().max(0.0).min(h)
+            let x1f = (a.x.max(b.x) + reach).ceil().max(0.0).min(w)
+            let y1f = (a.y.max(b.y) + reach).ceil().max(0.0).min(h)
             if x1f <= x0f || y1f <= y0f { continue }
             let dx = b.x - a.x
             let dy = b.y - a.y
@@ -339,7 +351,7 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
             // A flat segment has no useful band: the whole box is already thin.
             let steep = x1f - x0f > 32.0 && dy.abs() * 64.0 > dx.abs()
             let lean = if steep { dx / dy } else { 0.0 }
-            let band = if steep { (half + SAMPLE_REACH) * (1.0 + lean * lean).sqrt() + 1.0 } else { w + a.x.abs() + b.x.abs() }
+            let band = if steep { reach * (1.0 + lean * lean).sqrt() + 1.0 } else { w + a.x.abs() + b.x.abs() }
             let x0 = x0f.to_u64()
             let y0 = y0f.to_u64()
             let x1 = x1f.to_u64()
@@ -356,7 +368,7 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                         slot = tiles.len().to_i64()
                         slots[tile_id] = slot
                         tiles.push(tile_id)
-                        for _ in 0..STROKE_TILE_AREA { masks.push(0u8) }
+                        masks.resize_u8(masks.len() + STROKE_TILE_AREA, 0u8)
                     }
                     let base = slot.to_u64() * STROKE_TILE_AREA
                     let tile_left = tx * STROKE_TILE
@@ -370,27 +382,27 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                         let cx = a.x + (y.to_f32() + 0.5 - a.y) * lean
                         let lx = (cx - band).floor().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
                         let rx = (cx + band).ceil().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
-                        for x in lx..rx {
-                            let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
-                            if masks[idx] == 15u8 { continue }
-                            let center = dist2(seg, x.to_f32() + 0.5, y.to_f32() + 0.5)
+                        let first = base + (y - tile_top) * STROKE_TILE + (lx - tile_left)
+                        let line = masks.items.slice_mut(first, first + (rx - lx))
+                        for i in 0..(rx - lx) {
+                            let have = line[i]
+                            if have == 15u8 { continue }
+                            let x0p = (lx + i).to_f32()
+                            let center = dist2(seg, x0p + 0.5, y.to_f32() + 0.5)
                             if center > reach2 { continue }
                             if center <= core2 {
-                                masks[idx] = 15u8
+                                line[i] = 15u8
                                 continue
                             }
-                            let mut_bits = 0u8
-                            for sj in 0..2u64 {
-                                for si in 0..2u64 {
-                                    let px = x.to_f32() + (si.to_f32() + 0.5) * 0.5
-                                    let py = y.to_f32() + (sj.to_f32() + 0.5) * 0.5
-                                    if dist2(seg, px, py) <= half2 {
-                                        let bit = (sj * 2u64 + si).to_u8()
-                                        mut_bits = mut_bits | (1u8 << bit)
-                                    }
-                                }
+                            let bits = have
+                            for s in 0..4u64 {
+                                let bit = 1u8 << s.to_u8()
+                                if (bits & bit) != 0u8 { continue }
+                                let px = x0p + ((s & 1u64).to_f32() + 0.5) * 0.5
+                                let py = y.to_f32() + ((s >> 1u64).to_f32() + 0.5) * 0.5
+                                if dist2(seg, px, py) <= half2 { bits = bits | bit }
                             }
-                            masks[idx] = masks[idx] | mut_bits
+                            line[i] = bits
                         }
                     }
                 }
@@ -407,8 +419,10 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
         let x_end = if tile_left + STROKE_TILE < canvas.width { tile_left + STROKE_TILE } else { canvas.width }
         let y_end = if tile_top + STROKE_TILE < canvas.height { tile_top + STROKE_TILE } else { canvas.height }
         for y in tile_top..y_end {
+            let first = base + (y - tile_top) * STROKE_TILE
+            let line = masks[first..(first + (x_end - tile_left))]
             for x in tile_left..x_end {
-                let v = masks[base + (y - tile_top) * STROKE_TILE + (x - tile_left)]
+                let v = line[x - tile_left]
                 if v == 0u8 { continue }
                 let hits = (v & 1u8) + ((v >> 1u8) & 1u8) + ((v >> 2u8) & 1u8) + ((v >> 3u8) & 1u8)
                 blend_clipped(mut canvas, x, y, paint, hits.to_f32() / 4.0, clip)

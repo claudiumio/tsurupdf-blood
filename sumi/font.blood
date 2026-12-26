@@ -221,32 +221,35 @@ fn cmap4_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
     let delta_base = off + 16u64 + 4u64 * seg_count
     let range_base = off + 16u64 + 6u64 * seg_count
     let cp16 = cp.to_u16()
-    for i in 0..seg_count {
-        let .Some(end) = u16_at(data, end_base + i * 2u64) else { return .None }
-        if cp16 <= end {
-            let .Some(start) = u16_at(data, start_base + i * 2u64) else { return .None }
-            if cp16 < start { return .None }
-            let .Some(delta) = i16_at(data, delta_base + i * 2u64) else { return .None }
-            let ro_pos = range_base + i * 2u64
-            let .Some(ro) = u16_at(data, ro_pos) else { return .None }
-            if ro == 0u16 {
-                let sum = cp16.to_i32() + delta
-                let r = sum % 65536
-                let gid = if r < 0 { r + 65536 } else { r }
-                if gid == 0 { return .None }
-                return .Some(gid.to_u32().to_u16())
-            }
-            let addr = ro_pos + ro.to_u64() + (cp16 - start).to_u64() * 2u64
-            let .Some(raw) = u16_at(data, addr) else { return .None }
-            if raw == 0u16 { return .None }
-            let sum = raw.to_i32() + delta
-            let r = sum % 65536
-            let gid = if r < 0 { r + 65536 } else { r }
-            if gid == 0 { return .None }
-            return .Some(gid.to_u32().to_u16())
-        }
+    // Segments are sorted by end code.
+    let i = loop (lo: u64 = 0u64, hi: u64 = seg_count) {
+        if lo >= hi { break lo }
+        let mid = (lo + hi) / 2u64
+        let .Some(end) = u16_at(data, end_base + mid * 2u64) else { return .None }
+        if end < cp16 { continue(mid + 1u64, hi) }
+        continue(lo, mid)
     }
-    .None
+    if i == seg_count { return .None }
+    let .Some(start) = u16_at(data, start_base + i * 2u64) else { return .None }
+    if cp16 < start { return .None }
+    let .Some(delta) = i16_at(data, delta_base + i * 2u64) else { return .None }
+    let ro_pos = range_base + i * 2u64
+    let .Some(ro) = u16_at(data, ro_pos) else { return .None }
+    if ro == 0u16 {
+        let sum = cp16.to_i32() + delta
+        let r = sum % 65536
+        let gid = if r < 0 { r + 65536 } else { r }
+        if gid == 0 { return .None }
+        return .Some(gid.to_u32().to_u16())
+    }
+    let addr = ro_pos + ro.to_u64() + (cp16 - start).to_u64() * 2u64
+    let .Some(raw) = u16_at(data, addr) else { return .None }
+    if raw == 0u16 { return .None }
+    let sum = raw.to_i32() + delta
+    let r = sum % 65536
+    let gid = if r < 0 { r + 65536 } else { r }
+    if gid == 0 { return .None }
+    return .Some(gid.to_u32().to_u16())
 }
 
 fn cmap12_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
@@ -255,18 +258,22 @@ fn cmap12_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
     if n_groups > 65536u64 { return .None }
     if off + 16u64 > data.len() || n_groups * 12u64 > data.len() - (off + 16u64) { return .None }
     let groups = off + 16u64
-    for i in 0..n_groups {
-        let g = groups + i * 12u64
-        let .Some(s32) = u32_at(data, g) else { return .None }
-        let .Some(e32) = u32_at(data, g + 4u64) else { return .None }
-        let .Some(sg32) = u32_at(data, g + 8u64) else { return .None }
-        if cp >= s32 && cp <= e32 {
-            let gid = sg32.to_u64() + (cp - s32).to_u64()
-            if gid == 0u64 || gid > 65535u64 { return .None }
-            return .Some(gid.to_u16())
-        }
+    // Groups are sorted by character code and do not overlap.
+    let i = loop (lo: u64 = 0u64, hi: u64 = n_groups) {
+        if lo >= hi { break lo }
+        let mid = (lo + hi) / 2u64
+        let .Some(e32) = u32_at(data, groups + mid * 12u64 + 4u64) else { return .None }
+        if e32 < cp { continue(mid + 1u64, hi) }
+        continue(lo, mid)
     }
-    .None
+    if i == n_groups { return .None }
+    let g = groups + i * 12u64
+    let .Some(s32) = u32_at(data, g) else { return .None }
+    let .Some(sg32) = u32_at(data, g + 8u64) else { return .None }
+    if cp < s32 { return .None }
+    let gid = sg32.to_u64() + (cp - s32).to_u64()
+    if gid == 0u64 || gid > 65535u64 { return .None }
+    .Some(gid.to_u16())
 }
 
 fn cmap6_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
