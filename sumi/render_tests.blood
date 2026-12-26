@@ -693,6 +693,28 @@ test "small paints under a clip do not cost a page each" {
     assert rp_pixel(c, 11u64, 1999u64).r == 0u8
 }
 
+// Painting each clip path into its own page-sized layer took several seconds
+// here; the mask now only visits the pixels the path covers.
+test "many small clips do not cost a page layer each" {
+    let content = std.bytes.Bytes.new()
+    for i in 0..600u64 {
+        content.push_str("q 10 ")
+        content.push_u64(i * 3u64)
+        content.push_str(" 2 2 re W n 8 0 8 2000 re f Q\n")
+    }
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2000 2000] /Resources << >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    let data = tpdf_bytes(objs)
+    let started = std.perf.now_ns()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    assert std.perf.now_ns() - started < 4_000_000_000u64
+    assert rp_pixel(c, 11u64, 1999u64).r == 0u8
+    assert rp_pixel(c, 13u64, 1999u64).r == 255u8
+}
+
 test "images too large to cache their taps still average every covered pixel" {
     let n = 100_000u64
     let samples = Vec.new<u8>()

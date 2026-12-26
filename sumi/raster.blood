@@ -170,6 +170,17 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
 }
 
 fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule, clip: [u8]) {
+    coverage_rows(canvas.width, canvas.height, subpaths, rule, |y: u64, left: u64, row: [f32]| -> () {
+        for x in 0..row.len() {
+            if row[x] > 0.0 {
+                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
+            }
+        }
+    })
+}
+
+// Calls emit(y, left, coverage) for each pixel row the filled path touches.
+fn coverage_rows(width: u64, height: u64, subpaths: Vec<Subpath>, rule: FillRule, emit: |u64, u64, [f32]| -> ()) {
     let min_x = 1.0e30f32
     let min_y = 1.0e30f32
     let max_x = -1.0e30f32
@@ -184,8 +195,8 @@ fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: F
         }
     }
     if max_x <= min_x || max_y <= min_y || max_x <= 0.0 || max_y <= 0.0 { return }
-    let w = canvas.width.to_f32()
-    let h = canvas.height.to_f32()
+    let w = width.to_f32()
+    let h = height.to_f32()
     let left = min_x.floor().max(0.0).min(w).to_u64()
     let right = max_x.ceil().max(0.0).min(w).to_u64()
     if right <= left { return }
@@ -237,12 +248,8 @@ fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: F
                 }
             }
         }
-        for x in 0..span_w {
-            if row[x] > 0.0 {
-                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
-                row[x] = 0.0
-            }
-        }
+        emit(y, left, row.view_of())
+        for x in 0..span_w { row[x] = 0.0 }
     }
 }
 
