@@ -228,6 +228,8 @@ fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
 
 const STROKE_TILE: u64 = 16u64
 const STROKE_TILE_AREA: u64 = STROKE_TILE * STROKE_TILE
+// Slightly over the distance from a pixel center to its 2x2 samples (0.3536).
+const SAMPLE_REACH: f32 = 0.36
 
 // Round joins and caps: distance to each segment sampled on a 2x2 grid, unioned
 // across segments in touched tiles so each pixel blends once without scanning
@@ -282,6 +284,14 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                     let iy1 = if y1 < tile_top + STROKE_TILE { y1 } else { tile_top + STROKE_TILE }
                     for y in iy0..iy1 {
                         for x in ix0..ix1 {
+                            let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
+                            if masks[idx] == 15u8 { continue }
+                            let center = dist_to_segment(Pt { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 }, a, b)
+                            if center > half + SAMPLE_REACH { continue }
+                            if center <= half - SAMPLE_REACH {
+                                masks[idx] = 15u8
+                                continue
+                            }
                             let mut_bits = 0u8
                             for sj in 0..2u64 {
                                 for si in 0..2u64 {
@@ -293,7 +303,6 @@ pub fn stroke(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width: f3
                                     }
                                 }
                             }
-                            let idx = base + (y - tile_top) * STROKE_TILE + (x - tile_left)
                             masks[idx] = masks[idx] | mut_bits
                         }
                     }
