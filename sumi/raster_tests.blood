@@ -265,6 +265,38 @@ test "clipped painting matches compositing a transparent page layer" {
     }
 }
 
+test "a clip applies only its own coverage to antialiased paint" {
+    let w = 8u64
+    let paths = Vec.new<Subpath>()
+    paths.push(rect_subpath(1.5, 1.5, 6.5, 6.5))
+    for mask in [1u8, 128u8, 254u8, 255u8] {
+        let clip = Vec.filled(w * w, mask)
+        for alpha in [128u8, 255u8] {
+            let paint = Rgba { r: 255u8, g: 255u8, b: 255u8, a: alpha }
+            let filled = Canvas.new(w, w, WHITE)
+            fill_clipped(mut filled, paths, paint, .NonZero, clip.view_of())
+            let stroked = Canvas.new(w, w, WHITE)
+            stroke_clipped(mut stroked, paths, paint, 1.5, clip.view_of())
+            // Fill then stroke goes through a layer.
+            let layer = Canvas.new(w, w, PDF_TRANSPARENT)
+            fill(mut layer, paths, paint, .NonZero)
+            stroke(mut layer, paths, paint, 1.5)
+            let both = Canvas.new(w, w, WHITE)
+            composite(mut both, layer, clip.view_of())
+            for i in 0..(w * w * 4u64) {
+                assert filled.rgba[i] == 255u8
+                assert stroked.rgba[i] == 255u8
+                assert both.rgba[i] == 255u8
+            }
+        }
+    }
+    let clip = Vec.filled(w * w, 255u8)
+    let red = Canvas.new(w, w, WHITE)
+    fill_clipped(mut red, paths, Rgba.rgb(255u8, 0u8, 0u8), .NonZero, clip.view_of())
+    let edge = pixel(red, 1u64, 3u64)
+    assert edge.r == 255u8 && edge.g == 127u8 && edge.b == 127u8
+}
+
 // Sorting each scanline's crossings quadratically took about 10 s here; the
 // budget leaves well over 10x headroom for slow CI runners.
 test "fill stays fast with thousands of crossings per scanline" {

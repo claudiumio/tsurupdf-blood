@@ -220,6 +220,25 @@ fn key_value(key: u64) -> f32 {
     f32.from_bits(bits)
 }
 
+// A pixel painted over transparency, so already premultiplied, through one clip
+// mask byte. blend_pixel would apply its alpha to the color a second time.
+fn blend_masked(mut canvas: Canvas, x: u64, y: u64, src: Rgba, mask: u8) {
+    if mask == 0u8 { return }
+    // Opaque through a full mask: blend_pixel stores it without arithmetic.
+    if mask == 255u8 && src.a == 255u8 {
+        blend_pixel(mut canvas, x, y, src, 1.0)
+        return
+    }
+    let cov = mask.to_f32() / 255.0
+    let keep = 1.0 - src.a.to_f32() / 255.0 * cov
+    let i = (y * canvas.width + x) * 4u64
+    let px = canvas.rgba.items.slice_mut(i, i + 4u64)
+    px[0u64] = mix(src.r, px[0u64], cov, keep)
+    px[1u64] = mix(src.g, px[1u64], cov, keep)
+    px[2u64] = mix(src.b, px[2u64], cov, keep)
+    px[3u64] = mix(src.a, px[3u64], cov, keep)
+}
+
 // One painted pixel under a page-sized clip mask (empty: unclipped). Same
 // result as painting a transparent layer and compositing it through the mask.
 fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32, clip: [u8]) {
@@ -237,7 +256,7 @@ fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32,
         b: (paint.b.to_f32() * sa).round().clamp(0.0, 255.0).to_u8(),
         a: (sa * 255.0).round().clamp(0.0, 255.0).to_u8(),
     }
-    blend_pixel(mut canvas, x, y, layer, c.to_f32() / 255.0)
+    blend_masked(mut canvas, x, y, layer, c)
 }
 
 pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule) {
