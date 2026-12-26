@@ -889,7 +889,8 @@ fn glyph_path(segs: Vec<PathSeg>, trm: Matrix) -> Path {
 
 fn show_bytes(
     mut canvas: Canvas,
-    mut clip: Vec<u8>,
+    clip: [u8],
+    mut text_clip: Path,
     mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
@@ -903,7 +904,7 @@ fn show_bytes(
     let ts = gs.text
     let rm = ts.render_mode
     let clips = rm == 4i64 || rm == 7i64
-    let visible = rm != 3i64 && rm != 4i64
+    let visible = rm != 3i64 && rm != 7i64
     let screen = Matrix.multiply(gs.ctm, page_matrix)
     let upem = bank_face_upem(bank, font.face_idx)
     let gmat = Matrix {
@@ -934,19 +935,13 @@ fn show_bytes(
     if glyphs.is_empty() { return total }
     let face_idx = font.face_idx
     if clips {
-        // Tr 4/7 add the glyph outlines to the current clipping path as one
-        // NonZero fill, so overlapping glyphs union instead of intersecting.
-        let clip_path = Path.new()
+        // Tr 4/7 accumulate glyph outlines until ET, where they become one
+        // NonZero path intersected with the current clipping path.
         for glyph in glyphs {
             let segs = bank_outline(bank, face_idx, glyph.0)
             if !segs.is_empty() {
-                add_glyph_path(mut clip_path, segs, glyph.1)
+                add_glyph_path(mut text_clip, segs, glyph.1)
             }
-        }
-        if !clip_path.is_empty() {
-            let next_clip = clip_mask(canvas, clip_path, .NonZero, clip.view_of())
-            clip.clear()
-            for b in next_clip { clip.push(b) }
         }
     }
     if !visible { return total }
@@ -954,7 +949,7 @@ fn show_bytes(
     glyph_cache_trim(mut bank.glyphs)
     if glyph_cacheable(glyphs[0u64].1, upem) && bank.faces.get_view(face_idx.to_u64()) is .Some(face) {
         if glyph_place_all(mut bank.glyphs, face, face_idx, glyphs) is .Some(placed) {
-            paint_glyphs(mut canvas, bank.glyphs, placed, gs.fill, clip.view_of())
+            paint_glyphs(mut canvas, bank.glyphs, placed, gs.fill, clip)
             return total
         }
     }
@@ -969,7 +964,7 @@ fn show_bytes(
         }
     }
     if !subs.is_empty() {
-        fill_clipped(mut canvas, subs, gs.fill, .NonZero, clip.view_of())
+        fill_clipped(mut canvas, subs, gs.fill, .NonZero, clip)
     }
     total
 }
@@ -977,7 +972,8 @@ fn show_bytes(
 // Advances the text matrix by one shown string and returns the new matrix.
 fn show_text(
     mut canvas: Canvas,
-    mut clip: Vec<u8>,
+    clip: [u8],
+    mut text_clip: Path,
     mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
@@ -985,7 +981,7 @@ fn show_text(
     page_matrix: Matrix,
     bytes: [u8],
 ) -> Matrix {
-    let dx = show_bytes(mut canvas, mut clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
+    let dx = show_bytes(mut canvas, clip, mut text_clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
     if dx == 0.0 { return tm }
     Matrix.multiply(Matrix.translate(dx, 0.0), tm)
 }
