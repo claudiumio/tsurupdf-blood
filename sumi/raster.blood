@@ -293,16 +293,20 @@ struct Seg {
     inv: f32,
 }
 
-// Squared distance from a point to the segment.
-fn dist2(s: Seg, x: f32, y: f32) -> f32 {
-    let t = (((x - s.ax) * s.dx + (y - s.ay) * s.dy) * s.inv).clamp(0.0, 1.0)
-    let ex = x - (s.ax + t * s.dx)
-    let ey = y - (s.ay + t * s.dy)
+// Squared distance from eight points on one row to the segment.
+fn dist2(s: Seg, x: simd<f32, 8>, y: f32) -> simd<f32, 8> {
+    let ax = std.simd.f32x8.splat(s.ax)
+    let dx = std.simd.f32x8.splat(s.dx)
+    let t = (((x - ax) * dx + std.simd.f32x8.splat((y - s.ay) * s.dy)) * std.simd.f32x8.splat(s.inv))
+        .clamp(0.0, 1.0)
+    let ex = x - (ax + t * dx)
+    let ey = std.simd.f32x8.splat(y) - (std.simd.f32x8.splat(s.ay) + t * std.simd.f32x8.splat(s.dy))
     ex * ex + ey * ey
 }
 
 const STROKE_TILE: u64 = 16u64
-const STROKE_TILE_AREA: u64 = STROKE_TILE * STROKE_TILE
+// A tile row is one u64: four 16-pixel planes, one per sample of the 2x2 grid.
+const SAMPLE_PLANES: u64 = 0x0001000100010001u64
 // Slightly over the distance from a pixel center to its 2x2 samples (0.3536).
 const SAMPLE_REACH: f32 = 0.36
 
@@ -331,7 +335,14 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
     let tiles_y = (canvas.height + STROKE_TILE - 1u64) / STROKE_TILE
     let slots = Vec.filled(tiles_x * tiles_y, -1i64)
     let tiles = Vec.new<u64>()
-    let masks = Vec.new<u8>()
+    let masks = Vec.new<u64>()
+    let lanes = std.simd.f32x8.from_array([0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let mid = std.simd.f32x8.splat(0.5)
+    let low = std.simd.f32x8.splat(0.25)
+    let high = std.simd.f32x8.splat(0.75)
+    let far = std.simd.f32x8.splat(reach2)
+    let inside = std.simd.f32x8.splat(core2)
+    let edge2 = std.simd.f32x8.splat(half2)
     for sp in subpaths {
         let n = sp.points.len()
         if n < 2u64 { continue }
@@ -368,9 +379,9 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                         slot = tiles.len().to_i64()
                         slots[tile_id] = slot
                         tiles.push(tile_id)
-                        masks.resize_u8(masks.len() + STROKE_TILE_AREA, 0u8)
+                        for _ in 0..STROKE_TILE { masks.push(0u64) }
                     }
-                    let base = slot.to_u64() * STROKE_TILE_AREA
+                    let base = slot.to_u64() * STROKE_TILE
                     let tile_left = tx * STROKE_TILE
                     let tile_top = ty * STROKE_TILE
                     let ix0 = if x0 > tile_left { x0 } else { tile_left }
@@ -382,28 +393,33 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                         let cx = a.x + (y.to_f32() + 0.5 - a.y) * lean
                         let lx = (cx - band).floor().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
                         let rx = (cx + band).ceil().max(ix0.to_f32()).min(ix1.to_f32()).to_u64()
-                        let first = base + (y - tile_top) * STROKE_TILE + (lx - tile_left)
-                        let line = masks.items.slice_mut(first, first + (rx - lx))
-                        for i in 0..(rx - lx) {
-                            let have = line[i]
-                            if have == 15u8 { continue }
-                            let x0p = (lx + i).to_f32()
-                            let center = dist2(seg, x0p + 0.5, y.to_f32() + 0.5)
-                            if center > reach2 { continue }
-                            if center <= core2 {
-                                line[i] = 15u8
-                                continue
+                        let py = y.to_f32()
+                        let word = 0u64
+                        loop (at = lx) {
+                            if at >= rx { break }
+                            let n = if rx - at < 8u64 { rx - at } else { 8u64 }
+                            let x = std.simd.f32x8.splat(at.to_f32()) + lanes
+                            let center = dist2(seg, x + mid, py + 0.5)
+                            // Lanes past n and centers out of reach stay uncovered.
+                            let valid = (1u32 << n.to_u8()) - 1u32
+                            let near = valid ^ (valid & (center > far).bitmask())
+                            if near != 0u32 {
+                                let full = near & (center <= inside).bitmask()
+                                let edge = near ^ full
+                                let bits = full.to_u64() * SAMPLE_PLANES
+                                if edge != 0u32 {
+                                    let s0 = (dist2(seg, x + low, py + 0.25) <= edge2).bitmask() & edge
+                                    let s1 = (dist2(seg, x + high, py + 0.25) <= edge2).bitmask() & edge
+                                    let s2 = (dist2(seg, x + low, py + 0.75) <= edge2).bitmask() & edge
+                                    let s3 = (dist2(seg, x + high, py + 0.75) <= edge2).bitmask() & edge
+                                    bits = bits | s0.to_u64() | (s1.to_u64() << 16u8) | (s2.to_u64() << 32u8) | (s3.to_u64() << 48u8)
+                                }
+                                word = word | (bits << (at - tile_left).to_u8())
                             }
-                            let bits = have
-                            for s in 0..4u64 {
-                                let bit = 1u8 << s.to_u8()
-                                if (bits & bit) != 0u8 { continue }
-                                let px = x0p + ((s & 1u64).to_f32() + 0.5) * 0.5
-                                let py = y.to_f32() + ((s >> 1u64).to_f32() + 0.5) * 0.5
-                                if dist2(seg, px, py) <= half2 { bits = bits | bit }
-                            }
-                            line[i] = bits
+                            continue(at + n)
                         }
+                        let row = base + (y - tile_top)
+                        masks[row] = masks[row] | word
                     }
                 }
             }
@@ -413,18 +429,17 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
         let tile_id = tiles[k]
         let tx = tile_id % tiles_x
         let ty = tile_id / tiles_x
-        let base = k * STROKE_TILE_AREA
         let tile_left = tx * STROKE_TILE
         let tile_top = ty * STROKE_TILE
         let x_end = if tile_left + STROKE_TILE < canvas.width { tile_left + STROKE_TILE } else { canvas.width }
         let y_end = if tile_top + STROKE_TILE < canvas.height { tile_top + STROKE_TILE } else { canvas.height }
         for y in tile_top..y_end {
-            let first = base + (y - tile_top) * STROKE_TILE
-            let line = masks[first..(first + (x_end - tile_left))]
+            let word = masks[k * STROKE_TILE + (y - tile_top)]
+            if word == 0u64 { continue }
             for x in tile_left..x_end {
-                let v = line[x - tile_left]
-                if v == 0u8 { continue }
-                let hits = (v & 1u8) + ((v >> 1u8) & 1u8) + ((v >> 2u8) & 1u8) + ((v >> 3u8) & 1u8)
+                let v = (word >> (x - tile_left).to_u8()) & SAMPLE_PLANES
+                if v == 0u64 { continue }
+                let hits = std.u64.popcount(v)
                 blend_clipped(mut canvas, x, y, paint, hits.to_f32() / 4.0, clip)
             }
         }
