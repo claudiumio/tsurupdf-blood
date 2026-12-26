@@ -225,6 +225,8 @@ fn with_fake_curl(root: str) -> std.sys.EnvPatch {
 
 test "a release served by a fake curl replaces the install and relaunches it" {
     provide { std.sys.Host, tsuro.native.Native } {
+        // In-app updates are Linux-only; Windows reports Unsupported in start_check.
+        if std.os.target() is .Windows { return }
         let tmp = std.test.TempDir.with_prefix("tsuro-update")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -254,6 +256,8 @@ test "a release served by a fake curl replaces the install and relaunches it" {
 
 test "closing the window installs a staged update without reopening" {
     provide { std.sys.Host, tsuro.native.Native } {
+        // In-app updates are Linux-only; Windows reports Unsupported in start_check.
+        if std.os.target() is .Windows { return }
         let tmp = std.test.TempDir.with_prefix("tsuro-update")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -272,6 +276,8 @@ test "closing the window installs a staged update without reopening" {
 
 test "a download that does not match SHA256SUMS changes nothing" {
     provide { std.sys.Host, tsuro.native.Native } {
+        // In-app updates are Linux-only; Windows reports Unsupported in start_check.
+        if std.os.target() is .Windows { return }
         let tmp = std.test.TempDir.with_prefix("tsuro-update")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -791,6 +797,8 @@ test "a swap whose failed entry cannot be restored keeps the marker" {
 
 test "a swap marker that cannot be removed keeps the stage" {
     provide { std.sys.Host } {
+        // Simulates a read-only marker with POSIX chmod; Windows updates are unsupported.
+        if std.os.target() is .Windows { return }
         let tmp = std.test.TempDir.with_prefix("tsuro-marker-kept")?
         defer tmp.close_quiet()
         let root = tmp.path()

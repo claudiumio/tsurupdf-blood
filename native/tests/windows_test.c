@@ -264,6 +264,25 @@ static size_t landscape_pdf(char *pdf, size_t cap) {
 }
 
 /* The OS renderer must turn a real page into visible ink, printer or not. */
+static void test_sha256(void) {
+    const char *abc_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const char *empty_hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    CHECK(tsuro_native_sha256((const unsigned char *)"abc", 3, out, sizeof(out)) == 64);
+    CHECK(strcmp((char *)out, abc_hex) == 0);
+    CHECK(tsuro_native_sha256((const unsigned char *)"", 0, out, sizeof(out)) == 64);
+    CHECK(strcmp((char *)out, empty_hex) == 0);
+
+    const char *path = "tsuro-sha-test.bin";
+    FILE *file = fopen(path, "wb");
+    if (!file) { printf("FAIL cannot create sha test file\n"); failures++; return; }
+    if (fwrite("abc", 1, 3, file) != 3) failures++;
+    fclose(file);
+    CHECK(tsuro_native_sha256_file((const unsigned char *)path, strlen(path), out, sizeof(out)) == 64);
+    CHECK(strcmp((char *)out, abc_hex) == 0);
+    remove(path);
+    CHECK(tsuro_native_sha256_file((const unsigned char *)"missing-sha.bin", 15, out, sizeof(out)) == -1);
+}
+
 static void test_render_page(void) {
     size_t len = 0;
     unsigned char *pdf = read_file("samples/guia-folio.pdf", &len);
@@ -330,6 +349,7 @@ int main(void) {
     test_long_printer_name();
     test_printer_listing();
     test_spool_errors();
+    test_sha256();
     test_render_page();
     test_print_to_file();
     printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);

@@ -10,7 +10,7 @@ Before proposing or implementing a change, ask: does this make reading, annotati
 
 ## Stack and layout
 
-- **Language:** Blood 0.0.19 (`github.com/anomalyco/blood`), pre-alpha. Put the toolchain on `PATH` before every command:
+- **Language:** Blood 0.0.22 (`github.com/anomalyco/blood`), pre-alpha. Put the toolchain on `PATH` before every command:
 
   ```sh
   export PATH=$HOME/.blood/bin:$PATH
@@ -19,14 +19,15 @@ Before proposing or implementing a change, ask: does this make reading, annotati
 - **Workspace:** `workspace.blood` with members `app`, `sumi`, `probe` and `native`:
   - `app/` — package `tsuro`, entry `tsuro.main`. Desktop UI built on the Blood `ui`, `ui.app` and `svg` packages. Chrome and UI state live here; no PDF parsing.
   - `sumi/` — package `sumi` (墨, ink). Our pure-Blood PDF engine, built on the Blood `pdf` package. Parsing, geometry, paths, content, raster, text extraction/search, detached signature extraction and `/Sig` field detection (`sumi/sign.blood`) and print selection PDF assembly (`sumi/print.blood`) live here; no I/O.
-  - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification (including certificate clock checks); on Windows list printers with winspool, rasterize the print PDF with `Windows.Data.Pdf` and print it with GDI, and verify CMS with CryptoAPI (`crypt32`), all OS components (C tests in `native/tests/windows_test.c`, run by the `windows-native` CI job); `tsuro_native_prefers_dark` for System theme detection (macOS `defaults`, Linux gsettings/GTK_THEME, `TSURO_OS_THEME` override), and `tsuro_native_set_default_reader` (Linux checks `tsurupdf.desktop` in XDG dirs and runs `xdg-mime` with a bounded wait; macOS reports manual Finder instructions; Windows opens `ms-settings:defaultapps`), `parse_release` for the `/releases/latest` redirect and `tsuro_native_sha256`/`tsuro_native_sha256_file` (the same `libcrypto`) for downloaded updates (the file variant streams 64 KiB chunks and returns the hex digest without buffering the whole file). The update processes (`curl`, `tar`) run from `app/update_io.blood`. Windows also probes the registry AppsUseLightTheme and uses `shell32` for Settings; SHA-256 for updates is not implemented there. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
+  - `native/` — package `tsuro.native`. FFI boundary and per-platform C shims: on Linux/macOS `dlopen` CUPS for printer listing/spooling and OpenSSL `libcrypto` for CMS verification (including certificate clock checks); on Windows list printers with winspool, rasterize the print PDF with `Windows.Data.Pdf` and print it with GDI, and verify CMS with CryptoAPI (`crypt32`), all OS components (C tests in `native/tests/windows_test.c`, run by the `windows-native` CI job); `tsuro_native_prefers_dark` for System theme detection (macOS `defaults`, Linux gsettings/GTK_THEME, `TSURO_OS_THEME` override), and `tsuro_native_set_default_reader` (Linux checks `tsurupdf.desktop` in XDG dirs and runs `xdg-mime` with a bounded wait; macOS reports manual Finder instructions; Windows opens `ms-settings:defaultapps`), `parse_release` for the `/releases/latest` redirect and `tsuro_native_sha256`/`tsuro_native_sha256_file` for downloaded updates (the file variant streams 64 KiB chunks and returns the hex digest without buffering the whole file; Linux/macOS use `libcrypto`, Windows uses CNG/BCrypt from the system `bcrypt` library). The update processes (`curl`, `tar`) run from `app/update_io.blood`. Windows also probes the registry AppsUseLightTheme and uses `shell32` for Settings. No crypto is hand-rolled and no CUPS/OpenSSL headers are required at build time.
   - `probe/` — package `probe`. Headless CLI for render/text/find/outline/save plus `--printers`, `--verify`, `--spool <printer>` and `--default-reader` checks.
   - `scripts/install-linux-desktop.sh` — POC Linux user desktop entry installer for default-reader registration (repo-root `Path`, escaped `Exec`, foreign-entry guard with `--force`). `scripts/test-install-linux-desktop.sh` tests it.
   - `scripts/bundle-linux.sh` — Linux x86_64 build (Blood `app`) packaged as `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz`; `scripts/test-bundle-linux.sh` tests the tarball and launcher.
   - `scripts/bundle-macos.sh` — macOS arm64 build (`app` plus `probe`) packaged as `dist/TsuruPDF Blood.app` and `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg`, with a compiled C launcher as `CFBundleExecutable`, `libwgpu_native.dylib`, assets, samples and version. `scripts/test-bundle-macos.sh` tests the DMG, codesign, launcher and bundled probe.
+  - `scripts/bundle-windows.ps1` — builds `blood build app` and a CurrentUser NSIS installer `dist/TsuruPDF-blood-{version}-x86_64-pc-windows-msvc-setup.exe` (`tsuro-app.exe`, `VERSION`, `assets/`, `samples/`; `scripts/windows/tsuro.nsi`). The Windows UI links the native D3D12/DirectWrite shell, so no external DLL is bundled. `scripts/test-bundle-windows.ps1` silently installs/uninstalls the installer, checks the installed window opens and runs `probe.exe`.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
-- `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`).
+- `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`, Windows `tsuru-blood-icon.ico`).
 - `samples/` — sample PDFs (`guia-folio.pdf`, `sumario-folio.pdf`, `contrato-assinado.pdf`). Read-only fixtures.
 - `.blood/` and `package.lock` — vendored and locked dependencies. Never edit by hand.
 
@@ -48,6 +49,16 @@ blood build probe -o probe         # headless probe CLI -> ./probe
 ./scripts/test-bundle-macos.sh     # test the macOS DMG with ./tsuro-app and ./probe
 ```
 
+On Windows (PowerShell; needs Visual Studio C++ Build Tools, LLVM `clang.exe`/`lld-link.exe` and NSIS):
+
+```powershell
+blood pkg fetch
+blood check
+blood test
+powershell -ExecutionPolicy Bypass -File scripts/bundle-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1
+```
+
 - **Run from the repository root.** `app/` loads `assets/fonts/Inter-*.ttf` and `assets/icons/ori/<name>.svg` relative to the working directory. Same for `samples/`.
 - `blood check` and `blood test` auto-sync dependencies from disk. Run both before handing work off.
 - Toolchain references: `blood guide`, `blood guide language`, `blood guide traps`, `blood guide std`, `blood guide list`, `blood map`, `blood show <symbol> --sig`.
@@ -61,12 +72,12 @@ blood build probe -o probe         # headless probe CLI -> ./probe
 - **Data conventions:** `PageNo` is 0-based; the UI displays 1-based positions. `sumi` takes and returns plain bytes and values.
 - **Documentation and new comments in English.** Existing Portuguese comments predate the rewrite; leave them alone unless you are already editing that code.
 
-## Blood 0.0.19 notes and traps
+## Blood 0.0.22 notes and traps
 
 - **No `let mut`.** Local `let` bindings are mutable by default. `let mut x = 1` is rejected with `old_syntax`. Write `let x = 1`.
 - **No `as` casts.** Use conversion methods: `x.to_u64()`, `x.to_u32()`, `x.to_i64()`, `x.to_f32()`, `x.to_f64()`.
 - **No imports.** There is no `use` or `import`. All files of a package share one `namespace` (`namespace tsuro` in every `app/*.blood`, `namespace sumi` in every `sumi/*.blood`). Call stdlib and dependencies by full path (`std.text.trim(s)`, `ui.Window`, `svg.render`, `pdf.parse_doc`); declare dependencies in `package.blood`.
-- **Loops.** Use `for` for iteration and stateful `loop (state) { ... continue(...) }` for carried state. Do not use `while` in this codebase: Blood 0.0.19 still accepts it, but the codebase idiom is `loop` / `for`.
+- **Loops.** Use `for` for iteration and stateful `loop (state) { ... continue(...) }` for carried state. Do not use `while` in this codebase: Blood 0.0.22 still accepts it, but the codebase idiom is `loop` / `for`.
 - **Core laws.** Parameters borrow by default; `mut` / `move` are written at the call site (`f(mut x)`, `f(move x)`). Length is `.len()` (method, not field). Failures use `fails { E }`, `?`, `??`, `try { ... } catch { ... }`. Tests omit `fails` and may use `?`.
 - **Syntax.** `//` and `///` comments only (no `/* */`); dot paths, never `::`; methods are `T.f`; struct/enum construction uses braces or positional variants.
 - When in doubt, read `blood guide`, `blood guide language` and `blood guide traps` for the installed toolchain.
