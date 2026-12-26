@@ -180,11 +180,22 @@ pub fn fill(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillR
     fill_clipped(mut canvas, subpaths, paint, rule, unclipped.view_of())
 }
 
+@overflow(wrap)
 fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: FillRule, clip: [u8]) {
+    let solid = clip.is_empty() && paint.a == 255u8
     coverage_rows(canvas.width, canvas.height, subpaths, rule, |y: u64, left: u64, row: [f32]| -> () {
+        let first = (y * canvas.width + left) * 4u64
         for x in 0..row.len() {
-            if row[x] > 0.0 {
-                blend_clipped(mut canvas, left + x, y, paint, row[x], clip)
+            let cov = row[x]
+            // Most pixels of a large shape are fully covered by opaque paint.
+            if solid && cov >= 1.0 {
+                let px = canvas.rgba.items.slice_mut(first + x * 4u64, first + x * 4u64 + 4u64)
+                px[0u64] = paint.r
+                px[1u64] = paint.g
+                px[2u64] = paint.b
+                px[3u64] = 255u8
+            } else if cov > 0.0 {
+                blend_clipped(mut canvas, left + x, y, paint, cov, clip)
             }
         }
     })
