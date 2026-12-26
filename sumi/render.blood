@@ -231,18 +231,7 @@ const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
 
 // Source-over blend of a straight-alpha paint pixel with extra coverage.
 fn blend_at(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
-    if x >= canvas.width || y >= canvas.height { return }
-    let cov = coverage.clamp(0.0, 1.0)
-    let sa = (paint.a.to_f32() / 255.0) * cov
-    if sa <= 0.0 { return }
-    let i = (y * canvas.width + x) * 4u64
-    let keep = 1.0 - sa
-    canvas.rgba[i] = ((paint.r.to_f32() * sa + canvas.rgba[i].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 1u64] = ((paint.g.to_f32() * sa + canvas.rgba[i + 1u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    canvas.rgba[i + 2u64] = ((paint.b.to_f32() * sa + canvas.rgba[i + 2u64].to_f32() * keep).round().clamp(0.0, 255.0)).to_u8()
-    let da = canvas.rgba[i + 3u64].to_f32() / 255.0
-    let oa = sa + da * keep
-    canvas.rgba[i + 3u64] = (oa * 255.0).round().clamp(0.0, 255.0).to_u8()
+    blend_pixel(mut canvas, x, y, paint, coverage)
 }
 
 // Coverage mask for the intersection of the current clip and path.
