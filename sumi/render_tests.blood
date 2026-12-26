@@ -699,6 +699,39 @@ test "render decodes DCTDecode gray and CMYK JPEG images" {
     assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
 }
 
+test "render rejects unsupported DCTDecode CMYK Decode and ColorTransform" {
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let ok_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0]"
+    let ok_doc = rp_image_pdf(ok_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let ok_canvas = render_page(ok_doc.view_of(), 0u64, 1.0)?
+    let red = rp_pixel(ok_canvas, 4u64, 4u64)
+    assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
+
+    let identity_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [0 1 0 1 0 1 0 1]"
+    let identity_doc = rp_image_pdf(identity_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let identity_ok = try {
+        let _ = render_page(identity_doc.view_of(), 0u64, 1.0)?
+        true
+    } catch { _ => false }
+    assert !identity_ok
+
+    let black_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0.5]"
+    let black_doc = rp_image_pdf(black_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let black_ok = try {
+        let _ = render_page(black_doc.view_of(), 0u64, 1.0)?
+        true
+    } catch { _ => false }
+    assert !black_ok
+
+    let ct_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /DecodeParms << /ColorTransform 1 >>"
+    let ct_doc = rp_image_pdf(ct_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let ct_ok = try {
+        let _ = render_page(ct_doc.view_of(), 0u64, 1.0)?
+        true
+    } catch { _ => false }
+    assert !ct_ok
+}
+
 test "render applies DCTDecode SMask alpha" {
     let smask_jpg = dct_jpeg_gray()?
     let dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Filter /ASCIIHexDecode"

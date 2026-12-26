@@ -698,6 +698,14 @@ fn normalize_samples(
     out
 }
 
+fn dct_cmyk_decode_supported(decode: [f32]) -> bool {
+    if decode.len() < 8u64 { return false }
+    decode[0] == 1.0f32 && decode[1] == 0.0f32
+        && decode[2] == 1.0f32 && decode[3] == 0.0f32
+        && decode[4] == 1.0f32 && decode[5] == 0.0f32
+        && decode[6] == 1.0f32 && decode[7] == 0.0f32
+}
+
 fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Option<ImageData> fails { pdf.Error } {
     let w = int_field(data, mut doc, dict, "Width", 0i64)?
     let h = int_field(data, mut doc, dict, "Height", 0i64)?
@@ -745,9 +753,16 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
         let .Some(_) = checked_image_samples(width, height, components) else { return .None }
         let .Some(_) = checked_packed_bytes(width, height, components, bits) else { return .None }
     }
+    let has_decode = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Decode") {
+        .Some(_) => true,
+        .None => false,
+    }
     let decode = decode_array(data, mut doc, dict, components, if format == .Indexed { bits } else { 0u64 })?
-    let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
     let dct = stream_uses_dct(data, mut doc, dict)?
+    if dct && format == .Cmyk && has_decode && !dct_cmyk_decode_supported(decode.view_of()) {
+        fail .Unsupported { what: "DCTDecode CMYK /Decode" }
+    }
+    let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
     let out_format = if dct && format == .Cmyk { ImageFormat.Rgb } else { format }
     let samples = if dct {
         if bpc != 8i64 || (format != .Gray && format != .Rgb && format != .Cmyk) { return .None }

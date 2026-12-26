@@ -21,7 +21,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `page_labels.blood` — `/PageLabels` number tree: style, prefix and start number per physical page.
 - `annot.blood`, `annot_draw.blood` — page annotations: parsing (highlight, underline, strikeout, ink, shapes, text) and painting, with `/AP` appearance streams.
 - `extract.blood`, `text.blood`, `font.blood` — text extraction, hit testing and search matchers; fonts, encodings and ToUnicode.
-- `stream.blood`, `image.blood` — stream filters (Flate, ASCII85, ASCIIHex, RunLength, LZW, predictors, DCTDecode/JPEG) and image XObjects.
+- `stream.blood`, `image.blood` — stream filters (Flate, ASCII85, ASCIIHex, RunLength, LZW, predictors, DCTDecode/JPEG) and image XObjects. DCTDecode uses Blood's `image` package: CMYK JPEGs support only the decoder's built-in inverted conversion (no `/Decode` or `[1 0 1 0 1 0 1 0]`); other CMYK `/Decode` arrays and mismatched `/ColorTransform` fail as unsupported.
 - `render.blood` — page renderer: content tokens, graphics state, paths, text, forms, images, clipping.
 - `geometry.blood` — `Point`, `Rect`, `Matrix` and the page matrix.
 - `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.

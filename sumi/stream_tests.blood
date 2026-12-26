@@ -267,6 +267,31 @@ test "dct decodes baseline JPEG RGB gray and CMYK streams to RGB samples" {
     assert cmyk[0] > 200u8 && cmyk[1] < 40u8 && cmyk[2] < 40u8
 }
 
+test "dct rejects mismatched ColorTransform and accepts matching markers" {
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let cmyk_bad = try {
+        lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", cmyk_jpg.view_of(), 100_000u64)?
+        true
+    } catch { _ => false }
+    assert !cmyk_bad
+    let cmyk_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 0 >>", cmyk_jpg.view_of(), 100_000u64)?
+    assert cmyk_ok.len() == 8u64 * 8u64 * 3u64
+    assert cmyk_ok[0] > 200u8 && cmyk_ok[1] < 40u8 && cmyk_ok[2] < 40u8
+
+    let rgb_jpg = dct_jpeg_rgb()?
+    let rgb_bad = try {
+        lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 0 >>", rgb_jpg.view_of(), 100_000u64)?
+        true
+    } catch { _ => false }
+    assert !rgb_bad
+    let rgb_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", rgb_jpg.view_of(), 100_000u64)?
+    assert rgb_ok.len() == 16u64 * 16u64 * 3u64
+
+    let gray_jpg = dct_jpeg_gray()?
+    let gray_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", gray_jpg.view_of(), 100_000u64)?
+    assert gray_ok.len() == 8u64 * 8u64 * 3u64
+}
+
 test "dct rejects malformed JPEG and respects the decode limit" {
     let bad = try { lzw_decode_pdf("/DCTDecode", "", [0xffu8, 0xd8u8], 10_000u64)?; true } catch { _ => false }
     assert !bad
