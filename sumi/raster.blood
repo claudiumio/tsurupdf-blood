@@ -80,12 +80,14 @@ fn blend_pixel(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
 }
 
 @derive(Copy)
-struct Edge { a: Pt, b: Pt, top: f32, bottom: f32, order: u64 }
+struct Edge { a: Pt, b: Pt, top: f32, bottom: f32 }
 
 // Treats every subpath as closed: PDF fills implicitly close each subpath.
-// Sorted by top so a scan can keep only the edges crossing the current row.
-fn fill_edges(subpaths: Vec<Subpath>) -> Vec<Edge> {
-    let out = Vec.new<Edge>()
+// Returned in path order, plus sort keys ordering them by top so a scan can keep
+// only the edges crossing the current row.
+fn fill_edges(subpaths: Vec<Subpath>) -> (Vec<Edge>, Vec<u64>) {
+    let edges = Vec.new<Edge>()
+    let by_top = Vec.new<u64>()
     for sp in subpaths {
         let n = sp.points.len()
         if n < 2u64 { continue }
@@ -93,13 +95,13 @@ fn fill_edges(subpaths: Vec<Subpath>) -> Vec<Edge> {
             let a = sp.points[i]
             let b = sp.points[(i + 1u64) % n]
             if a.y == b.y { continue }
-            out.push(Edge { a, b, top: a.y.min(b.y), bottom: a.y.max(b.y), order: out.len() })
+            let top = a.y.min(b.y)
+            by_top.push(sort_key(top, edges.len(), false))
+            edges.push(Edge { a, b, top, bottom: a.y.max(b.y) })
         }
     }
-    out.sort_by(|p: Edge, q: Edge| -> std.Ordering {
-        if p.top < q.top { .Less } else if p.top > q.top { .Greater } else { .Equal }
-    })
-    out
+    by_top.sort_unstable()
+    (edges, by_top)
 }
 
 // Coverage from vertical sample rows plus each span's horizontal fraction.
@@ -126,15 +128,17 @@ fn add_span(mut row: Vec<f32>, left: u64, right: u64, x0: f32, x1: f32, weight: 
     }
 }
 
-// Crossing packed as sortable bits: x (IEEE total order), then path order, then
-// winding direction in the low bit.
-fn crossing_key(x: f32, order: u64, down: bool) -> u64 {
-    let bits = (x + 0.0).to_bits()
+// A coordinate packed with a path index as sortable bits: the value (IEEE total
+// order), then the index, then a flag in the low bit.
+fn sort_key(value: f32, index: u64, flag: bool) -> u64 {
+    let bits = (value + 0.0).to_bits()
     let ordered = if (bits & 0x80000000u32) != 0u32 { bits ^ 0xFFFFFFFFu32 } else { bits | 0x80000000u32 }
-    (ordered.to_u64() << 32u8) | (order << 1u8) | (if down { 1u64 } else { 0u64 })
+    (ordered.to_u64() << 32u8) | (index << 1u8) | (if flag { 1u64 } else { 0u64 })
 }
 
-fn crossing_x(key: u64) -> f32 {
+fn key_index(key: u64) -> u64 { (key >> 1u8) & 0x7FFFFFFFu64 }
+
+fn key_value(key: u64) -> f32 {
     let ordered = (key >> 32u8).to_u32()
     let bits = if (ordered & 0x80000000u32) != 0u32 { ordered & 0x7FFFFFFFu32 } else { ordered ^ 0xFFFFFFFFu32 }
     f32.from_bits(bits)
@@ -190,27 +194,29 @@ fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: F
     if bottom <= top { return }
     let span_w = right - left
     let weight = 1.0 / SUBSAMPLES.to_f32()
-    let edges = fill_edges(subpaths)
+    let (edges, by_top) = fill_edges(subpaths)
     let next = 0u64
-    let active = Vec.new<Edge>()
+    let active = Vec.new<u64>()
     let keys = Vec.new<u64>()
     let row = Vec.filled(span_w, 0.0f32)
     for y in top..bottom {
         let row_top = y.to_f32()
-        for _ in next..edges.len() {
-            if edges[next].top >= row_top + 1.0 { break }
-            active.push(edges[next])
+        for _ in next..by_top.len() {
+            let i = key_index(by_top[next])
+            if edges[i].top >= row_top + 1.0 { break }
+            active.push(i)
             next = next + 1u64
         }
-        active.retain(|e: Edge| -> bool { e.bottom > row_top })
+        active.retain(|i: u64| -> bool { edges[i].bottom > row_top })
         if active.is_empty() { continue }
         for s in 0..SUBSAMPLES {
             let sy = row_top + (s.to_f32() + 0.5) * weight
             keys.clear()
-            for e in active {
+            for i in active {
+                let e = edges[i]
                 if e.top <= sy && e.bottom > sy {
                     let x = e.a.x + (sy - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y)
-                    keys.push(crossing_key(x, e.order, e.b.y > e.a.y))
+                    keys.push(sort_key(x, i, e.b.y > e.a.y))
                 }
             }
             keys.sort_unstable()
@@ -224,9 +230,9 @@ fn fill_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, rule: F
                 }
                 let after = winding != 0i64
                 if !before && after {
-                    start = crossing_x(key)
+                    start = key_value(key)
                 } else if before && !after {
-                    let end = crossing_x(key)
+                    let end = key_value(key)
                     if end > start { add_span(mut row, left, right, start, end, weight) }
                 }
             }
