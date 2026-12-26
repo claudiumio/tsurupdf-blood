@@ -286,6 +286,7 @@ fn paint_clipped(
 fn draw_text(
     mut canvas: Canvas,
     clip: [u8],
+    mut text_clip: Path,
     mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
@@ -298,7 +299,7 @@ fn draw_text(
     } else {
         GfxState { fill: with_alpha(gs.fill, gs.fill_alpha), ..gs }
     }
-    show_text(mut canvas, clip, mut bank, font_idx, paint, tm, page_matrix, bytes)
+    show_text(mut canvas, clip, mut text_clip, mut bank, font_idx, paint, tm, page_matrix, bytes)
 }
 
 fn int_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64) -> i64 fails { pdf.Error } {
@@ -1643,6 +1644,7 @@ fn run_stream(
     let tlm = Matrix.identity()
     let last_str: Vec<u8> = []
     let arr: Vec<Token> = []
+    let text_clip = Path.new()
 
     for tok in move toks {
         match tok {
@@ -1838,7 +1840,13 @@ fn run_stream(
                 } else if op == "BT" {
                     tm = Matrix.identity()
                     tlm = Matrix.identity()
+                    text_clip = Path.new()
                 } else if op == "ET" {
+                    if !text_clip.is_empty() {
+                        let next_clip = clip_mask(canvas, text_clip, .NonZero, clip.view_of())
+                        clip = next_clip
+                        text_clip = Path.new()
+                    }
                 } else if op == "Tf" {
                     if nums.len() >= 1u64 {
                         gs.text.font_size = v(nums.view_of(), 1u64)
@@ -1882,13 +1890,13 @@ fn run_stream(
                     if nums.len() >= 1u64 { gs.text.render_mode = v(nums.view_of(), 1u64).to_i64() }
                 } else if op == "Tj" {
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "'" {
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "\"" {
                     if nums.len() >= 2u64 {
@@ -1898,14 +1906,14 @@ fn run_stream(
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
                     }
                 } else if op == "TJ" {
                     let items = std.mem.replace<Vec<Token>>(mut arr, [])
                     for item in move items {
                         match item {
-                            .Str(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
-                            .Hex(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Str(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Hex(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
                             .Int(n) => { tm = kern_text(tm, n.to_f64(), gs.text) },
                             .Real(x) => { tm = kern_text(tm, x, gs.text) },
                             _ => {}
