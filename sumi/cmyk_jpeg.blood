@@ -1,0 +1,596 @@
+namespace sumi
+
+// Baseline sequential 4-component JPEG decoder for CMYK DCTDecode streams.
+// Produces raw CMYK samples after IDCT (and YCCK when Adobe color transform is
+// present) so render.blood can apply PDF /Decode before cmyk_rgba conversion.
+
+@derive(Copy)
+struct CmykSegment {
+    start: u64,
+    end: u64,
+}
+
+@derive(Copy)
+struct CmykSpec {
+    id: u8,
+    h: u32,
+    v: u32,
+    tq: u32,
+}
+
+@derive(Copy)
+struct CmykScanComp {
+    index: u32,
+    dc: u32,
+    ac: u32,
+}
+
+struct CmykJpegComp {
+    id: u8,
+    h: u32,
+    v: u32,
+    tq: u32,
+    quant: [i32; 64],
+    stride: u64,
+    actual_x: u32,
+    actual_y: u32,
+    plane: Vec<u8>,
+}
+
+fn cmyk_read16(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() * 256u32 + data[at + 1u64].to_u32()
+}
+
+fn cmyk_fill_bits(data: [u8], mut bits: image.jpeg.Bits, end: u64, need: u64) fails { pdf.Error } {
+    loop {
+        if bits.count >= need { break }
+        if bits.at >= end { fail .BadDecompress { msg: "DCTDecode CMYK: truncated scan" } }
+        let byte = data[bits.at]
+        bits.at += 1u64
+        if byte == 0xffu8 {
+            if bits.at >= end || data[bits.at] != 0u8 {
+                fail .BadDecompress { msg: "DCTDecode CMYK: invalid marker in scan" }
+            }
+            bits.at += 1u64
+        }
+        bits.buffer = (bits.buffer << 8u64) | byte.to_u64()
+        bits.count += 8u64
+    }
+}
+
+fn cmyk_read_bits(data: [u8], mut bits: image.jpeg.Bits, end: u64, count: u32) -> u32 fails { pdf.Error } {
+    if count == 0u32 { return 0u32 }
+    if bits.count < count.to_u64() {
+        cmyk_fill_bits(data, mut bits, end, count.to_u64())?
+    }
+    bits.count -= count.to_u64()
+    ((bits.buffer >> bits.count) & ((1u64 << count.to_u64()) - 1u64)).to_u32()
+}
+
+fn cmyk_extend(raw: u32, size: u32) -> i32 {
+    if size == 0u32 { return 0i32 }
+    let v = raw.to_i32()
+    let threshold = 1i32 << (size - 1u32).to_i32()
+    if v < threshold { v - ((1i32 << size.to_i32()) - 1i32) } else { v }
+}
+
+fn cmyk_huff_symbol(
+    data: [u8], mut bits: image.jpeg.Bits, end: u64, table: view image.jpeg.Huffman,
+) -> u8 fails { pdf.Error } {
+    image.jpeg.huff_decode(data, mut bits, end, table, false) catch {
+        _ => fail .BadDecompress { msg: "DCTDecode CMYK: invalid Huffman data" },
+    }
+}
+
+fn cmyk_decode_block(
+    data: [u8], mut bits: image.jpeg.Bits, end: u64,
+    dc_t: view image.jpeg.Huffman, ac_t: view image.jpeg.Huffman,
+    pred_in: i32, quant: [i32; 64],
+    mut plane: Vec<u8>, origin: u64, stride: u64,
+) -> i32 fails { pdf.Error } {
+    let block = [0i16; 64]
+    let dc_sym = cmyk_huff_symbol(data, mut bits, end, dc_t)?
+    let dc_size = dc_sym.to_u32()
+    if dc_size > 15u32 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DC size" } }
+    let dc_raw = cmyk_read_bits(data, mut bits, end, dc_size)?
+    let pred = pred_in.wrapping_add(cmyk_extend(dc_raw, dc_size))
+    block[0] = pred.to_i16()
+    let k = 1u32
+    loop {
+        if k > 63u32 { break }
+        let ac_sym = cmyk_huff_symbol(data, mut bits, end, ac_t)?
+        let run = (ac_sym >> 4u8).to_u32()
+        let size = (ac_sym & 15u8).to_u32()
+        if size == 0u32 {
+            if run == 15u32 {
+                k += 16u32
+                continue
+            }
+            break
+        }
+        k += run
+        if k > 63u32 { fail .BadDecompress { msg: "DCTDecode CMYK: AC coefficient overflow" } }
+        let raw = cmyk_read_bits(data, mut bits, end, size)?
+        block[image.jpeg.ZIGZAG[k].to_u64()] = cmyk_extend(raw, size).to_i16()
+        k += 1u32
+    }
+    let span = stride * 7u64 + 8u64
+    if stride > 1_000_000_000u64 || origin + span > plane.len() {
+        fail .BadDecompress { msg: "DCTDecode CMYK: block outside plane" }
+    }
+    let dst = std.buf.slice_mut<u8>(mut plane.items, origin, origin + span)
+    image.jpeg.idct8_slice(block[0..64], 0u64, quant[0..64], .Pillow, mut dst, 0u64, stride)
+    pred
+}
+
+fn cmyk_scan_segments(data: [u8], start: u64, interval: u32, total_units: u64) -> Vec<CmykSegment> fails { pdf.Error } {
+    if total_units == 0u64 { fail .BadDecompress { msg: "DCTDecode CMYK: empty scan" } }
+    let expected = if interval == 0u32 { 1u64 } else { (total_units + interval.to_u64() - 1u64) / interval.to_u64() }
+    if expected == 0u64 || expected > 1_000_000u64 { fail .BadDecompress { msg: "DCTDecode CMYK: too many restart segments" } }
+    let segments = Vec.new<CmykSegment>()
+    let seg_start = start
+    let at = start
+    let marker_at = 0u64
+    let found = false
+    loop {
+        if at >= data.len() { fail .BadDecompress { msg: "DCTDecode CMYK: truncated scan" } }
+        if data[at] != 0xffu8 {
+            at += 1u64
+            continue
+        }
+        if at + 1u64 >= data.len() { fail .BadDecompress { msg: "DCTDecode CMYK: truncated marker" } }
+        let code = data[at + 1u64]
+        if code == 0x00u8 {
+            at += 2u64
+            continue
+        }
+        if code == 0xffu8 {
+            at += 1u64
+            continue
+        }
+        if code >= 0xd0u8 && code <= 0xd7u8 {
+            if interval == 0u32 || code != 0xd0u8 + (segments.len() & 7u64).to_u8() || segments.len() + 1u64 >= expected {
+                fail .BadDecompress { msg: "DCTDecode CMYK: invalid restart marker" }
+            }
+            segments.push(CmykSegment { start: seg_start, end: at })
+            at += 2u64
+            seg_start = at
+            continue
+        }
+        marker_at = at
+        found = true
+        break
+    }
+    if !found || segments.len() + 1u64 != expected {
+        fail .BadDecompress { msg: "DCTDecode CMYK: missing restart markers" }
+    }
+    segments.push(CmykSegment { start: seg_start, end: marker_at })
+    segments
+}
+
+fn cmyk_clamp(value: i32) -> u8 {
+    if value < 0i32 { 0u8 } else if value > 255i32 { 255u8 } else { value.to_u8() }
+}
+
+fn cmyk_ycc_to_rgb(y: i32, cb: i32, cr: i32) -> (u8, u8, u8) {
+    let red = y + ((91881i32 * (cr - 128i32) + 32768i32) >> 16i32)
+    let green = y - ((22554i32 * (cb - 128i32) + 46802i32 * (cr - 128i32) + 32768i32) >> 16i32)
+    let blue = y + ((116130i32 * (cb - 128i32) + 32768i32) >> 16i32)
+    (cmyk_clamp(red), cmyk_clamp(green), cmyk_clamp(blue))
+}
+
+fn cmyk_parse_dqt(
+    data: [u8], at_in: u64, end: u64,
+    mut quants: Vec<[u16; 64]>, mut present: Vec<bool>,
+) fails { pdf.Error } {
+    let at = at_in
+    loop {
+        if at >= end { break }
+        let info = data[at]
+        at += 1u64
+        let precision = info >> 4
+        let table = info & 15
+        if table > 3u8 || precision > 1u8 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DQT" } }
+        let bytes = if precision == 0u8 { 1u64 } else { 2u64 }
+        if end - at < bytes * 64u64 { fail .BadDecompress { msg: "DCTDecode CMYK: truncated DQT" } }
+        let ti = table.to_u64()
+        for i in 0..64u64 {
+            let value = if precision == 0u8 { data[at + i].to_u16() } else { cmyk_read16(data, at + i * 2u64).to_u16() }
+            quants[ti][image.jpeg.ZIGZAG[i].to_u64()] = value
+        }
+        present[ti] = true
+        at += bytes * 64u64
+    }
+    if at != end { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DQT tail" } }
+}
+
+fn cmyk_parse_dht(
+    data: [u8], at_in: u64, end: u64,
+    mut dc: Vec<image.jpeg.Huffman>, mut ac: Vec<image.jpeg.Huffman>,
+) fails { pdf.Error } {
+    let at = at_in
+    loop {
+        if at >= end { break }
+        if end - at < 17u64 { fail .BadDecompress { msg: "DCTDecode CMYK: truncated DHT" } }
+        let info = data[at]
+        at += 1u64
+        let class = info >> 4
+        let id = info & 15
+        if class > 1u8 || id > 3u8 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DHT" } }
+        let counts = [0u8; 17]
+        let total = 0u64
+        for i in 0..16u64 { counts[i + 1u64] = data[at + i]; total += data[at + i].to_u64() }
+        at += 16u64
+        if total > 256u64 || total > end - at { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DHT symbols" } }
+        let table = image.jpeg.Huffman.empty()
+        table.present = true
+        table.counts = counts
+        table.symbols = data[at..at + total].to_vec()
+        let table_id = id.to_u64()
+        if class == 0u8 {
+            dc[table_id] = table
+        } else {
+            ac[table_id] = table
+        }
+        at += total
+    }
+    if at != end { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DHT tail" } }
+}
+
+fn cmyk_build_tables(mut dc: Vec<image.jpeg.Huffman>, mut ac: Vec<image.jpeg.Huffman>) fails { pdf.Error } {
+    image.jpeg.default_huffman(mut dc, mut ac)
+    for i in 0..4u64 {
+        if dc[i].present && !dc[i].built {
+            image.jpeg.build_prefix_opts(mut dc[i], false) catch {
+                _ => fail .BadDecompress { msg: "DCTDecode CMYK: invalid DC Huffman table" },
+            }
+        }
+        if ac[i].present && !ac[i].built {
+            image.jpeg.build_prefix_opts(mut ac[i], true) catch {
+                _ => fail .BadDecompress { msg: "DCTDecode CMYK: invalid AC Huffman table" },
+            }
+        }
+    }
+}
+
+fn cmyk_decode_one_scan(
+    data: [u8], scan: Vec<CmykScanComp>, segments: Vec<CmykSegment>,
+    mcu_x: u32, mcu_y: u32, restart_interval: u32,
+    dc: view Vec<image.jpeg.Huffman>, ac: view Vec<image.jpeg.Huffman>,
+    mut components: Vec<CmykJpegComp>,
+) fails { pdf.Error } {
+    let total = if scan.len() > 1u64 {
+        mcu_x.to_u64() * mcu_y.to_u64()
+    } else {
+        let ci = scan[0].index.to_u64()
+        components[ci].actual_x.to_u64() * components[ci].actual_y.to_u64()
+    }
+    let preds = [0i32; 4]
+    let bits = image.jpeg.Bits { at: 0u64, buffer: 0u64, count: 0u64 }
+    for u in 0..total {
+        let seg_idx = if restart_interval == 0u32 { 0u64 } else { u / restart_interval.to_u64() }
+        if seg_idx >= segments.len() { fail .BadDecompress { msg: "DCTDecode CMYK: missing scan segment" } }
+        let reset = u == 0u64 || (restart_interval != 0u32 && u % restart_interval.to_u64() == 0u64)
+        if reset {
+            let seg = segments[seg_idx]
+            bits = image.jpeg.Bits { at: seg.start, buffer: 0u64, count: 0u64 }
+            for i in 0..4u64 { preds[i] = 0i32 }
+        }
+        let seg_end = segments[seg_idx].end
+        if scan.len() > 1u64 {
+            let mx = (u % mcu_x.to_u64()).to_u32()
+            let my = (u / mcu_x.to_u64()).to_u32()
+            for sc_i in 0..scan.len() {
+                let sc = scan[sc_i]
+                let ci = sc.index.to_u64()
+                let h = components[ci].h
+                let v = components[ci].v
+                let stride = components[ci].stride
+                let quant = components[ci].quant
+                let dc_tbl = dc[sc.dc.to_u64()]
+                let ac_tbl = ac[sc.ac.to_u64()]
+                for by in 0..v {
+                    for bx in 0..h {
+                        let bx_blocks = mx * h + bx
+                        let by_blocks = my * v + by
+                        let origin = by_blocks.to_u64() * 8u64 * stride + bx_blocks.to_u64() * 8u64
+                        preds[sc_i] = cmyk_decode_block(
+                            data, mut bits, seg_end, dc_tbl, ac_tbl, preds[sc_i], quant,
+                            mut components[ci].plane, origin, stride,
+                        )?
+                    }
+                }
+            }
+        } else {
+            let sc = scan[0]
+            let ci = sc.index.to_u64()
+            let stride = components[ci].stride
+            let quant = components[ci].quant
+            let dc_tbl = dc[sc.dc.to_u64()]
+            let ac_tbl = ac[sc.ac.to_u64()]
+            let actual_x = components[ci].actual_x.to_u64()
+            let mx = u % actual_x
+            let my = u / actual_x
+            let origin = my * 8u64 * stride + mx * 8u64
+            preds[0] = cmyk_decode_block(
+                data, mut bits, seg_end, dc_tbl, ac_tbl, preds[0], quant,
+                mut components[ci].plane, origin, stride,
+            )?
+        }
+    }
+}
+
+pub fn cmyk_jpeg_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    if raw.len() < 4u64 || raw[0] != 0xffu8 || raw[1] != 0xd8u8 {
+        fail .BadDecompress { msg: "DCTDecode CMYK: missing SOI" }
+    }
+    let quants: Vec<[u16; 64]> = [[0u16; 64], [0u16; 64], [0u16; 64], [0u16; 64]]
+    let quant_present: Vec<bool> = [false, false, false, false]
+    let dc: Vec<image.jpeg.Huffman> = [
+        image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(),
+        image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(),
+    ]
+    let ac: Vec<image.jpeg.Huffman> = [
+        image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(),
+        image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(),
+    ]
+    let specs = [CmykSpec { id: 0u8, h: 0u32, v: 0u32, tq: 0u32 }; 4]
+    let width: u32 = 0u32
+    let height: u32 = 0u32
+    let max_h: u32 = 1u32
+    let max_v: u32 = 1u32
+    let mcu_x: u32 = 0u32
+    let mcu_y: u32 = 0u32
+    let has_sof: bool = false
+    let has_adobe: bool = false
+    let adobe_transform: u8 = 0u8
+    let restart_interval: u32 = 0u32
+    let scanned: u32 = 0u32
+    let components: Vec<CmykJpegComp> = []
+    let pos = 2u64
+    loop {
+        if pos >= raw.len() { fail .BadDecompress { msg: "DCTDecode CMYK: truncated JPEG" } }
+        if raw[pos] != 0xffu8 { fail .BadDecompress { msg: "DCTDecode CMYK: expected marker" } }
+        let p = pos
+        loop {
+            if p >= raw.len() { fail .BadDecompress { msg: "DCTDecode CMYK: truncated marker" } }
+            if raw[p] != 0xffu8 { break }
+            p += 1u64
+        }
+        let code = raw[p]
+        let at = p + 1u64
+        if code == 0xd9u8 {
+            if !has_sof || scanned != 15u32 { fail .BadDecompress { msg: "DCTDecode CMYK: incomplete JPEG" } }
+            break
+        }
+        if code == 0x00u8 || code == 0xd8u8 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid marker" } }
+        if code == 0x01u8 || (code >= 0xd0u8 && code <= 0xd7u8) {
+            pos = at
+            continue
+        }
+        if code == 0xccu8 { fail .Unsupported { what: "DCTDecode CMYK arithmetic JPEG" } }
+        if at + 2u64 > raw.len() { fail .BadDecompress { msg: "DCTDecode CMYK: truncated segment" } }
+        let seg_len = cmyk_read16(raw, at).to_u64()
+        if seg_len < 2u64 || at + seg_len > raw.len() { fail .BadDecompress { msg: "DCTDecode CMYK: invalid segment length" } }
+        let payload = at + 2u64
+        let plen = seg_len - 2u64
+        if code >= 0xc0u8 && code <= 0xcfu8 && code != 0xc4u8 && code != 0xccu8 {
+            if code != 0xc0u8 && code != 0xc1u8 {
+                if code == 0xc2u8 { fail .Unsupported { what: "DCTDecode progressive CMYK JPEG" } }
+                fail .Unsupported { what: "DCTDecode CMYK JPEG variant" }
+            }
+            if has_sof { fail .BadDecompress { msg: "DCTDecode CMYK: duplicate SOF" } }
+            if plen < 6u64 { fail .BadDecompress { msg: "DCTDecode CMYK: short SOF" } }
+            if raw[payload] != 8u8 { fail .Unsupported { what: "DCTDecode CMYK: non-8-bit JPEG" } }
+            let h = cmyk_read16(raw, payload + 1u64)
+            let w = cmyk_read16(raw, payload + 3u64)
+            let count = raw[payload + 5u64]
+            if count != 4u8 { fail .Unsupported { what: "DCTDecode CMYK: non-4-component JPEG" } }
+            if plen != 6u64 + count.to_u64() * 3u64 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid SOF" } }
+            if w == 0u32 || h == 0u32 { fail .BadDecompress { msg: "DCTDecode CMYK: empty JPEG" } }
+            width = w
+            height = h
+            max_h = 1u32
+            max_v = 1u32
+            for i in 0..4u64 {
+                let cp = payload + 6u64 + i * 3u64
+                let id = raw[cp]
+                let sampling = raw[cp + 1u64]
+                let ch = (sampling >> 4u8).to_u32()
+                let cv = (sampling & 15u8).to_u32()
+                let tq = raw[cp + 2u64].to_u32()
+                if ch == 0u32 || ch > 4u32 || cv == 0u32 || cv > 4u32 || tq > 3u32 {
+                    fail .BadDecompress { msg: "DCTDecode CMYK: invalid component sampling" }
+                }
+                for j in 0..i {
+                    if specs[j].id == id { fail .BadDecompress { msg: "DCTDecode CMYK: duplicate component id" } }
+                }
+                specs[i] = CmykSpec { id, h: ch, v: cv, tq }
+                if ch > max_h { max_h = ch }
+                if cv > max_v { max_v = cv }
+            }
+            let pixels = w.to_u64() * h.to_u64()
+            if pixels == 0u64 || pixels > limit / 4u64 { fail .LimitExceeded { what: "DCTDecode CMYK pixels" } }
+            mcu_x = ((w.to_u64() + max_h.to_u64() * 8u64 - 1u64) / (max_h.to_u64() * 8u64)).to_u32()
+            mcu_y = ((h.to_u64() + max_v.to_u64() * 8u64 - 1u64) / (max_v.to_u64() * 8u64)).to_u32()
+            let total_bytes = 0u64
+            for i in 0..4u64 {
+                let spec = specs[i]
+                let stride = mcu_x.to_u64() * spec.h.to_u64() * 8u64
+                let rows = mcu_y.to_u64() * spec.v.to_u64() * 8u64
+                total_bytes += stride * rows
+            }
+            if total_bytes > limit + 1_048_576u64 { fail .LimitExceeded { what: "DCTDecode CMYK pixels" } }
+            for i in 0..4u64 {
+                let spec = specs[i]
+                let stride = mcu_x.to_u64() * spec.h.to_u64() * 8u64
+                let rows = mcu_y.to_u64() * spec.v.to_u64() * 8u64
+                components.push(CmykJpegComp {
+                    id: spec.id,
+                    h: spec.h,
+                    v: spec.v,
+                    tq: spec.tq,
+                    quant: [0i32; 64],
+                    stride,
+                    actual_x: ((w.to_u64() * spec.h.to_u64() + max_h.to_u64() * 8u64 - 1u64) / (max_h.to_u64() * 8u64)).to_u32(),
+                    actual_y: ((h.to_u64() * spec.v.to_u64() + max_v.to_u64() * 8u64 - 1u64) / (max_v.to_u64() * 8u64)).to_u32(),
+                    plane: Vec.filled<u8>(stride * rows, 0u8),
+                })
+            }
+            has_sof = true
+        } else if code == 0xdbu8 {
+            cmyk_parse_dqt(raw, payload, payload + plen, mut quants, mut quant_present)?
+        } else if code == 0xc4u8 {
+            cmyk_parse_dht(raw, payload, payload + plen, mut dc, mut ac)?
+        } else if code == 0xddu8 {
+            if plen != 2u64 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid DRI" } }
+            restart_interval = cmyk_read16(raw, payload)
+        } else if code == 0xeeu8 && plen >= 12u64
+            && raw[payload] == 0x41u8 && raw[payload + 1u64] == 0x64u8
+            && raw[payload + 2u64] == 0x6fu8 && raw[payload + 3u64] == 0x62u8
+            && raw[payload + 4u64] == 0x65u8 {
+            has_adobe = true
+            adobe_transform = raw[payload + 11u64]
+        } else if code == 0xdau8 {
+            if !has_sof { fail .BadDecompress { msg: "DCTDecode CMYK: SOS before SOF" } }
+            if plen < 4u64 { fail .BadDecompress { msg: "DCTDecode CMYK: short SOS" } }
+            let count = raw[payload]
+            if count == 0u8 || count > 4u8 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid SOS count" } }
+            if plen != 4u64 + count.to_u64() * 2u64 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid SOS" } }
+            let s = payload + 1u64 + count.to_u64() * 2u64
+            if raw[s] != 0u8 || raw[s + 1u64] != 63u8 || raw[s + 2u64] != 0u8 {
+                fail .BadDecompress { msg: "DCTDecode CMYK: non-sequential scan parameters" }
+            }
+            let scan = Vec.new<CmykScanComp>()
+            let mask = 0u32
+            for i in 0..count.to_u64() {
+                let rec = payload + 1u64 + i * 2u64
+                let id = raw[rec]
+                let tables = raw[rec + 1u64]
+                let dc_id = (tables >> 4u8).to_u32()
+                let ac_id = (tables & 15u8).to_u32()
+                if dc_id > 3u32 || ac_id > 3u32 { fail .BadDecompress { msg: "DCTDecode CMYK: invalid scan table" } }
+                let found = 0xffff_ffffu64
+                for j in 0..4u64 {
+                    if components[j].id == id { found = j; break }
+                }
+                if found == 0xffff_ffffu64 { fail .BadDecompress { msg: "DCTDecode CMYK: unknown scan component" } }
+                if mask & (1u32 << found.to_u32()) != 0u32 { fail .BadDecompress { msg: "DCTDecode CMYK: duplicate scan component" } }
+                mask |= 1u32 << found.to_u32()
+                scan.push(CmykScanComp { index: found.to_u32(), dc: dc_id, ac: ac_id })
+            }
+            if scanned & mask != 0u32 { fail .BadDecompress { msg: "DCTDecode CMYK: component scanned twice" } }
+            cmyk_build_tables(mut dc, mut ac)?
+            for sc in scan {
+                let ci = sc.index.to_u64()
+                let tq = components[ci].tq.to_u64()
+                if !quant_present[tq] { fail .BadDecompress { msg: "DCTDecode CMYK: missing quantization table" } }
+                if !dc[sc.dc.to_u64()].present || !ac[sc.ac.to_u64()].present {
+                    fail .BadDecompress { msg: "DCTDecode CMYK: missing Huffman table" }
+                }
+                components[ci].quant = image.jpeg.widen_quant(quants[tq])
+            }
+            scanned |= mask
+            let total_units = if count > 1u8 {
+                mcu_x.to_u64() * mcu_y.to_u64()
+            } else {
+                let ci = scan[0].index.to_u64()
+                components[ci].actual_x.to_u64() * components[ci].actual_y.to_u64()
+            }
+            let segs = cmyk_scan_segments(raw, at + seg_len, restart_interval, total_units)?
+            let next_pos = segs[segs.len() - 1u64].end
+            cmyk_decode_one_scan(
+                raw, scan, segs, mcu_x, mcu_y, restart_interval,
+                dc, ac, mut components,
+            )?
+            pos = next_pos
+            continue
+        }
+        pos = at + seg_len
+    }
+    let pixels = width.to_u64() * height.to_u64()
+    let out = Vec.with_capacity<u8>(pixels * 4u64)
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let p0 = cmyk_sample(components[0], x, y, max_h, max_v)
+            let p1 = cmyk_sample(components[1], x, y, max_h, max_v)
+            let p2 = cmyk_sample(components[2], x, y, max_h, max_v)
+            let p3 = cmyk_sample(components[3], x, y, max_h, max_v)
+            if has_adobe && adobe_transform != 0u8 {
+                let (red, green, blue) = cmyk_ycc_to_rgb(p0.to_i32(), p1.to_i32(), p2.to_i32())
+                out.push(255u8 - red)
+                out.push(255u8 - green)
+                out.push(255u8 - blue)
+                out.push(p3)
+            } else {
+                out.push(p0)
+                out.push(p1)
+                out.push(p2)
+                out.push(p3)
+            }
+        }
+    }
+    out
+}
+
+fn cmyk_direct_sample(comp: CmykJpegComp, x: u32, y: u32, down_w: u32, down_h: u32) -> u8 {
+    let sx = if x >= down_w { down_w - 1u32 } else { x }
+    let sy = if y >= down_h { down_h - 1u32 } else { y }
+    comp.plane[sy.to_u64() * comp.stride + sx.to_u64()]
+}
+
+fn cmyk_fancy_v(comp: CmykJpegComp, x: u32, y: u32, down_w: u32, down_h: u32) -> u8 {
+    if down_h == 1u32 { return cmyk_direct_sample(comp, x, 0u32, down_w, down_h) }
+    let nearest = y / 2u32
+    let other = if y % 2u32 == 0u32 {
+        if nearest > 0u32 { nearest - 1u32 } else { nearest }
+    } else {
+        if nearest + 1u32 < down_h { nearest + 1u32 } else { nearest }
+    }
+    let current = cmyk_direct_sample(comp, x, nearest, down_w, down_h).to_u32()
+    let adjacent = cmyk_direct_sample(comp, x, other, down_w, down_h).to_u32()
+    ((current * 3u32 + adjacent + (if y % 2u32 == 0u32 { 1u32 } else { 2u32 })) >> 2u32).to_u8()
+}
+
+fn cmyk_fancy_hv(comp: CmykJpegComp, x: u32, y: u32, down_w: u32, down_h: u32) -> u8 {
+    let nearest = y / 2u32
+    let other = if y % 2u32 == 0u32 {
+        if nearest > 0u32 { nearest - 1u32 } else { nearest }
+    } else {
+        if nearest + 1u32 < down_h { nearest + 1u32 } else { nearest }
+    }
+    let at = x / 2u32
+    let current = cmyk_direct_sample(comp, at, nearest, down_w, down_h).to_u32() * 3u32
+        + cmyk_direct_sample(comp, at, other, down_w, down_h).to_u32()
+    if x == 0u32 { return ((current * 4u32 + 8u32) >> 4u32).to_u8() }
+    if x == down_w * 2u32 - 1u32 { return ((current * 4u32 + 7u32) >> 4u32).to_u8() }
+    let adjacent = if x % 2u32 == 0u32 {
+        cmyk_direct_sample(comp, at - 1u32, nearest, down_w, down_h).to_u32() * 3u32
+            + cmyk_direct_sample(comp, at - 1u32, other, down_w, down_h).to_u32()
+    } else {
+        cmyk_direct_sample(comp, at + 1u32, nearest, down_w, down_h).to_u32() * 3u32
+            + cmyk_direct_sample(comp, at + 1u32, other, down_w, down_h).to_u32()
+    }
+    ((current * 3u32 + adjacent + (if x % 2u32 == 0u32 { 8u32 } else { 7u32 })) >> 4u32).to_u8()
+}
+
+fn cmyk_sample(comp: CmykJpegComp, x: u64, y: u64, max_h: u32, max_v: u32) -> u8 {
+    let down_w = comp.actual_x * 8u32
+    let down_h = comp.actual_y * 8u32
+    if down_w == 0u32 || down_h == 0u32 { return 0u8 }
+    let xu = x.to_u32()
+    let yu = y.to_u32()
+    if max_h == comp.h * 2u32 && max_v == comp.v {
+        if down_w > 2u32 {
+            let base = y * comp.stride
+            return image.jpeg.fancy_h_slice(comp.plane.view_of(), base, down_w, xu).to_u8()
+        }
+    } else if max_h == comp.h && max_v == comp.v * 2u32 {
+        return cmyk_fancy_v(comp, xu, yu, down_w, down_h)
+    } else if max_h == comp.h * 2u32 && max_v == comp.v * 2u32 && down_w > 2u32 {
+        return cmyk_fancy_hv(comp, xu, yu, down_w, down_h)
+    }
+    let sx = x * comp.h.to_u64() / max_h.to_u64()
+    let sy = y * comp.v.to_u64() / max_v.to_u64()
+    comp.plane[sy * comp.stride + sx]
+}

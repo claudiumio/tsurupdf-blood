@@ -232,3 +232,149 @@ test "unsupported stream filter still fails" {
     } catch { _ => false }
     assert !reached
 }
+
+
+const DCT_JPEG_RGB_HEX: str = "ffd8ffe000104a46494600010100000100010000ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affdb004301020202020202050303050a0706070a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0affc00011080010001003012200021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00f96ebe73afa32be73afdfbe833ff003507fdca7feec9fd41f4c7ff00991ffdccff00eeb9ffd9"
+const DCT_JPEG_GRAY_HEX: str = "ffd8ffe000104a46494600010100000100010000ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc0000b080008000801011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f002bffd9"
+const DCT_JPEG_CMYK_HEX: str = "ffd8ffee000e41646f626500640000000000ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc000140800080008044311004d11005911004b1100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda000e0443004d0059004b00003f00fdfcafe7febf9ffafdfcafffd9"
+const DCT_JPEG_CMYK_PROGRESSIVE_HEX: str = "ffd8ffee000e41646f626500640000000000ffdb004300ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc200140800080008044311004d11005911004b1100ffc40014000100000000000000000000000000000002ffda000e0443004d0059004b00000001291fffc40014100100000000000000000000000000000000ffda00080143000105027fffc40014100100000000000000000000000000000000ffda0008014d000105027fffc40014100100000000000000000000000000000000ffda00080159000105027fffc40014100100000000000000000000000000000000ffda0008014b000105027fffc40014100100000000000000000000000000000000ffda0008014300063f027fffc40014100100000000000000000000000000000000ffda0008014d00063f027fffc40014100100000000000000000000000000000000ffda0008015900063f027fffc40014100100000000000000000000000000000000ffda0008014b00063f027fffc40014100100000000000000000000000000000000ffda0008014300013f217fffc40014100100000000000000000000000000000000ffda0008014d00013f217fffc40014100100000000000000000000000000000000ffda0008015900013f217fffc40014100100000000000000000000000000000000ffda0008014b00013f217fffda000e0443004d0059004b000000100fffc40014100100000000000000000000000000000000ffda0008014300013f107fffc40014100100000000000000000000000000000000ffda0008014d00013f107fffc40014100100000000000000000000000000000000ffda0008015900013f107fffc40014100100000000000000000000000000000000ffda0008014b00013f107fffd9"
+const DCT_JPEG_CMYK_YCCK_HEX: str = "ffd8ffee000e41646f626500640000000002ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc000140800080008044311004d11005911004b1100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda000e0443004d0059004b00003f00f8bebe4fafdf8afe7febffd9"
+const DCT_JPEG_CMYK_CUSTOM_DC_HEADER_HEX: str = "ffd8ffee000e41646f626500640000000000ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc00014080800081004011100021100031100041100ffc4001400010000000000000000000000000000000fffc40014100100000000000000000000000000000000ffda000e040100020003000400003f00"
+const DCT_JPEG_CMYK_CUSTOM_DC_UNIT_HEX: str = "7fff003fff009fff00cfff00e7ff00f3ff00f9ff00fcff00fe"
+
+fn dct_hex_bytes(hex: str) -> Vec<u8> fails { pdf.Error } {
+    let raw = std.bytes.of_str(hex)
+    ascii_hex_decode(raw.view_of(), 100_000u64)?
+}
+
+fn dct_jpeg_rgb() -> Vec<u8> fails { pdf.Error } { dct_hex_bytes(DCT_JPEG_RGB_HEX)? }
+fn dct_jpeg_gray() -> Vec<u8> fails { pdf.Error } { dct_hex_bytes(DCT_JPEG_GRAY_HEX)? }
+fn dct_jpeg_cmyk() -> Vec<u8> fails { pdf.Error } { dct_hex_bytes(DCT_JPEG_CMYK_HEX)? }
+fn dct_jpeg_cmyk_progressive() -> Vec<u8> fails { pdf.Error } { dct_hex_bytes(DCT_JPEG_CMYK_PROGRESSIVE_HEX)? }
+fn dct_jpeg_cmyk_ycck() -> Vec<u8> fails { pdf.Error } { dct_hex_bytes(DCT_JPEG_CMYK_YCCK_HEX)? }
+
+// 2064x2048 CMYK baseline JPEG whose custom DC Huffman table maps symbol 15
+// to a one-bit code; each block then adds +32767 to its component predictor,
+// overflowing i32 on the 65539th block of each component.
+fn dct_jpeg_cmyk_custom_dc() -> Vec<u8> fails { pdf.Error } {
+    let out = std.bytes.Bytes.new()
+    let header = dct_hex_bytes(DCT_JPEG_CMYK_CUSTOM_DC_HEADER_HEX)?
+    let unit = dct_hex_bytes(DCT_JPEG_CMYK_CUSTOM_DC_UNIT_HEX)?
+    out.push_bytes(header.view_of())
+    for _ in 0..33024u64 {
+        out.push_bytes(unit.view_of())
+    }
+    out.push_byte(0xffu8)
+    out.push_byte(0xd9u8)
+    out.into_vec()
+}
+
+test "dct decodes baseline JPEG RGB gray and raw CMYK streams" {
+    let rgb_jpg = dct_jpeg_rgb()?
+    let rgb = lzw_decode_pdf("/DCTDecode", "", rgb_jpg.view_of(), 100_000u64)?
+    assert rgb.len() == 16u64 * 16u64 * 3u64
+    assert rgb[0] > 180u8 && rgb[1] < 80u8 && rgb[2] < 80u8
+    let blue_at = 12u64 * 3u64
+    assert rgb[blue_at] < 80u8 && rgb[blue_at + 1u64] < 80u8 && rgb[blue_at + 2u64] > 180u8
+
+    let gray_jpg = dct_jpeg_gray()?
+    let gray = lzw_decode_pdf("[/DCTDecode]", "", gray_jpg.view_of(), 100_000u64)?
+    assert gray.len() == 8u64 * 8u64 * 3u64
+    assert gray[0] >= 120u8 && gray[0] <= 136u8
+    assert gray[1] == gray[0] && gray[2] == gray[0]
+
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let cmyk = lzw_decode_pdf("/DCTDecode", "", cmyk_jpg.view_of(), 100_000u64)?
+    assert cmyk.len() == 8u64 * 8u64 * 4u64
+    for i in 0..64u64 {
+        let base = i * 4u64
+        assert cmyk[base] == 255u8 && cmyk[base + 1u64] == 0u8
+        assert cmyk[base + 2u64] == 0u8 && cmyk[base + 3u64] == 255u8
+    }
+}
+
+test "dct decodes Adobe YCCK CMYK stream to raw samples" {
+    let ycck_jpg = dct_jpeg_cmyk_ycck()?
+    let ycck = lzw_decode_pdf("/DCTDecode", "", ycck_jpg.view_of(), 100_000u64)?
+    assert ycck.len() == 8u64 * 8u64 * 4u64
+    for i in 0..64u64 {
+        let base = i * 4u64
+        assert ycck[base] == 2u8 && ycck[base + 1u64] == 254u8
+        assert ycck[base + 2u64] == 255u8 && ycck[base + 3u64] == 0u8
+    }
+}
+
+test "dct decodes CMYK JPEG with custom DC Huffman symbol 15 without overflow" {
+    let jpg = dct_jpeg_cmyk_custom_dc()?
+    let raw = lzw_decode_pdf("/DCTDecode", "", jpg.view_of(), 100_000_000u64)?
+    assert raw.len() == 2064u64 * 2048u64 * 4u64
+}
+
+test "dct rejects progressive CMYK JPEG as unsupported" {
+    let prog_jpg = dct_jpeg_cmyk_progressive()?
+    let unsupported = try {
+        let _ = lzw_decode_pdf("/DCTDecode", "", prog_jpg.view_of(), 100_000u64)?
+        false
+    } catch {
+        pdf.Error.Unsupported { .. } => true,
+        _ => false,
+    }
+    assert unsupported
+}
+
+test "dct rejects mismatched ColorTransform and accepts matching markers" {
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let cmyk_bad = try {
+        lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", cmyk_jpg.view_of(), 100_000u64)?
+        true
+    } catch { _ => false }
+    assert !cmyk_bad
+    let cmyk_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 0 >>", cmyk_jpg.view_of(), 100_000u64)?
+    assert cmyk_ok.len() == 8u64 * 8u64 * 4u64
+    assert cmyk_ok[0] == 255u8 && cmyk_ok[1] == 0u8 && cmyk_ok[2] == 0u8 && cmyk_ok[3] == 255u8
+
+    let ycck_jpg = dct_jpeg_cmyk_ycck()?
+    let ycck_bad = try {
+        lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 0 >>", ycck_jpg.view_of(), 100_000u64)?
+        true
+    } catch { _ => false }
+    assert !ycck_bad
+    let ycck_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", ycck_jpg.view_of(), 100_000u64)?
+    assert ycck_ok.len() == 8u64 * 8u64 * 4u64
+
+    let rgb_jpg = dct_jpeg_rgb()?
+    let rgb_bad = try {
+        lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 0 >>", rgb_jpg.view_of(), 100_000u64)?
+        true
+    } catch { _ => false }
+    assert !rgb_bad
+    let rgb_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", rgb_jpg.view_of(), 100_000u64)?
+    assert rgb_ok.len() == 16u64 * 16u64 * 3u64
+
+    let gray_jpg = dct_jpeg_gray()?
+    let gray_ok = lzw_decode_pdf("/DCTDecode", "<< /ColorTransform 1 >>", gray_jpg.view_of(), 100_000u64)?
+    assert gray_ok.len() == 8u64 * 8u64 * 3u64
+}
+
+test "dct rejects malformed JPEG and respects the decode limit" {
+    let bad = try { lzw_decode_pdf("/DCTDecode", "", [0xffu8, 0xd8u8], 10_000u64)?; true } catch { _ => false }
+    assert !bad
+    let rgb_jpg = dct_jpeg_rgb()?
+    let capped = try {
+        lzw_decode_pdf("/DCTDecode", "", rgb_jpg.view_of(), 100u64)?
+        false
+    } catch {
+        pdf.Error.LimitExceeded { .. } => true,
+        _ => false,
+    }
+    assert capped
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let cmyk_capped = try {
+        lzw_decode_pdf("/DCTDecode", "", cmyk_jpg.view_of(), 100u64)?
+        false
+    } catch {
+        pdf.Error.LimitExceeded { .. } => true,
+        _ => false,
+    }
+    assert cmyk_capped
+}
