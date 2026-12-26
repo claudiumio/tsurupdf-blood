@@ -995,3 +995,97 @@ test "render falls back when a Separation tint transform is Type 4" {
     let p = rp_pixel(c, 50u64, 50u64)
     assert p.r == 76u8 && p.g == 66u8 && p.b == 64u8
 }
+
+const BLEND_MODES_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 10] /Resources 5 0 R /Contents 4 0 R  >>\nendobj\n4 0 obj\n<< /Length 278  >>\nstream\nq 0.8 0.4 0.2 rg 0 0 40 10 re f Q\nq /B0 gs 0.5 0.5 0.5 rg 0 0 8 10 re f Q\nq /B1 gs 0.2 0.3 0.1 rg 8 0 8 10 re f Q\nq /B2 gs 0.9 0.2 0.7 rg 16 0 8 10 re f Q\nq /B3 gs 0.1 0.9 0.2 rg 24 0 8 10 re f Q\nq /B4 gs 0.2 0.6 0.8 rg 32 0 8 10 re f Q\nq /B1 gs 0.2 0.6 0.8 rg 40 0 10 10 re f Q\nendstream\nendobj\n5 0 obj\n<< /ExtGState << /B0 6 0 R /B1 7 0 R /B2 8 0 R /B3 9 0 R /B4 10 0 R >> >>\nendobj\n6 0 obj\n<< /Type /ExtGState /BM /Multiply >>\nendobj\n7 0 obj\n<< /Type /ExtGState /BM /Screen >>\nendobj\n8 0 obj\n<< /Type /ExtGState /BM /Darken >>\nendobj\n9 0 obj\n<< /Type /ExtGState /BM /Lighten >>\nendobj\n10 0 obj\n<< /Type /ExtGState /BM /Overlay >>\nendobj\nxref\n0 11\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000218 00000 n \n0000000548 00000 n \n0000000637 00000 n \n0000000689 00000 n \n0000000739 00000 n \n0000000789 00000 n \n0000000840 00000 n \ntrailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n892\n%%EOF\n"
+const SMASK_LUM_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 72  >>\nstream\nq 0.1 0.4 0.9 rg 0 0 10 10 re f Q\nq /GS gs 0.9 0.2 0.1 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >>\nendobj\n6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 6 6] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << >> /Length 35 >>\nstream\n0 g 0 0 6 6 re f 0.8 g 2 2 4 4 re f\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000244 00000 n \n0000000367 00000 n \n0000000442 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n644\n%%EOF\n"
+const SMASK_ALPHA_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 72  >>\nstream\nq 0.1 0.4 0.9 rg 0 0 10 10 re f Q\nq /GS gs 0.9 0.2 0.1 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /SMask << /S /Alpha /G 6 0 R >> >>\nendobj\n6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << >> /Length 16 >>\nstream\n1 g 2 2 4 4 re f\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000244 00000 n \n0000000367 00000 n \n0000000437 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n622\n%%EOF\n"
+const GROUP_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> /XObject << /G 7 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 52  >>\nstream\nq 0.95 0.95 0.9 rg 0 0 10 10 re f Q q /GS gs /G Do Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 /CA 0.5 >>\nendobj\n6 0 obj\n<< /ExtGState << /A 8 0 R >> >>\nendobj\n7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 9 6] /Group << /S /Transparency /CS /DeviceRGB /I true >> /Resources 6 0 R /Length 75 >>\nstream\nq /A gs 0.9 0.1 0.1 rg 0 0 6 6 re f Q q /A gs 0.1 0.2 0.9 rg 3 0 6 6 re f Q\nendstream\nendobj\n8 0 obj\n<< /Type /ExtGState /ca 0.5 /CA 0.5 >>\nendobj\nxref\n0 9\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000268 00000 n \n0000000371 00000 n \n0000000425 00000 n \n0000000472 00000 n \n0000000713 00000 n \ntrailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n767\n%%EOF\n"
+const GROUP_BLEND_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /GS 5 0 R >> /XObject << /G 6 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 48  >>\nstream\nq 0.2 1 0.2 rg 0 0 10 10 re f Q q /GS gs /G Do Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 /CA 0.5 /BM /Multiply >>\nendobj\n6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /CS /DeviceRGB /I true >> /Resources << >> /Length 23 >>\nstream\n1 0 0 rg 0 0 10 10 re f\nendstream\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000268 00000 n \n0000000367 00000 n \n0000000435 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n626\n%%EOF\n"
+
+test "render applies separable blend modes over the painted backdrop" {
+    let c = render_page(BLEND_MODES_PDF, 0u64, 1.0)?
+    assert c.width == 50u64 && c.height == 10u64
+    let multiply = rp_pixel(c, 4u64, 5u64)
+    assert multiply.r >= 98u8 && multiply.r <= 106u8
+    assert multiply.g >= 47u8 && multiply.g <= 55u8
+    assert multiply.b >= 22u8 && multiply.b <= 30u8
+    let screen = rp_pixel(c, 12u64, 5u64)
+    assert screen.r >= 210u8 && screen.r <= 218u8
+    assert screen.g >= 144u8 && screen.g <= 152u8
+    assert screen.b >= 68u8 && screen.b <= 76u8
+    let darken = rp_pixel(c, 20u64, 5u64)
+    assert darken.r >= 200u8 && darken.r <= 208u8
+    assert darken.g >= 47u8 && darken.g <= 55u8
+    assert darken.b >= 47u8 && darken.b <= 55u8
+    let lighten = rp_pixel(c, 28u64, 5u64)
+    assert lighten.r >= 200u8 && lighten.r <= 208u8
+    assert lighten.g >= 226u8 && lighten.g <= 234u8
+    assert lighten.b >= 47u8 && lighten.b <= 55u8
+    let overlay = rp_pixel(c, 36u64, 5u64)
+    assert overlay.r >= 169u8 && overlay.r <= 177u8
+    assert overlay.g >= 118u8 && overlay.g <= 126u8
+    assert overlay.b >= 78u8 && overlay.b <= 86u8
+}
+
+test "render blends over a transparent page backdrop before white paper" {
+    let c = render_page(BLEND_MODES_PDF, 0u64, 1.0)?
+    let screen = rp_pixel(c, 45u64, 5u64)
+    assert screen.r >= 47u8 && screen.r <= 55u8
+    assert screen.g >= 149u8 && screen.g <= 157u8
+    assert screen.b >= 200u8 && screen.b <= 208u8
+}
+
+test "render applies Luminosity ExtGState SMask" {
+    let c = render_page(SMASK_LUM_PDF, 0u64, 1.0)?
+    let lit = rp_pixel(c, 4u64, 4u64)
+    assert lit.r >= 185u8 && lit.r <= 193u8
+    assert lit.g >= 57u8 && lit.g <= 65u8
+    assert lit.b >= 63u8 && lit.b <= 71u8
+    let dark = rp_pixel(c, 1u64, 8u64)
+    assert dark.r >= 23u8 && dark.r <= 29u8
+    assert dark.g >= 99u8 && dark.g <= 105u8
+    assert dark.b >= 227u8 && dark.b <= 233u8
+    let outside_bbox = rp_pixel(c, 7u64, 5u64)
+    assert outside_bbox.r >= 23u8 && outside_bbox.b >= 227u8
+}
+
+test "render applies Alpha ExtGState SMask" {
+    let c = render_page(SMASK_ALPHA_PDF, 0u64, 1.0)?
+    let shown = rp_pixel(c, 4u64, 4u64)
+    assert shown.r >= 226u8 && shown.r <= 234u8
+    assert shown.g >= 47u8 && shown.g <= 55u8
+    assert shown.b >= 22u8 && shown.b <= 30u8
+    let masked_out = rp_pixel(c, 7u64, 5u64)
+    assert masked_out.r >= 23u8 && masked_out.r <= 29u8
+    assert masked_out.g >= 99u8 && masked_out.g <= 105u8
+    assert masked_out.b >= 227u8 && masked_out.b <= 233u8
+}
+
+test "render composites isolated transparency group with group alpha" {
+    let c = render_page(GROUP_PDF, 0u64, 1.0)?
+    let red_only = rp_pixel(c, 1u64, 6u64)
+    assert red_only.r >= 236u8 && red_only.r <= 242u8
+    assert red_only.g >= 184u8 && red_only.g <= 192u8
+    assert red_only.b >= 175u8 && red_only.b <= 183u8
+    let overlap = rp_pixel(c, 4u64, 6u64)
+    assert overlap.r >= 183u8 && overlap.r <= 190u8
+    assert overlap.g >= 163u8 && overlap.g <= 171u8
+    assert overlap.b >= 200u8 && overlap.b <= 208u8
+    let blue_only = rp_pixel(c, 8u64, 6u64)
+    assert blue_only.r >= 184u8 && blue_only.r <= 192u8
+    assert blue_only.g >= 190u8 && blue_only.g <= 198u8
+    assert blue_only.b >= 226u8 && blue_only.b <= 234u8
+    let background = rp_pixel(c, 0u64, 0u64)
+    assert background.r >= 240u8 && background.r <= 244u8
+    assert background.g >= 240u8 && background.g <= 244u8
+    assert background.b >= 228u8 && background.b <= 232u8
+}
+
+test "render applies group blend mode and alpha when compositing a group" {
+    let c = render_page(GROUP_BLEND_PDF, 0u64, 1.0)?
+    let px = rp_pixel(c, 5u64, 5u64)
+    assert px.r >= 47u8 && px.r <= 55u8
+    assert px.g >= 124u8 && px.g <= 132u8
+    assert px.b >= 22u8 && px.b <= 30u8
+}
+
