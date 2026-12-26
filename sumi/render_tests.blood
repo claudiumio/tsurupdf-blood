@@ -773,3 +773,59 @@ test "render applies DCTDecode SMask alpha" {
     let p = rp_pixel(c, 4u64, 4u64)
     assert p.r == 255u8 && p.g >= 120u8 && p.g <= 136u8 && p.g == p.b
 }
+
+// A page-sized layer per clipped paint took about 12 s here; painting
+// through the mask directly does not depend on the page area.
+test "small paints under a clip do not cost a page each" {
+    let content = std.bytes.Bytes.new()
+    content.push_str("0 0 2000 2000 re W n\n")
+    for i in 0..300u64 {
+        content.push_str("10 ")
+        content.push_u64(i * 6u64)
+        content.push_str(" 2 2 re f\n")
+    }
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2000 2000] /Resources << >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    let data = tpdf_bytes(objs)
+    let started = std.perf.now_ns()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    assert std.perf.now_ns() - started < 2_000_000_000u64
+    assert rp_pixel(c, 11u64, 1999u64).r == 0u8
+}
+
+test "images too large to cache their taps still average every covered pixel" {
+    let n = 100_000u64
+    let samples = Vec.new<u8>()
+    for i in 0..n { samples.push(if i < n / 2u64 { 40u8 } else { 200u8 }) }
+    for tall in [false, true] {
+        let w = if tall { 1u64 } else { n }
+        let h = if tall { n } else { 1u64 }
+        let dict = std.bytes.Bytes.new()
+        dict.push_str("/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 /Width ")
+        dict.push_u64(w)
+        dict.push_str(" /Height ")
+        dict.push_u64(h)
+        let data = rp_image_pdf(dict.to_str()?, samples.view_of(), 1u64, 1u64, "1 0 0 1 0 0 cm /Im1 Do")
+        let c = render_page(data.view_of(), 0u64, 1.0)?
+        assert rp_pixel(c, 0u64, 0u64).r == 120u8
+    }
+}
+
+test "downscaled opaque images average the source pixels each destination covers" {
+    let samples = Vec.new<u8>()
+    for row in 0..4u64 {
+        for col in 0..4u64 { samples.push((row * 40u64 + col * 10u64).to_u8()) }
+    }
+    let data = rp_image_pdf(
+        "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        samples.view_of(), 2u64, 2u64, "2 0 0 2 0 0 cm /Im1 Do",
+    )
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    assert rp_pixel(c, 0u64, 0u64).r == 25u8
+    assert rp_pixel(c, 1u64, 0u64).r == 45u8
+    assert rp_pixel(c, 0u64, 1u64).r == 105u8
+    assert rp_pixel(c, 1u64, 1u64).r == 125u8
+}

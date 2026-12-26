@@ -180,11 +180,8 @@ pub fn Face.parse(data: [u8]) -> Option<Face> {
 
     let .Some((cmap_sub, cmap_fmt, cmap_unicode)) = select_cmap(data, cmap, cmap_len) else { return .None }
 
-    let bytes = Vec.new<u8>()
-    for b in data { bytes.push(b) }
-
     .Some(Face {
-        data: bytes,
+        data: data.to_vec(),
         units_per_em: upem,
         index_to_loc: loc_fmt,
         num_glyphs,
