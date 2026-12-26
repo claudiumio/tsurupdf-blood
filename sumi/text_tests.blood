@@ -408,3 +408,94 @@ test "ToUnicode parses bfrange and ignores multi-byte sources" {
     assert mask[4] == 1u8 && tab[4] == 0x58u32
     assert mask[5] == 0u8
 }
+
+fn thex(s: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let v = 0u32
+    let digits = 0u64
+    for i in 0..s.len() {
+        let .Some(d) = hex_digit_u32(s.byte(i)) else { continue }
+        v = v * 16u32 + d
+        digits = digits + 1u64
+        if digits == 2u64 {
+            out.push_byte(v.to_u8())
+            v = 0u32
+            digits = 0u64
+        }
+    }
+    out.into_vec()
+}
+
+// CID-keyed CFF: gid1 is CID 5 (rectangle), gid2 is CID 9 (triangle).
+fn tcff_cid_font() -> Vec<u8> {
+    thex("010004010001010105546573740001010113f81bf81c8b0c1ecd11c40ff7040c24c90c2500020101060e41646f62654964656e746974790000000005000900000000000301010216280eef8b15f8248b058bf95005fc248b058bfd50050eef8b15f8248b05fb5cf95005fb5cfd50050e00010101048b8b12")
+}
+
+// Type0 font: 5 = Type0, 6 = descendant CID font, 7 = descriptor, 8 = font
+// program; optional 9 = ToUnicode and 10 = CIDToGIDMap streams.
+fn tpdf_doc_cid(content: [u8], cff: bool, gid_map: [u8], tounicode: [u8], encoding: str) -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", content))
+    let subtype = if cff { "/CIDFontType0" } else { "/CIDFontType2" }
+    let program = if cff { "/FontFile3 8 0 R" } else { "/FontFile2 8 0 R" }
+    let map_ref = if gid_map.len() > 0u64 { " /CIDToGIDMap 10 0 R" } else { "" }
+    let tu_ref = if tounicode.len() > 0u64 { " /ToUnicode 9 0 R" } else { "" }
+    objs.push(tpdf_obj("<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding ${encoding} /DescendantFonts [6 0 R]${tu_ref} >>"))
+    objs.push(tpdf_obj("<< /Type /Font /Subtype ${subtype} /BaseFont /Test /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /DW 1000 /W [5 [600] 9 [500]] /DW2 [880 -1000]${map_ref} >>"))
+    objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 ${program} >>"))
+    if cff {
+        objs.push(tpdf_stream_obj("/Subtype /CIDFontType0C", tcff_cid_font()))
+    } else {
+        objs.push(tpdf_stream_obj("", ttf_font(true, false)))
+    }
+    if tounicode.len() > 0u64 {
+        objs.push(tpdf_stream_obj("", tounicode))
+        if gid_map.len() > 0u64 { objs.push(tpdf_stream_obj("", gid_map)) }
+    } else if gid_map.len() > 0u64 {
+        objs.push(tpdf_obj("null"))
+        objs.push(tpdf_stream_obj("", gid_map))
+    }
+    tpdf_bytes(objs)
+}
+
+const T_TU_CID: str = "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0005> <0041> <0009> <0042> endbfchar"
+
+// CID 5 -> gid 1, CID 9 -> gid 2.
+const T_CID_MAP: str = "000000000000000000000001000000000000000200000000"
+
+test "Type0 Identity-H maps CIDs to glyph ids through CIDToGIDMap and ToUnicode" {
+    let map = thex(T_CID_MAP)
+    let doc = tpdf_doc_cid(tcontent("BT /F1 24 Tf 20 40 Td <00050009> Tj ET").view_of(), false, map.view_of(), tcontent(T_TU_CID).view_of(), "/Identity-H")
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 27u64, 48u64)
+    assert twhite(c, 20u64, 52u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AB"
+}
+
+test "Type0 CIDFontType0 draws CFF outlines addressed by the charset CID" {
+    let doc = tpdf_doc_cid(tcontent("BT /F1 24 Tf 20 40 Td <00050009> Tj ET").view_of(), true, [], tcontent(T_TU_CID).view_of(), "/Identity-H")
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // gid1 rectangle at x 20+0.6*24 .. 20+7.2+0.5*24, y 40 .. 40+0.7*24.
+    assert tdark(c, 27u64, 48u64)
+    assert tdark(c, 40u64, 50u64)
+    assert twhite(c, 20u64, 52u64)
+    assert twhite(c, 20u64, 60u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AB"
+}
+
+test "Type0 Identity-V stacks glyphs downwards and maps ToUnicode" {
+    let map = thex(T_CID_MAP)
+    let doc = tpdf_doc_cid(tcontent("BT /F1 16 Tf 50 70 Td <00050009> Tj ET").view_of(), false, map.view_of(), tcontent(T_TU_CID).view_of(), "/Identity-V")
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 50u64, 40u64)
+    assert twhite(c, 50u64, 47u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AB"
+    assert extracted.chars.len() == 2u64
+    assert extracted.chars[1u64].rect.y > extracted.chars[0u64].rect.y
+}

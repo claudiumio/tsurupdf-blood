@@ -1,0 +1,551 @@
+namespace sumi
+
+// CFF (Type1C / CIDFontType0C) outlines over untrusted bytes: INDEX and DICT
+// parsing, charset, FDSelect and the Type 2 charstring interpreter. Outlines
+// come out in 1000 units per em.
+
+struct CffFont {
+    data: Vec<u8>,
+    charstrings: Vec<(u64, u64)>,
+    gsubrs: Vec<(u64, u64)>,
+    // Local subroutines, charstring matrix and glyph count per font DICT.
+    subrs: Vec<Vec<(u64, u64)>>,
+    matrices: Vec<Matrix>,
+    fd_of: Vec<u8>,
+    // gid -> SID, or CID when cid_keyed.
+    charset: Vec<u16>,
+    cid_keyed: bool,
+}
+
+const CFF_MAX_DEPTH: u64 = 10u64
+// Bounds subroutine fan-out in hostile fonts.
+const CFF_MAX_STEPS: u64 = 200000u64
+const CFF_MAX_STACK: u64 = 513u64
+
+fn cff_index(data: [u8], off: u64) -> Option<(Vec<(u64, u64)>, u64)> {
+    let .Some(count16) = u16_at(data, off) else { return .None }
+    let count = count16.to_u64()
+    let items = Vec.new<(u64, u64)>()
+    if count == 0u64 { return .Some((items, off + 2u64)) }
+    let .Some(size8) = u8_at(data, off + 2u64) else { return .None }
+    let size = size8.to_u64()
+    if size < 1u64 || size > 4u64 { return .None }
+    let table = off + 3u64
+    let base = table + (count + 1u64) * size - 1u64
+    if base >= data.len() { return .None }
+    let prev = 0u64
+    for i in 0..(count + 1u64) {
+        let v = 0u64
+        for k in 0..size { v = v * 256u64 + data[table + i * size + k].to_u64() }
+        if v < 1u64 || base + v > data.len() { return .None }
+        if i > 0u64 {
+            if v < prev { return .None }
+            items.push((base + prev, base + v))
+        }
+        prev = v
+    }
+    .Some((items, base + prev))
+}
+
+// Real number operand: packed BCD nibbles ending in 0xF.
+fn cff_real(data: [u8], p0: u64) -> Option<(f64, u64)> {
+    let mant = 0.0f64
+    let scale = 0i64
+    let exp = 0i64
+    let neg = false
+    let exp_neg = false
+    let in_frac = false
+    let in_exp = false
+    let p = p0
+    for _ in 0..32u64 {
+        let .Some(byte) = u8_at(data, p) else { return .None }
+        p = p + 1u64
+        for half in 0..2u8 {
+            let n = if half == 0u8 { byte >> 4u8 } else { byte & 15u8 }
+            if n == 15u8 {
+                let e = (if exp_neg { 0i64 - exp } else { exp }) - scale
+                let v = mant
+                for _ in 0..std.num.min(e.abs(), 60i64).to_u64() {
+                    v = if e > 0i64 { v * 10.0f64 } else { v / 10.0f64 }
+                }
+                return .Some((if neg { 0.0f64 - v } else { v }, p))
+            }
+            if n <= 9u8 {
+                if in_exp {
+                    if exp < 1000i64 { exp = exp * 10i64 + n.to_i64() }
+                } else if mant < 1.0e15f64 {
+                    mant = mant * 10.0f64 + n.to_f64()
+                    if in_frac { scale = scale + 1i64 }
+                } else if !in_frac {
+                    scale = scale - 1i64
+                }
+            } else if n == 10u8 {
+                in_frac = true
+            } else if n == 11u8 {
+                in_exp = true
+            } else if n == 12u8 {
+                in_exp = true
+                exp_neg = true
+            } else if n == 14u8 {
+                neg = true
+            }
+        }
+    }
+    .None
+}
+
+// DICT as (operator, operands); two-byte operators are 1200 + second byte.
+fn cff_dict(data: [u8], start: u64, end: u64) -> Vec<(u16, Vec<f64>)> {
+    let out = Vec.new<(u16, Vec<f64>)>()
+    let args = Vec.new<f64>()
+    let p = start
+    for _ in start..end {
+        if p >= end || p >= data.len() { break }
+        let b = data[p]
+        if b <= 21u8 {
+            let op = b.to_u16()
+            p = p + 1u64
+            if b == 12u8 {
+                let .Some(b1) = u8_at(data, p) else { break }
+                op = 1200u16 + b1.to_u16()
+                p = p + 1u64
+            }
+            out.push((op, std.mem.replace<Vec<f64>>(mut args, Vec.new<f64>())))
+        } else if b == 28u8 {
+            let .Some(v) = i16_at(data, p + 1u64) else { break }
+            args.push(v.to_f64())
+            p = p + 3u64
+        } else if b == 29u8 {
+            let .Some(v) = u32_at(data, p + 1u64) else { break }
+            let u = v.to_f64()
+            args.push(if u >= 2147483648.0f64 { u - 4294967296.0f64 } else { u })
+            p = p + 5u64
+        } else if b == 30u8 {
+            let .Some((v, next)) = cff_real(data, p + 1u64) else { break }
+            args.push(v)
+            p = next
+        } else if b >= 32u8 && b <= 246u8 {
+            args.push(b.to_f64() - 139.0f64)
+            p = p + 1u64
+        } else if b >= 247u8 && b <= 254u8 {
+            let .Some(b1) = u8_at(data, p + 1u64) else { break }
+            let v = if b <= 250u8 {
+                (b.to_f64() - 247.0f64) * 256.0f64 + b1.to_f64() + 108.0f64
+            } else {
+                0.0f64 - (b.to_f64() - 251.0f64) * 256.0f64 - b1.to_f64() - 108.0f64
+            }
+            args.push(v)
+            p = p + 2u64
+        } else {
+            break
+        }
+        if args.len() > 48u64 { break }
+    }
+    out
+}
+
+// Operand `at` of operator `op`.
+fn cff_arg(dict: Vec<(u16, Vec<f64>)>, op: u16, at: u64) -> Option<f64> {
+    for i in 0..dict.len() {
+        if dict[i].0 == op && at < dict[i].1.len() { return .Some(dict[i].1[at]) }
+    }
+    .None
+}
+
+fn cff_offset(dict: Vec<(u16, Vec<f64>)>, op: u16, at: u64) -> Option<u64> {
+    let .Some(v) = cff_arg(dict, op, at) else { return .None }
+    if v < 0.0f64 || v > 1.0e9f64 { return .None }
+    .Some(v.to_u64())
+}
+
+fn cff_matrix(dict: Vec<(u16, Vec<f64>)>) -> Option<Matrix> {
+    let m = Vec.new<f32>()
+    for i in 0..6u64 {
+        let .Some(v) = cff_arg(dict, 1207u16, i) else { return .None }
+        m.push(v.to_f32())
+    }
+    .Some(Matrix { a: m[0u64], b: m[1u64], c: m[2u64], d: m[3u64], e: m[4u64], f: m[5u64] })
+}
+
+fn cff_charset(data: [u8], off: u64, glyphs: u64) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    out.push(0u16)
+    // shortcut: the Expert charsets (ids 1 and 2) read as ISOAdobe; upgrade if one shows up.
+    if off <= 2u64 {
+        for gid in 1..glyphs { out.push(gid.to_u16()) }
+        return out
+    }
+    let .Some(format) = u8_at(data, off) else { return out }
+    let p = off + 1u64
+    for _ in 1..glyphs {
+        if out.len() >= glyphs { break }
+        let .Some(first) = u16_at(data, p) else { break }
+        let left = 0u64
+        if format == 0u8 {
+            p = p + 2u64
+        } else if format == 1u8 {
+            let .Some(n) = u8_at(data, p + 2u64) else { break }
+            left = n.to_u64()
+            p = p + 3u64
+        } else {
+            let .Some(n) = u16_at(data, p + 2u64) else { break }
+            left = n.to_u64()
+            p = p + 4u64
+        }
+        for k in 0..(left + 1u64) {
+            if out.len() < glyphs { out.push(((first.to_u64() + k) & 0xFFFFu64).to_u16()) }
+        }
+    }
+    out
+}
+
+fn cff_fd_select(data: [u8], off: u64, glyphs: u64) -> Vec<u8> {
+    let out = Vec.filled(glyphs, 0u8)
+    let .Some(format) = u8_at(data, off) else { return out }
+    if format == 0u8 {
+        for gid in 0..glyphs {
+            let .Some(fd) = u8_at(data, off + 1u64 + gid) else { break }
+            out[gid] = fd
+        }
+    } else if format == 3u8 {
+        let .Some(ranges) = u16_at(data, off + 1u64) else { return out }
+        for r in 0..ranges.to_u64() {
+            let at = off + 3u64 + r * 3u64
+            let .Some(first) = u16_at(data, at) else { break }
+            let .Some(fd) = u8_at(data, at + 2u64) else { break }
+            let .Some(next) = u16_at(data, at + 3u64) else { break }
+            for gid in first.to_u64()..std.num.min(next.to_u64(), glyphs) { out[gid] = fd }
+        }
+    }
+    out
+}
+
+// Local subroutines named by a Private DICT entry of `dict`.
+fn cff_local_subrs(data: [u8], dict: Vec<(u16, Vec<f64>)>) -> Vec<(u64, u64)> {
+    let none = Vec.new<(u64, u64)>()
+    let .Some(size) = cff_offset(dict, 18u16, 0u64) else { return none }
+    let .Some(off) = cff_offset(dict, 18u16, 1u64) else { return none }
+    if off + size > data.len() { return none }
+    let private = cff_dict(data, off, off + size)
+    let .Some(rel) = cff_offset(private, 19u16, 0u64) else { return none }
+    let .Some((subrs, _)) = cff_index(data, off + rel) else { return none }
+    subrs
+}
+
+pub fn CffFont.parse(data: [u8]) -> Option<CffFont> {
+    let .Some(major) = u8_at(data, 0u64) else { return .None }
+    let .Some(header) = u8_at(data, 2u64) else { return .None }
+    if major != 1u8 { return .None }
+    let .Some((_, names_end)) = cff_index(data, header.to_u64()) else { return .None }
+    let .Some((tops, tops_end)) = cff_index(data, names_end) else { return .None }
+    let .Some((_, strings_end)) = cff_index(data, tops_end) else { return .None }
+    let .Some((gsubrs, _)) = cff_index(data, strings_end) else { return .None }
+    if tops.is_empty() { return .None }
+    let top = cff_dict(data, tops[0u64].0, tops[0u64].1)
+    let .Some(cs_off) = cff_offset(top, 17u16, 0u64) else { return .None }
+    let .Some((charstrings, _)) = cff_index(data, cs_off) else { return .None }
+    let glyphs = charstrings.len()
+    if glyphs == 0u64 { return .None }
+    let charset = cff_charset(data, cff_offset(top, 15u16, 0u64) ?? 0u64, glyphs)
+
+    let cid_keyed = cff_arg(top, 1230u16, 0u64).is_some()
+    let top_matrix = cff_matrix(top)
+    let per_mille = Matrix { a: 0.001, b: 0.0, c: 0.0, d: 0.001, e: 0.0, f: 0.0 }
+    let to_1000 = Matrix { a: 1000.0, b: 0.0, c: 0.0, d: 1000.0, e: 0.0, f: 0.0 }
+    let subrs = Vec.new<Vec<(u64, u64)>>()
+    let matrices = Vec.new<Matrix>()
+    let fd_of = Vec.new<u8>()
+    if cid_keyed {
+        let .Some(fds_off) = cff_offset(top, 1236u16, 0u64) else { return .None }
+        let .Some((fds, _)) = cff_index(data, fds_off) else { return .None }
+        if fds.is_empty() || fds.len() > 256u64 { return .None }
+        for i in 0..fds.len() {
+            let fd = cff_dict(data, fds[i].0, fds[i].1)
+            let combined = match (cff_matrix(fd), top_matrix) {
+                (.Some(own), .Some(outer)) => Matrix.multiply(own, outer),
+                (.Some(own), .None) => own,
+                (.None, .Some(outer)) => outer,
+                (.None, .None) => per_mille,
+            }
+            matrices.push(Matrix.multiply(combined, to_1000))
+            subrs.push(cff_local_subrs(data, fd))
+        }
+        if cff_offset(top, 1237u16, 0u64) is .Some(sel) { fd_of = cff_fd_select(data, sel, glyphs) }
+    } else {
+        matrices.push(Matrix.multiply(top_matrix ?? per_mille, to_1000))
+        subrs.push(cff_local_subrs(data, top))
+    }
+
+    .Some(CffFont {
+        data: data.to_vec(),
+        charstrings,
+        gsubrs,
+        subrs,
+        matrices,
+        fd_of,
+        charset,
+        cid_keyed,
+    })
+}
+
+// --- Type 2 charstrings -----------------------------------------------------
+
+struct T2 {
+    stack: Vec<f32>,
+    x: f32,
+    y: f32,
+    stems: u64,
+    open: bool,
+    done: bool,
+    steps: u64,
+    out: Vec<PathSeg>,
+    matrix: Matrix,
+}
+
+fn t2_pt(t: T2, x: f32, y: f32) -> Pt {
+    xform_pt(Pt { x, y }, t.matrix)
+}
+
+fn t2_close(mut t: T2) {
+    if t.open { t.out.push(PathSeg.Close) }
+    t.open = false
+}
+
+fn t2_move(mut t: T2, dx: f32, dy: f32) {
+    t2_close(mut t)
+    t.x = t.x + dx
+    t.y = t.y + dy
+    let at = t2_pt(t, t.x, t.y)
+    t.out.push(PathSeg.Move(at))
+    t.open = true
+}
+
+fn t2_line(mut t: T2, dx: f32, dy: f32) {
+    t.x = t.x + dx
+    t.y = t.y + dy
+    let at = t2_pt(t, t.x, t.y)
+    t.out.push(PathSeg.Line(at))
+}
+
+fn t2_curve(mut t: T2, dx1: f32, dy1: f32, dx2: f32, dy2: f32, dx3: f32, dy3: f32) {
+    let x1 = t.x + dx1
+    let y1 = t.y + dy1
+    let x2 = x1 + dx2
+    let y2 = y1 + dy2
+    t.x = x2 + dx3
+    t.y = y2 + dy3
+    let c1 = t2_pt(t, x1, y1)
+    let c2 = t2_pt(t, x2, y2)
+    let end = t2_pt(t, t.x, t.y)
+    t.out.push(PathSeg.Cubic { c1, c2, end })
+}
+
+fn t2_arg(t: T2, i: u64) -> f32 {
+    if i < t.stack.len() { t.stack[i] } else { 0.0 }
+}
+
+fn t2_curve_at(mut t: T2, i: u64) {
+    t2_curve(mut t, t2_arg(t, i), t2_arg(t, i + 1u64), t2_arg(t, i + 2u64), t2_arg(t, i + 3u64), t2_arg(t, i + 4u64), t2_arg(t, i + 5u64))
+}
+
+// Path operators; false for any operator that draws nothing.
+fn t2_path_op(mut t: T2, op: u16) -> bool {
+    let n = t.stack.len()
+    if op == 21u16 {
+        // A leading extra operand is the glyph width.
+        if n >= 2u64 { t2_move(mut t, t2_arg(t, n - 2u64), t2_arg(t, n - 1u64)) }
+    } else if op == 22u16 {
+        if n >= 1u64 { t2_move(mut t, t2_arg(t, n - 1u64), 0.0) }
+    } else if op == 4u16 {
+        if n >= 1u64 { t2_move(mut t, 0.0, t2_arg(t, n - 1u64)) }
+    } else if op == 5u16 {
+        for i in 0..(n / 2u64) { t2_line(mut t, t2_arg(t, i * 2u64), t2_arg(t, i * 2u64 + 1u64)) }
+    } else if op == 6u16 || op == 7u16 {
+        let horizontal = op == 6u16
+        for i in 0..n {
+            let d = t2_arg(t, i)
+            if horizontal { t2_line(mut t, d, 0.0) } else { t2_line(mut t, 0.0, d) }
+            horizontal = !horizontal
+        }
+    } else if op == 8u16 {
+        for i in 0..(n / 6u64) { t2_curve_at(mut t, i * 6u64) }
+    } else if op == 24u16 {
+        let curves = if n >= 2u64 { (n - 2u64) / 6u64 } else { 0u64 }
+        for i in 0..curves { t2_curve_at(mut t, i * 6u64) }
+        t2_line(mut t, t2_arg(t, curves * 6u64), t2_arg(t, curves * 6u64 + 1u64))
+    } else if op == 25u16 {
+        let lines = if n >= 6u64 { (n - 6u64) / 2u64 } else { 0u64 }
+        for i in 0..lines { t2_line(mut t, t2_arg(t, i * 2u64), t2_arg(t, i * 2u64 + 1u64)) }
+        t2_curve_at(mut t, lines * 2u64)
+    } else if op == 26u16 || op == 27u16 {
+        // vvcurveto / hhcurveto, with an optional leading cross offset.
+        let first = n % 4u64
+        let cross = if first == 1u64 { t2_arg(t, 0u64) } else { 0.0f32 }
+        for i in 0..(n / 4u64) {
+            let at = first + i * 4u64
+            let a = t2_arg(t, at)
+            let b = t2_arg(t, at + 1u64)
+            let c = t2_arg(t, at + 2u64)
+            let d = t2_arg(t, at + 3u64)
+            if op == 26u16 {
+                t2_curve(mut t, cross, a, b, c, 0.0, d)
+            } else {
+                t2_curve(mut t, a, cross, b, c, d, 0.0)
+            }
+            cross = 0.0
+        }
+    } else if op == 30u16 || op == 31u16 {
+        // vhcurveto / hvcurveto alternate tangents; a fifth operand ends the last curve.
+        let horizontal = op == 31u16
+        let curves = n / 4u64
+        for i in 0..curves {
+            let at = i * 4u64
+            let a = t2_arg(t, at)
+            let b = t2_arg(t, at + 1u64)
+            let c = t2_arg(t, at + 2u64)
+            let d = t2_arg(t, at + 3u64)
+            let tail = if i + 1u64 == curves && n % 4u64 == 1u64 { t2_arg(t, n - 1u64) } else { 0.0f32 }
+            if horizontal {
+                t2_curve(mut t, a, 0.0, b, c, tail, d)
+            } else {
+                t2_curve(mut t, 0.0, a, b, c, d, tail)
+            }
+            horizontal = !horizontal
+        }
+    } else if op == 1234u16 {
+        // hflex
+        let dy = t2_arg(t, 2u64)
+        t2_curve(mut t, t2_arg(t, 0u64), 0.0, t2_arg(t, 1u64), dy, t2_arg(t, 3u64), 0.0)
+        t2_curve(mut t, t2_arg(t, 4u64), 0.0, t2_arg(t, 5u64), 0.0 - dy, t2_arg(t, 6u64), 0.0)
+    } else if op == 1235u16 {
+        // flex
+        t2_curve_at(mut t, 0u64)
+        t2_curve_at(mut t, 6u64)
+    } else if op == 1236u16 {
+        // hflex1
+        let rise = t2_arg(t, 1u64) + t2_arg(t, 3u64) + t2_arg(t, 7u64)
+        t2_curve(mut t, t2_arg(t, 0u64), t2_arg(t, 1u64), t2_arg(t, 2u64), t2_arg(t, 3u64), t2_arg(t, 4u64), 0.0)
+        t2_curve(mut t, t2_arg(t, 5u64), 0.0, t2_arg(t, 6u64), t2_arg(t, 7u64), t2_arg(t, 8u64), 0.0 - rise)
+    } else if op == 1237u16 {
+        // flex1
+        let dx = 0.0f32
+        let dy = 0.0f32
+        for i in 0..5u64 {
+            dx = dx + t2_arg(t, i * 2u64)
+            dy = dy + t2_arg(t, i * 2u64 + 1u64)
+        }
+        let wide = dx.abs() > dy.abs()
+        let last = t2_arg(t, 10u64)
+        t2_curve_at(mut t, 0u64)
+        t2_curve(
+            mut t, t2_arg(t, 6u64), t2_arg(t, 7u64), t2_arg(t, 8u64), t2_arg(t, 9u64),
+            if wide { last } else { 0.0f32 - dx }, if wide { 0.0f32 - dy } else { last },
+        )
+    } else {
+        return false
+    }
+    true
+}
+
+fn t2_run(font: CffFont, mut t: T2, start: u64, end: u64, fd: u64, depth: u64) {
+    let p = start
+    for _ in start..end {
+        if p >= end || t.done || t.steps >= CFF_MAX_STEPS { return }
+        t.steps = t.steps + 1u64
+        let b = font.data[p]
+        p = p + 1u64
+        if b >= 32u8 || b == 28u8 {
+            let v = if b == 28u8 {
+                let .Some(raw) = i16_at(font.data.view_of(), p) else { return }
+                p = p + 2u64
+                raw.to_f32()
+            } else if b <= 246u8 {
+                b.to_f32() - 139.0
+            } else if b <= 254u8 {
+                let .Some(b1) = u8_at(font.data.view_of(), p) else { return }
+                p = p + 1u64
+                if b <= 250u8 {
+                    (b.to_f32() - 247.0) * 256.0 + b1.to_f32() + 108.0
+                } else {
+                    0.0 - (b.to_f32() - 251.0) * 256.0 - b1.to_f32() - 108.0
+                }
+            } else {
+                let .Some(raw) = u32_at(font.data.view_of(), p) else { return }
+                p = p + 4u64
+                let u = raw.to_f64()
+                ((if u >= 2147483648.0f64 { u - 4294967296.0f64 } else { u }) / 65536.0f64).to_f32()
+            }
+            if t.stack.len() >= CFF_MAX_STACK { return }
+            t.stack.push(v)
+            continue
+        }
+        let op = b.to_u16()
+        if b == 12u8 {
+            let .Some(b1) = u8_at(font.data.view_of(), p) else { return }
+            p = p + 1u64
+            op = 1200u16 + b1.to_u16()
+        }
+        if op == 10u16 || op == 29u16 {
+            let local = op == 10u16
+            let count = if local { font.subrs[fd].len() } else { font.gsubrs.len() }
+            let bias: i64 = if count < 1240u64 { 107i64 } else if count < 33900u64 { 1131i64 } else { 32768i64 }
+            if t.stack.is_empty() { return }
+            let top = t.stack.pop() ?? 0.0
+            let index = top.to_i64() + bias
+            if index < 0i64 || index.to_u64() >= count || depth >= CFF_MAX_DEPTH { return }
+            let sub = if local { font.subrs[fd][index.to_u64()] } else { font.gsubrs[index.to_u64()] }
+            t2_run(font, mut t, sub.0, sub.1, fd, depth + 1u64)
+            continue
+        }
+        if op == 11u16 { return }
+        if op == 14u16 {
+            t2_close(mut t)
+            t.done = true
+            return
+        }
+        if op == 1u16 || op == 3u16 || op == 18u16 || op == 23u16 {
+            t.stems = t.stems + t.stack.len() / 2u64
+        } else if op == 19u16 || op == 20u16 {
+            // Operands before a mask are an implicit vstem.
+            t.stems = t.stems + t.stack.len() / 2u64
+            p = p + (t.stems + 7u64) / 8u64
+        } else {
+            // shortcut: the arithmetic and storage operators are ignored; text fonts do not use them.
+            let _ = t2_path_op(mut t, op)
+        }
+        t.stack.clear()
+    }
+}
+
+fn cff_outline(font: CffFont, gid: u16) -> Vec<PathSeg> {
+    let g = gid.to_u64()
+    if g >= font.charstrings.len() { return Vec.new<PathSeg>() }
+    let fd = if g < font.fd_of.len() { font.fd_of[g].to_u64() } else { 0u64 }
+    if fd >= font.matrices.len() { return Vec.new<PathSeg>() }
+    let t = T2 {
+        stack: Vec.new<f32>(),
+        x: 0.0,
+        y: 0.0,
+        stems: 0u64,
+        open: false,
+        done: false,
+        steps: 0u64,
+        out: Vec.new<PathSeg>(),
+        matrix: font.matrices[fd],
+    }
+    let cs = font.charstrings[g]
+    t2_run(font, mut t, cs.0, cs.1, fd, 0u64)
+    t2_close(mut t)
+    std.mem.replace<Vec<PathSeg>>(mut t.out, Vec.new<PathSeg>())
+}
+
+// CID -> gid of a CID-keyed font: the inverse of its charset.
+fn cff_cid_to_gid(font: CffFont) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    if !font.cid_keyed { return out }
+    let max = 0u64
+    for gid in 0..font.charset.len() { max = std.num.max(max, font.charset[gid].to_u64()) }
+    out = Vec.filled(max + 1u64, 0u16)
+    for gid in 0..font.charset.len() { out[font.charset[gid].to_u64()] = gid.to_u16() }
+    out
+}

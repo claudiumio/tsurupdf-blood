@@ -2187,6 +2187,7 @@ fn run_stream(
                     if nums.len() >= 1u64 {
                         gs.text.font_size = v(nums.view_of(), 1u64)
                         gs.font_idx = bank_load_font(data, mut doc, resources, name, mut bank)?
+                        gs.text.vertical = font_is_vertical(bank, gs.font_idx)
                     }
                 } else if op == "Tm" {
                     if nums.len() >= 6u64 {
