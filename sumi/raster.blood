@@ -239,6 +239,122 @@ fn blend_masked(mut canvas: Canvas, x: u64, y: u64, src: Rgba, mask: u8) {
     px[3u64] = mix(src.a, px[3u64], cov, keep)
 }
 
+// Same as blend_masked with an extra opacity scale (group alpha).
+fn blend_masked_scaled(mut canvas: Canvas, x: u64, y: u64, src: Rgba, mask: u8, alpha: f32) {
+    let cov = (mask.to_f32() / 255.0) * alpha.clamp(0.0, 1.0)
+    if cov <= 0.0 || src.a == 0u8 { return }
+    let keep = 1.0 - src.a.to_f32() / 255.0 * cov
+    let i = (y * canvas.width + x) * 4u64
+    let px = canvas.rgba.items.slice_mut(i, i + 4u64)
+    px[0u64] = mix(src.r, px[0u64], cov, keep)
+    px[1u64] = mix(src.g, px[1u64], cov, keep)
+    px[2u64] = mix(src.b, px[2u64], cov, keep)
+    px[3u64] = mix(src.a, px[3u64], cov, keep)
+}
+
+// PDF separable blend modes; non-separable modes fall back to Normal.
+@derive(Copy, Eq)
+enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+}
+
+@overflow(wrap)
+fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+    match mode {
+        .Normal => cs,
+        .Multiply => cb * cs,
+        .Screen => cb + cs - cb * cs,
+        .Overlay => if cb <= 0.5 { 2.0 * cb * cs } else { 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs) },
+        .Darken => cb.min(cs),
+        .Lighten => cb.max(cs),
+        .ColorDodge => if cb <= 0.0 { 0.0 } else if cs >= 1.0 { 1.0 } else { (cb / (1.0 - cs)).min(1.0) },
+        .ColorBurn => if cb >= 1.0 { 1.0 } else if cs <= 0.0 { 0.0 } else { 1.0 - ((1.0 - cb) / cs).min(1.0) },
+        .HardLight => if cs <= 0.5 { 2.0 * cb * cs } else { 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs) },
+        .SoftLight => if cs <= 0.5 {
+            cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
+        } else {
+            let d = if cb <= 0.25 { ((16.0 * cb - 12.0) * cb + 4.0) * cb } else { cb.sqrt() }
+            cb + (2.0 * cs - 1.0) * (d - cb)
+        },
+        .Difference => (cb - cs).abs(),
+        .Exclusion => cb + cs - 2.0 * cb * cs,
+    }
+}
+
+@overflow(wrap)
+fn blend_layer_channel(mode: BlendMode, sp: f32, dp: f32, src_a: f32, dst_a: f32) -> f32 {
+    if mode == .Normal { return sp + (1.0 - src_a) * dp }
+    if dst_a <= 0.0 { return sp }
+    let cs = (sp / src_a).clamp(0.0, 1.0)
+    let cb = (dp / dst_a).clamp(0.0, 1.0)
+    let b = blend_channel(mode, cb, cs)
+    (1.0 - dst_a) * sp + dst_a * src_a * b + (1.0 - src_a) * dp
+}
+
+// Composites one premultiplied source pixel with a PDF blend mode and opacity
+// scale; blending only applies where the backdrop is not fully transparent.
+@overflow(wrap)
+fn blend_layer_pixel(mut canvas: Canvas, x: u64, y: u64, src: Rgba, mode: BlendMode, scale: f32) {
+    let m = scale.clamp(0.0, 1.0)
+    if m <= 0.0 || src.a == 0u8 { return }
+    let i = (y * canvas.width + x) * 4u64
+    let px = canvas.rgba.items.slice_mut(i, i + 4u64)
+    let src_a = src.a.to_f32() / 255.0 * m
+    let dst_a = px[3u64].to_f32() / 255.0
+    let sp_r = src.r.to_f32() / 255.0 * m
+    let sp_g = src.g.to_f32() / 255.0 * m
+    let sp_b = src.b.to_f32() / 255.0 * m
+    let dp_r = px[0u64].to_f32() / 255.0
+    let dp_g = px[1u64].to_f32() / 255.0
+    let dp_b = px[2u64].to_f32() / 255.0
+    let out_a = src_a + dst_a * (1.0 - src_a)
+    let out_r = blend_layer_channel(mode, sp_r, dp_r, src_a, dst_a)
+    let out_g = blend_layer_channel(mode, sp_g, dp_g, src_a, dst_a)
+    let out_b = blend_layer_channel(mode, sp_b, dp_b, src_a, dst_a)
+    px[0u64] = (out_r * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()
+    px[1u64] = (out_g * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()
+    px[2u64] = (out_b * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()
+    px[3u64] = (out_a * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()
+}
+
+// Composites a premultiplied layer onto canvas with a blend mode, an opacity
+// scale and an optional page-sized soft mask.
+fn composite_layer(mut canvas: Canvas, layer: Canvas, mode: BlendMode, alpha: f32, mask: [u8]) {
+    if canvas.width == 0u64 || canvas.height == 0u64 { return }
+    let count = canvas.width * canvas.height
+    let masked = !mask.is_empty()
+    for i in 0..count {
+        let base = i * 4u64
+        let a = layer.rgba[base + 3u64]
+        if a == 0u8 { continue }
+        let m = if masked { mask[i] } else { 255u8 }
+        let src = Rgba {
+            r: layer.rgba[base],
+            g: layer.rgba[base + 1u64],
+            b: layer.rgba[base + 2u64],
+            a,
+        }
+        let x = i % canvas.width
+        let y = i / canvas.width
+        if mode == .Normal {
+            blend_masked_scaled(mut canvas, x, y, src, m, alpha)
+        } else {
+            blend_layer_pixel(mut canvas, x, y, src, mode, (m.to_f32() / 255.0) * alpha.clamp(0.0, 1.0))
+        }
+    }
+}
+
 // One painted pixel under a page-sized clip mask (empty: unclipped). Same
 // result as painting a transparent layer and compositing it through the mask.
 fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32, clip: [u8]) {

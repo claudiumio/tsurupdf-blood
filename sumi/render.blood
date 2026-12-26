@@ -36,7 +36,11 @@ struct GfxState {
     stroke_alpha: f32 = 1.0,
     fill_space: PaintSpace = .Gray,
     stroke_space: PaintSpace = .Gray,
+    blend: BlendMode = .Normal,
+    soft_mask: i64 = -1i64,
 }
+
+struct SoftMask { mask: Vec<u8> }
 
 // Extracts a numeric object (int or real) from the pdf arena.
 fn num_of(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Option<f32> fails { pdf.Error } {
@@ -318,6 +322,29 @@ fn draw_text(
     show_text(mut canvas, clip, mut text_clip, mut bank, font_idx, paint, tm, page_matrix, bytes)
 }
 
+// Paints text through a layer when the graphics state carries a blend mode or
+// soft mask, then composites the layer with that blend mode and mask.
+fn paint_text(
+    mut canvas: Canvas,
+    clip: [u8],
+    mut text_clip: Path,
+    mut bank: FontBank,
+    font_idx: i64,
+    gs: GfxState,
+    tm: Matrix,
+    page_matrix: Matrix,
+    bytes: [u8],
+    masks: [SoftMask],
+) -> Matrix {
+    if gs.blend == .Normal && gs.soft_mask < 0i64 {
+        return draw_text(mut canvas, clip, mut text_clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
+    }
+    let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+    let out = draw_text(mut layer, clip, mut text_clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
+    composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks, gs.soft_mask))
+    out
+}
+
 fn int_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64) -> i64 fails { pdf.Error } {
     let id_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key)
     if id_opt is .Some(id) {
@@ -336,6 +363,163 @@ fn bool_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> bool f
     match pdf.arena_get(doc.arena, rid) {
         .Bool(v) => v,
         _ => false,
+    }
+}
+
+fn dict_name(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<str> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Name(sp) => .Some(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)),
+        _ => .None,
+    }
+}
+
+// shortcut: non-separable blend modes (Hue, Saturation, Color, Luminosity) and
+// unknown names paint Normal; upgrade when blend fidelity for them is needed.
+fn blend_mode_of(name: str) -> BlendMode {
+    if name == "Multiply" { return .Multiply }
+    if name == "Screen" { return .Screen }
+    if name == "Overlay" { return .Overlay }
+    if name == "Darken" { return .Darken }
+    if name == "Lighten" { return .Lighten }
+    if name == "ColorDodge" { return .ColorDodge }
+    if name == "ColorBurn" { return .ColorBurn }
+    if name == "HardLight" { return .HardLight }
+    if name == "SoftLight" { return .SoftLight }
+    if name == "Difference" { return .Difference }
+    if name == "Exclusion" { return .Exclusion }
+    .Normal
+}
+
+fn blend_mode_field(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<BlendMode> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Name(sp) => .Some(blend_mode_of(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp))),
+        .Array { start, len } => {
+            for k in 0..len.to_u64() {
+                let item = doc.arena.items()[start.to_u64() + k]
+                let item_rid = pdf.resolve_obj(data, mut doc, item)?
+                match pdf.arena_get(doc.arena, item_rid) {
+                    .Name(sp) => {
+                        let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+                        return .Some(blend_mode_of(name))
+                    },
+                    _ => {}
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn soft_mask_view(masks: [SoftMask], idx: i64) -> [u8] {
+    if idx < 0i64 || idx.to_u64() >= masks.len() { return [] }
+    masks[idx.to_u64()].mask.view_of()
+}
+
+fn copy_backdrop(mut layer: Canvas, canvas: Canvas, clip: [u8]) {
+    let count = layer.width * layer.height
+    let clipped = !clip.is_empty()
+    for i in 0..count {
+        if clipped && clip[i] == 0u8 { continue }
+        let base = i * 4u64
+        layer.rgba[base] = canvas.rgba[base]
+        layer.rgba[base + 1u64] = canvas.rgba[base + 1u64]
+        layer.rgba[base + 2u64] = canvas.rgba[base + 2u64]
+        layer.rgba[base + 3u64] = canvas.rgba[base + 3u64]
+    }
+}
+
+@derive(Copy, Eq)
+enum SoftMaskKind { Alpha, Luminosity }
+
+// Renders an ExtGState /SMask form XObject into a page-sized mask byte map
+// (0..255) for its Alpha or Luminosity subtype.
+fn build_soft_mask(
+    data: [u8],
+    mut doc: pdf.Doc,
+    smask_dict: pdf.ObjId,
+    gs: GfxState,
+    page_matrix: Matrix,
+    width: u64,
+    height: u64,
+    mut bank: FontBank,
+    mut masks: Vec<SoftMask>,
+    depth: u64,
+) -> Option<Vec<u8>> fails { pdf.Error } {
+    let kind_name = dict_name(data, mut doc, smask_dict, "S")?
+    let .Some(sname) = kind_name else { return .None }
+    let kind: SoftMaskKind = if sname == "Alpha" {
+        .Alpha
+    } else if sname == "Luminosity" {
+        .Luminosity
+    } else {
+        return .None
+    }
+    let g_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), smask_dict, "G")
+    let .Some(g_ref) = g_opt else { return .None }
+    let sid = pdf.resolve_obj(data, mut doc, g_ref)?
+    match pdf.arena_get(doc.arena, sid) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let raw = data[data_start..(data_start + data_len)]
+            let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+            let fres: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources") {
+                .Some(r) => Option.Some(r),
+                .None => .None,
+            }
+            let fm = form_matrix(data, mut doc, dict)?
+            let inner_gs = GfxState {
+                ctm: Matrix.multiply(fm, gs.ctm),
+                fill_alpha: 1.0,
+                stroke_alpha: 1.0,
+                blend: .Normal,
+                soft_mask: -1i64,
+                ..gs
+            }
+            let mask_canvas = Canvas.new(width, height, PDF_TRANSPARENT)
+            let empty = Vec.new<u8>()
+            let no_dash = Vec.new<f32>()
+            let mask_clip = Vec.new<u8>()
+            let bbox_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "BBox")
+            let bbox = rect_of(data, mut doc, bbox_opt)?
+            if bbox is .Some(b) {
+                let eff = Matrix.multiply(inner_gs.ctm, page_matrix)
+                let bpath = Path.new()
+                bpath.move_to(dev(eff, b.x, b.y))
+                bpath.line_to(dev(eff, b.x + b.w, b.y))
+                bpath.line_to(dev(eff, b.x + b.w, b.y + b.h))
+                bpath.line_to(dev(eff, b.x, b.y + b.h))
+                bpath.close()
+                mask_clip = clip_mask(mask_canvas, bpath, .NonZero, empty.view_of())
+            }
+            run_stream(
+                decoded.view_of(), mut mask_canvas, inner_gs, page_matrix,
+                data, mut doc, fres, mut bank, depth + 1u64, mask_clip,
+                no_dash.view_of(), 0.0, mut masks,
+            )?
+            let n = width * height
+            let out = Vec.filled(n, 0u8)
+            let pixels = mask_canvas.rgba
+            for i in 0..n {
+                let base = i * 4u64
+                if base + 3u64 >= pixels.len() { break }
+                let a = pixels[base + 3u64]
+                if a == 0u8 { continue }
+                out[i] = if kind == .Alpha {
+                    a
+                } else {
+                    let r = pixels[base].to_f32()
+                    let g = pixels[base + 1u64].to_f32()
+                    let b = pixels[base + 2u64].to_f32()
+                    (r * 0.3 + g * 0.59 + b * 0.11 + 0.5).clamp(0.0, 255.0).to_u8()
+                }
+            }
+            .Some(out)
+        },
+        _ => .None,
     }
 }
 
@@ -2464,6 +2648,7 @@ fn run_stream(
     init_clip: Vec<u8>,
     init_dash: [f32],
     init_phase: f32,
+    mut masks: Vec<SoftMask>,
 ) fails { pdf.Error } {
     let gs = init
     let clip = init_clip.clone()
@@ -2539,6 +2724,32 @@ fn run_stream(
                         if fill_a is .Some(a) { gs.fill_alpha = a }
                         let stroke_a = alpha_field(data, mut doc, esid, "CA")?
                         if stroke_a is .Some(a) { gs.stroke_alpha = a }
+                        let bm = blend_mode_field(data, mut doc, esid, "BM")?
+                        if bm is .Some(mode) { gs.blend = mode }
+                        let sm_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), esid, "SMask")
+                        if sm_opt is .Some(smid) {
+                            let srid = pdf.resolve_obj(data, mut doc, smid)?
+                            match pdf.arena_get(doc.arena, srid) {
+                                .Name(sp) => {
+                                    let nm = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+                                    if nm == "None" { gs.soft_mask = -1i64 }
+                                },
+                                .Dict { .. } => {
+                                    if depth < MAX_FORM_DEPTH {
+                                        let mask_opt = build_soft_mask(
+                                            data, mut doc, srid, gs, page_matrix,
+                                            canvas.width, canvas.height, mut bank, mut masks, depth,
+                                        )?
+                                        if mask_opt is .Some(mask) {
+                                            let idx = masks.len()
+                                            masks.push(SoftMask { mask })
+                                            gs.soft_mask = idx.to_i64()
+                                        }
+                                    }
+                                },
+                                _ => {}
+                            }
+                        }
                     }
                 } else if op == "cs" {
                     let space = resolve_paint_space(data, mut doc, resources, name)?
@@ -2655,7 +2866,13 @@ fn run_stream(
                     let do_fill = op != "S" && op != "s"
                     let do_stroke = op != "f" && op != "F" && op != "f*"
                     let rule: FillRule = if op == "f*" || op == "B*" || op == "b*" { .EvenOdd } else { .NonZero }
-                    paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
+                    if gs.blend != .Normal || gs.soft_mask >= 0i64 {
+                        let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+                        paint_clipped(mut layer, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
+                        composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks.view_of(), gs.soft_mask))
+                    } else {
+                        paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
+                    }
                     path = Path.new()
                     has_cur = false
                 } else if op == "n" {
@@ -2763,13 +2980,13 @@ fn run_stream(
                     if nums.len() >= 1u64 { gs.text.render_mode = v(nums.view_of(), 1u64).to_i64() }
                 } else if op == "Tj" {
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = paint_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(), masks.view_of())
                     }
                 } else if op == "'" {
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = paint_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(), masks.view_of())
                     }
                 } else if op == "\"" {
                     if nums.len() >= 2u64 {
@@ -2779,14 +2996,14 @@ fn run_stream(
                     tlm = Matrix.multiply(Matrix.translate(0.0, 0.0 - gs.text.leading), tlm)
                     tm = tlm
                     if !last_str.is_empty() {
-                        tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of())
+                        tm = paint_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, last_str.view_of(), masks.view_of())
                     }
                 } else if op == "TJ" {
                     let items = std.mem.replace<Vec<Token>>(mut arr, [])
                     for item in move items {
                         match item {
-                            .Str(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
-                            .Hex(bytes) => { tm = draw_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of()) },
+                            .Str(bytes) => { tm = paint_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of(), masks.view_of()) },
+                            .Hex(bytes) => { tm = paint_text(mut canvas, clip.view_of(), mut text_clip, mut bank, gs.font_idx, gs, tm, page_matrix, bytes.view_of(), masks.view_of()) },
                             .Int(n) => { tm = kern_text(tm, n.to_f64(), gs.text) },
                             .Real(x) => { tm = kern_text(tm, x, gs.text) },
                             _ => {}
@@ -2821,8 +3038,37 @@ fn run_stream(
                                             .None => resources,
                                         }
                                         let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
-                                        let saved_gs = gs
-                                        gs.ctm = Matrix.multiply(fm, gs.ctm)
+                                        let grouped = false
+                                        let isolated = false
+                                        let grp_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Group")
+                                        if grp_opt is .Some(grp_id) {
+                                            let grp = pdf.resolve_obj(data, mut doc, grp_id)?
+                                            let s_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), grp, "S")
+                                            if s_opt is .Some(sid) {
+                                                let srid = pdf.resolve_obj(data, mut doc, sid)?
+                                                if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), srid, "Transparency") {
+                                                    grouped = true
+                                                    isolated = bool_field(data, mut doc, grp, "I")?
+                                                }
+                                            }
+                                        }
+                                        let outer_gs = gs
+                                        // A transparency group paints its contents with fresh
+                                        // alpha, blend mode and soft mask; the outer state
+                                        // applies to the group as a whole when compositing.
+                                        let inner_gs = if grouped {
+                                            GfxState {
+                                                ctm: Matrix.multiply(fm, outer_gs.ctm),
+                                                fill_alpha: 1.0,
+                                                stroke_alpha: 1.0,
+                                                blend: .Normal,
+                                                soft_mask: -1i64,
+                                                ..outer_gs
+                                            }
+                                        } else {
+                                            GfxState { ctm: Matrix.multiply(fm, outer_gs.ctm), ..outer_gs }
+                                        }
+                                        gs = inner_gs
                                         let form_clip = clip.clone()
                                         let bbox_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "BBox")
                                         let bbox = rect_of(data, mut doc, bbox_opt)?
@@ -2836,12 +3082,36 @@ fn run_stream(
                                             bpath.close()
                                             form_clip = clip_mask(canvas, bpath, .NonZero, clip.view_of())
                                         }
-                                        run_stream(decoded.view_of(), mut canvas, gs, page_matrix, data, mut doc, fres, mut bank, depth + 1u64, form_clip, dash.view_of(), dash_phase)?
-                                        gs = saved_gs
+                                        if grouped {
+                                            let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+                                            if !isolated { copy_backdrop(mut layer, canvas, form_clip.view_of()) }
+                                            run_stream(
+                                                decoded.view_of(), mut layer, inner_gs, page_matrix,
+                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip,
+                                                dash.view_of(), dash_phase, mut masks,
+                                            )?
+                                            composite_layer(
+                                                mut canvas, layer, outer_gs.blend, outer_gs.fill_alpha,
+                                                soft_mask_view(masks.view_of(), outer_gs.soft_mask),
+                                            )
+                                        } else {
+                                            run_stream(
+                                                decoded.view_of(), mut canvas, inner_gs, page_matrix,
+                                                data, mut doc, fres, mut bank, depth + 1u64, form_clip,
+                                                dash.view_of(), dash_phase, mut masks,
+                                            )?
+                                        }
+                                        gs = outer_gs
                                     } else if is_image {
                                         let img_opt = load_image(data, mut doc, dict, raw)?
                                         if img_opt is .Some(img) {
-                                            draw_image(mut canvas, clip.view_of(), img, gs, page_matrix)
+                                            if gs.blend != .Normal || gs.soft_mask >= 0i64 {
+                                                let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+                                                draw_image(mut layer, clip.view_of(), img, gs, page_matrix)
+                                                composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks.view_of(), gs.soft_mask))
+                                            } else {
+                                                draw_image(mut canvas, clip.view_of(), img, gs, page_matrix)
+                                            }
                                         }
                                     }
                                 },
@@ -2879,7 +3149,7 @@ fn render_page_impl(
     let (rw, rh) = rotated_size(box, rotate)
     let width = (rw * zoom).ceil().max(0.0).to_u64()
     let height = (rh * zoom).ceil().max(0.0).to_u64()
-    let canvas = Canvas.new(width, height, PDF_WHITE)
+    let layer = Canvas.new(width, height, PDF_TRANSPARENT)
     let pm = page_matrix(media, cb, rotate, zoom)
     let pid = pdf.get_obj(data, mut doc, page.obj_num)?
     let content = std.bytes.Bytes.new()
@@ -2895,7 +3165,12 @@ fn render_page_impl(
     let bank = FontBank.new(fallback_regular, fallback_bold)
     let no_clip = Vec.new<u8>()
     let no_dash = Vec.new<f32>()
-    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip, no_dash.view_of(), 0.0)?
+    let masks = Vec.new<SoftMask>()
+    // Page contents blend against a transparent backdrop, then the page is
+    // composited over white paper.
+    run_stream(content.view_of(), mut layer, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip.clone(), no_dash.view_of(), 0.0, mut masks)?
+    let canvas = Canvas.new(width, height, PDF_WHITE)
+    composite_layer(mut canvas, layer, .Normal, 1.0, no_clip.view_of())
     let anns = an_page_annotations(data, mut doc, page_index)?
     draw_annotations_with_ap(mut canvas, move anns, pm, zoom, data, mut doc, page.inh_resources, mut bank)
     canvas
