@@ -670,3 +670,44 @@ test "render skips huge Box fallback without materializing taps" {
     let p = rp_pixel(canvas, 0u64, 0u64)
     assert p.r == 255u8 && p.g == 255u8 && p.b == 255u8
 }
+
+
+test "render decodes DCTDecode RGB JPEG image" {
+    let jpg = dct_jpeg_rgb()?
+    let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"
+    let doc = rp_image_pdf(dict, jpg.view_of(), 16u64, 16u64, "16 0 0 16 0 0 cm /Im1 Do")
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 2u64)
+    assert left.r > 180u8 && left.g < 80u8 && left.b < 80u8
+    let right = rp_pixel(c, 13u64, 2u64)
+    assert right.r < 80u8 && right.g < 80u8 && right.b > 180u8
+}
+
+test "render decodes DCTDecode gray and CMYK JPEG images" {
+    let gray_jpg = dct_jpeg_gray()?
+    let gray_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"
+    let gray_doc = rp_image_pdf(gray_dict, gray_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let gray_canvas = render_page(gray_doc.view_of(), 0u64, 1.0)?
+    let gray = rp_pixel(gray_canvas, 4u64, 4u64)
+    assert gray.r >= 120u8 && gray.r <= 136u8 && gray.g == gray.r && gray.b == gray.r
+
+    let cmyk_jpg = dct_jpeg_cmyk()?
+    let cmyk_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode"
+    let cmyk_doc = rp_image_pdf(cmyk_dict, cmyk_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let cmyk_canvas = render_page(cmyk_doc.view_of(), 0u64, 1.0)?
+    let red = rp_pixel(cmyk_canvas, 4u64, 4u64)
+    assert red.r > 200u8 && red.g < 40u8 && red.b < 40u8
+}
+
+test "render applies DCTDecode SMask alpha" {
+    let smask_jpg = dct_jpeg_gray()?
+    let dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Filter /ASCIIHexDecode"
+    let smask_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"
+    let red = std.bytes.Bytes.new()
+    for _ in 0..64u64 { red.push_str("FF0000") }
+    red.push_byte('>')
+    let doc = rp_smask_image_pdf(dict, red.view_of(), smask_dict, smask_jpg.view_of(), 8u64, 8u64, "8 0 0 8 0 0 cm /Im1 Do")
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    let p = rp_pixel(c, 4u64, 4u64)
+    assert p.r == 255u8 && p.g >= 120u8 && p.g <= 136u8 && p.g == p.b
+}

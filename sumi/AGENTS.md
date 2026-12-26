@@ -1,6 +1,6 @@
 # sumi/AGENTS.md — sumi (墨, ink)
 
-Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pdf` package and owns PDF parsing, geometry, paths, content tokens and rasterization. Read the root `AGENTS.md` first.
+Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pdf` and `image` packages and owns PDF parsing, geometry, paths, content tokens and rasterization. Read the root `AGENTS.md` first.
 
 ## Rules
 
@@ -21,7 +21,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `page_labels.blood` — `/PageLabels` number tree: style, prefix and start number per physical page.
 - `annot.blood`, `annot_draw.blood` — page annotations: parsing (highlight, underline, strikeout, ink, shapes, text) and painting, with `/AP` appearance streams.
 - `extract.blood`, `text.blood`, `font.blood` — text extraction, hit testing and search matchers; fonts, encodings and ToUnicode.
-- `stream.blood`, `image.blood` — stream filters (Flate, ASCII85, ASCIIHex, RunLength, LZW, predictors) and image XObjects.
+- `stream.blood`, `image.blood` — stream filters (Flate, ASCII85, ASCIIHex, RunLength, LZW, predictors, DCTDecode/JPEG) and image XObjects.
 - `render.blood` — page renderer: content tokens, graphics state, paths, text, forms, images, clipping.
 - `geometry.blood` — `Point`, `Rect`, `Matrix` and the page matrix.
 - `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.

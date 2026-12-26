@@ -288,6 +288,28 @@ fn apply_predictor(data: [u8], parms: pdf.ObjId, arena: pdf.ObjArena, objstm: [u
     fail .Unsupported { what: "predictor $pred" }
 }
 
+fn dct_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let rgba = Vec.new<u8>()
+    let (w, h) = image.decode_jpeg_into(
+        raw, image.Caps.default(), image.JpegOptions {}, mut rgba,
+    ) catch {
+        image.Error.Malformed => fail .BadDecompress { msg: "DCTDecode: malformed JPEG" },
+        image.Error.Unsupported => fail .Unsupported { what: "DCTDecode JPEG variant" },
+        image.Error.PixelLimit { .. } => fail .LimitExceeded { what: "DCTDecode pixels" },
+    }
+    let pixels = w.to_u64() * h.to_u64()
+    if pixels == 0u64 || pixels > limit / 3u64 { fail .LimitExceeded { what: "stream decoded size" } }
+    if rgba.len() < pixels * 4u64 { fail .BadDecompress { msg: "DCTDecode: truncated pixels" } }
+    let out = Vec.with_capacity<u8>(pixels * 3u64)
+    for i in 0..pixels {
+        let base = i * 4u64
+        out.push(rgba[base])
+        out.push(rgba[base + 1u64])
+        out.push(rgba[base + 2u64])
+    }
+    out
+}
+
 fn apply_single(
     data: [u8], mut doc: pdf.Doc, sp: pdf.ByteSpan, parms_opt: Option<pdf.ObjId>, raw: [u8], limit: u64,
 ) -> Vec<u8> fails { pdf.Error } {
@@ -323,8 +345,40 @@ fn apply_single(
         }
         return decoded
     }
+    if pdf.span_eq(data, pool, objstm, sp, "DCTDecode") || pdf.span_eq(data, pool, objstm, sp, "DCT") {
+        return dct_decode(raw, limit)?
+    }
     let name = pdf.span_to_str_lossy(data, pool, objstm, sp)
     fail .Unsupported { what: "stream filter /$name" }
+}
+
+pub fn stream_uses_dct(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> bool fails { pdf.Error } {
+    let fid_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Filter")
+    let .Some(fid0) = fid_opt else { return false }
+    let fid = pdf.resolve_obj(data, mut doc, fid0)?
+    match pdf.arena_get(doc.arena, fid) {
+        .Name(sp) => {
+            pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp, "DCTDecode")
+                || pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp, "DCT")
+        },
+        .Array { start, len } => {
+            for i in 0..len.to_u64() {
+                let item = doc.arena.items()[start.to_u64() + i]
+                let irid = pdf.resolve_obj(data, mut doc, item)?
+                match pdf.arena_get(doc.arena, irid) {
+                    .Name(sp) => {
+                        if pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp, "DCTDecode")
+                            || pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp, "DCT") {
+                            return true
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            false
+        },
+        _ => false,
+    }
 }
 
 fn parms_at(data: [u8], mut doc: pdf.Doc, parms_opt_outer: Option<pdf.ObjId>, idx: u64) -> Option<pdf.ObjId> fails { pdf.Error } {

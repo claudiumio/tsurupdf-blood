@@ -587,7 +587,16 @@ fn load_smask(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, width: u64, height:
     let .Some(total) = checked_packed_bytes(width, height, 1u64, bits) else { return empty }
     let decode = decode_array(data, mut doc, soft.dict, 1u64, 0u64)?
     let raw = data[soft.start..(soft.start + soft.len)]
-    let decoded = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
+    let dct = stream_uses_dct(data, mut doc, soft.dict)?
+    let decoded_raw = decode_stream(data, mut doc, soft.dict, raw, pdf.MAX_STREAM_DECODE)?
+    let decoded = if dct {
+        if bits != 8u64 || decoded_raw.len() != width * height * 3u64 { return empty }
+        let gray = Vec.with_capacity<u8>(pixels)
+        for i in 0..pixels { gray.push(decoded_raw[i * 3u64]) }
+        gray
+    } else {
+        decoded_raw
+    }
     let stride = (width * bits + 7u64) / 8u64
     if decoded.len() < total { return empty }
     let max_v = ((1u64 << bits.to_u8()) - 1u64).to_f32()
@@ -697,6 +706,7 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     let height = h.to_u64()
     let mask = bool_field(data, mut doc, dict, "ImageMask")?
     if mask {
+        if stream_uses_dct(data, mut doc, dict)? { return .None }
         let bpc = int_field(data, mut doc, dict, "BitsPerComponent", 1i64)?
         if bpc != 1i64 { return .None }
         let .Some(_) = checked_packed_bytes(width, height, 1u64, 1u64) else { return .None }
@@ -737,18 +747,37 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     }
     let decode = decode_array(data, mut doc, dict, components, if format == .Indexed { bits } else { 0u64 })?
     let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
-    let samples = if format == .Indexed {
+    let dct = stream_uses_dct(data, mut doc, dict)?
+    let out_format = if dct && format == .Cmyk { ImageFormat.Rgb } else { format }
+    let samples = if dct {
+        if bpc != 8i64 || (format != .Gray && format != .Rgb && format != .Cmyk) { return .None }
+        let .Some(need) = checked_image_samples(width, height, 3u64) else { return .None }
+        if decoded.len() != need { return .None }
+        if out_format == .Gray {
+            let gray = Vec.with_capacity<u8>(width * height)
+            for i in 0..(width * height) { gray.push(decoded[i * 3u64]) }
+            gray
+        } else {
+            decoded
+        }
+    } else if format == .Indexed {
         decoded
     } else {
         normalize_samples(decoded.view_of(), width, height, components, bits, decode.view_of())
     }
     if samples.len() == 0u64 { return .None }
-    let stored_decode = if format == .Indexed { decode } else { default_decode(components) }
+    let stored_decode = if dct {
+        if out_format == .Rgb && format == .Cmyk { default_decode(3u64) } else { decode }
+    } else if format == .Indexed {
+        decode
+    } else {
+        default_decode(components)
+    }
     let interpolate = bool_field(data, mut doc, dict, "Interpolate")?
     let img = ImageData {
         width,
         height,
-        format,
+        format: out_format,
         decode: stored_decode,
         samples,
         alpha: load_smask(data, mut doc, dict, width, height)?,
