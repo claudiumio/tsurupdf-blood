@@ -45,6 +45,7 @@ struct FontBank {
     keys: Vec<(pdf.ObjId, i64)>,
     regular_face: i64,
     bold_face: i64,
+    glyphs: GlyphCache,
 }
 
 fn FontBank.new(regular: [u8], bold: [u8]) -> FontBank {
@@ -75,6 +76,7 @@ fn FontBank.new(regular: [u8], bold: [u8]) -> FontBank {
         keys: Vec.new<(pdf.ObjId, i64)>(),
         regular_face,
         bold_face,
+        glyphs: GlyphCache.new(),
     }
 }
 
@@ -868,10 +870,23 @@ fn tp(p: Pt, m: Matrix) -> Pt {
     Pt { x: q.x, y: q.y }
 }
 
+fn glyph_path(segs: Vec<PathSeg>, trm: Matrix) -> Path {
+    let p = Path.new()
+    for seg in segs {
+        match seg {
+            .Move(q) => p.move_to(tp(q, trm)),
+            .Line(q) => p.line_to(tp(q, trm)),
+            .Cubic { c1, c2, end } => p.curve_to(tp(c1, trm), tp(c2, trm), tp(end, trm)),
+            .Close => p.close(),
+        }
+    }
+    p
+}
+
 fn show_bytes(
     mut canvas: Canvas,
     clip: [u8],
-    bank: FontBank,
+    mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
     tm: Matrix,
@@ -895,7 +910,7 @@ fn show_bytes(
     }
     let cur_tm = tm
     let total: f32 = 0.0
-    let subs = Vec.new<Subpath>()
+    let glyphs = Vec.new<(u16, Matrix)>()
     for i in 0..bytes.len() {
         let code = bytes[i]
         let (_, gid_opt) = font_code_map(bank, fi, code)
@@ -903,32 +918,32 @@ fn show_bytes(
         let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
         let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
         if visible && ts.font_size > 0.0 {
-            match gid_opt {
-                .Some(gid) => {
-                    let segs = bank_outline(bank, font.face_idx, gid)
-                    if !segs.is_empty() {
-                        let trm = Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))
-                        let p = Path.new()
-                        for seg in segs {
-                            match seg {
-                                .Move(q) => p.move_to(tp(q, trm)),
-                                .Line(q) => p.line_to(tp(q, trm)),
-                                .Cubic { c1, c2, end } => p.curve_to(tp(c1, trm), tp(c2, trm), tp(end, trm)),
-                                .Close => p.close(),
-                            }
-                        }
-                        let gsubs = flatten(p, FLATTEN_TOLERANCE)
-                        for sp in move gsubs { subs.push(sp) }
-                    }
-                },
-                .None => {}
+            if gid_opt is .Some(gid) {
+                glyphs.push((gid, Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))))
             }
         }
         cur_tm = Matrix.multiply(Matrix.translate(dx, 0.0), cur_tm)
         total = total + dx
     }
+    if glyphs.is_empty() { return total }
     // shortcut: Tr 1/5 stroke-only text is filled solid (same coverage); upgrade when outline-only text matters.
-    if visible && !subs.is_empty() {
+    let face_idx = font.face_idx
+    glyph_cache_trim(mut bank.glyphs)
+    if glyph_cacheable(glyphs[0u64].1, upem) && bank.faces.get_view(face_idx.to_u64()) is .Some(face) {
+        if glyph_place_all(mut bank.glyphs, face, face_idx, glyphs) is .Some(placed) {
+            paint_glyphs(mut canvas, bank.glyphs, placed, gs.fill, clip)
+            return total
+        }
+    }
+    let subs = Vec.new<Subpath>()
+    for glyph in glyphs {
+        let segs = bank_outline(bank, face_idx, glyph.0)
+        if !segs.is_empty() {
+            let gsubs = flatten(glyph_path(segs, glyph.1), FLATTEN_TOLERANCE)
+            for sp in move gsubs { subs.push(sp) }
+        }
+    }
+    if !subs.is_empty() {
         fill_clipped(mut canvas, subs, gs.fill, .NonZero, clip)
     }
     total
@@ -938,14 +953,14 @@ fn show_bytes(
 fn show_text(
     mut canvas: Canvas,
     clip: [u8],
-    bank: FontBank,
+    mut bank: FontBank,
     font_idx: i64,
     gs: GfxState,
     tm: Matrix,
     page_matrix: Matrix,
     bytes: [u8],
 ) -> Matrix {
-    let dx = show_bytes(mut canvas, clip, bank, font_idx, gs, tm, page_matrix, bytes)
+    let dx = show_bytes(mut canvas, clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
     if dx == 0.0 { return tm }
     Matrix.multiply(Matrix.translate(dx, 0.0), tm)
 }
