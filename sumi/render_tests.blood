@@ -733,6 +733,19 @@ test "images too large to cache their taps still average every covered pixel" {
     }
 }
 
+// Refiltering the whole source row for every destination row took seconds here.
+test "a source row is filtered once however many rows it covers" {
+    let samples = std.Vec.filled(65536u64 * 2u64, 90u8)
+    let data = rp_image_pdf(
+        "/Type /XObject /Subtype /Image /Width 65536 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        samples.view_of(), 4u64, 4000u64, "4 0 0 4000 0 0 cm /Im1 Do",
+    )
+    let started = std.perf.now_ns()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    assert std.perf.now_ns() - started < 500_000_000u64
+    assert rp_pixel(c, 2u64, 2000u64).r == 90u8
+}
+
 test "downscaled opaque images average the source pixels each destination covers" {
     let samples = Vec.new<u8>()
     for row in 0..4u64 {
@@ -747,4 +760,23 @@ test "downscaled opaque images average the source pixels each destination covers
     assert rp_pixel(c, 1u64, 0u64).r == 45u8
     assert rp_pixel(c, 0u64, 1u64).r == 105u8
     assert rp_pixel(c, 1u64, 1u64).r == 125u8
+}
+
+// Widening every source row before averaging them took seconds here. The two
+// columns also pin that the vertical-first order keeps left and right apart.
+test "a tall image drawn wide averages its rows before widening them" {
+    let samples = Vec.new<u8>()
+    for _ in 0..65536u64 {
+        samples.push(40u8)
+        samples.push(200u8)
+    }
+    let data = rp_image_pdf(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 65536 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        samples.view_of(), 4000u64, 4u64, "4000 0 0 4 0 0 cm /Im1 Do",
+    )
+    let started = std.perf.now_ns()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    assert std.perf.now_ns() - started < 500_000_000u64
+    assert rp_pixel(c, 500u64, 2u64).r == 40u8
+    assert rp_pixel(c, 3500u64, 2u64).r == 200u8
 }
