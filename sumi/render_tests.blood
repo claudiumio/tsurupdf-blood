@@ -715,6 +715,24 @@ test "many small clips do not cost a page layer each" {
     assert rp_pixel(c, 13u64, 1999u64).r == 255u8
 }
 
+test "images too large to cache their taps still average every covered pixel" {
+    let n = 100_000u64
+    let samples = Vec.new<u8>()
+    for i in 0..n { samples.push(if i < n / 2u64 { 40u8 } else { 200u8 }) }
+    for tall in [false, true] {
+        let w = if tall { 1u64 } else { n }
+        let h = if tall { n } else { 1u64 }
+        let dict = std.bytes.Bytes.new()
+        dict.push_str("/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 /Width ")
+        dict.push_u64(w)
+        dict.push_str(" /Height ")
+        dict.push_u64(h)
+        let data = rp_image_pdf(dict.to_str()?, samples.view_of(), 1u64, 1u64, "1 0 0 1 0 0 cm /Im1 Do")
+        let c = render_page(data.view_of(), 0u64, 1.0)?
+        assert rp_pixel(c, 0u64, 0u64).r == 120u8
+    }
+}
+
 test "downscaled opaque images average the source pixels each destination covers" {
     let samples = Vec.new<u8>()
     for row in 0..4u64 {
