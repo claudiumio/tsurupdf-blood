@@ -110,7 +110,13 @@ fn add_span(mut row: Vec<f32>, left: u64, right: u64, x0: f32, x1: f32, weight: 
     let first = a.floor().to_u64()
     let ceiling = b.ceil().to_u64()
     let last = if ceiling > right { right } else { ceiling }
+    let inner_start = a.ceil().to_u64()
+    let inner_end = b.floor().to_u64()
+    for x in inner_start..inner_end {
+        row[x - left] = row[x - left] + weight
+    }
     for x in first..last {
+        if x >= inner_start && x < inner_end { continue }
         let lo = a.max(x.to_f32())
         let hi = b.min((x + 1u64).to_f32())
         if hi > lo {
