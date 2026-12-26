@@ -1123,8 +1123,9 @@ fn draw_image_axis_opaque(
     if src_w > MAX_IMAGE_BYTES / 4u64 { return }
     let xt = axis_taps(plan.cx0, plan.step_x, n_dx, src_w, plan.kind_x)
     let yt = axis_taps(plan.cy0, plan.step_y, n_dy, src_h, plan.kind_y)
-    // Rows are filtered horizontally first, in fixed point, then blended
-    // vertically, so each source row is read contiguously and only once.
+    // Filtering happens in fixed point, shrinking first. Rows are normally filtered
+    // horizontally and then blended vertically, so each source row is read once.
+    // An image that widens while it loses height blends the rows first.
     let x_wsum = Vec.with_capacity<f32>(n_dx)
     for i in 0..n_dx {
         let cx = plan.cx0 + plan.step_x * i.to_f32()
@@ -1143,23 +1144,41 @@ fn draw_image_axis_opaque(
     let rows = Vec.filled(2u64 * n_dx * comps, 0u64)
     let held = Vec.filled(2u64, src_h)
     let acc = Vec.filled(n_dx * comps, 0u64)
+    let rows_first = n_dx > src_w && src_h > n_dy
+    let column = Vec.filled(if rows_first { src_w * comps } else { 0u64 }, 0u64)
+    let narrow = Vec.filled(column.len(), 0u8)
+    let widened = Vec.filled(if rows_first { n_dx * comps } else { 0u64 }, 0u64)
     for j in 0..n_dy {
         let cy = plan.cy0 + plan.step_y * j.to_f32()
         if !axis_center_inside(cy, src_h) { continue }
         let ysum = axis_wsum(yt, j)
         if ysum <= 0.0 { continue }
         for k in 0..acc.len() { acc[k] = 0u64 }
-        for ty in 0..axis_count(yt, j) {
-            let (row, wy) = axis_tap(yt, j, ty, ysum)
-            let slot = row % 2u64
-            let base = slot * n_dx * comps
-            if held[slot] != row {
-                held[slot] = row
+        if rows_first {
+            for k in 0..column.len() { column[k] = 0u64 }
+            for ty in 0..axis_count(yt, j) {
+                let (row, wy) = axis_tap(yt, j, ty, ysum)
                 let line = samples[(row * src_w * comps)..((row + 1u64) * src_w * comps)]
-                let out = rows.items.slice_mut(base, base + n_dx * comps)
-                filter_row(line, comps, xt, x_wsum.view_of(), x_taps.view_of(), x_first.view_of(), mut out)
+                add_weighted_samples(mut column.items.slice_mut(0u64, column.len()), line, wy)
             }
-            add_weighted_row(mut acc.items.slice_mut(0u64, acc.len()), rows.view_of()[base..(base + n_dx * comps)], wy)
+            for k in 0..narrow.len() { narrow[k] = std.num.min((column[k] + (1u64 << 31u8)) >> 32u8, 255u64).to_u8() }
+            let out = widened.items.slice_mut(0u64, widened.len())
+            filter_row(narrow.view_of(), comps, xt, x_wsum.view_of(), x_taps.view_of(), x_first.view_of(), mut out)
+            // Back to the scale of a sum of weighted rows.
+            for k in 0..acc.len() { acc[k] = widened[k] << 32u8 }
+        } else {
+            for ty in 0..axis_count(yt, j) {
+                let (row, wy) = axis_tap(yt, j, ty, ysum)
+                let slot = row % 2u64
+                let base = slot * n_dx * comps
+                if held[slot] != row {
+                    held[slot] = row
+                    let line = samples[(row * src_w * comps)..((row + 1u64) * src_w * comps)]
+                    let out = rows.items.slice_mut(base, base + n_dx * comps)
+                    filter_row(line, comps, xt, x_wsum.view_of(), x_taps.view_of(), x_first.view_of(), mut out)
+                }
+                add_weighted_row(mut acc.items.slice_mut(0u64, acc.len()), rows.view_of()[base..(base + n_dx * comps)], wy)
+            }
         }
         let y = y0 + j
         if clip.is_empty() && alpha_scale >= 1.0 {
@@ -1201,6 +1220,11 @@ fn sum_taps(line: [u8], comps: u64, taps: [(u64, u64)]) -> (u64, u64, u64) {
         s2 = s2 + px[2u64].to_u64() * tap.1
     }
     (s0, s1, s2)
+}
+
+@overflow(wrap)
+fn add_weighted_samples(mut acc: [u64], line: [u8], weight: u64) {
+    for k in 0..std.num.min(acc.len(), line.len()) { acc[k] = acc[k] + line[k].to_u64() * weight }
 }
 
 // One source row filtered horizontally, keeping 8 fraction bits. Without cached
