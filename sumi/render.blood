@@ -230,11 +230,6 @@ fn paint_path(
 
 const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
 
-// Source-over blend of a straight-alpha paint pixel with extra coverage.
-fn blend_at(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32) {
-    blend_pixel(mut canvas, x, y, paint, coverage)
-}
-
 // Coverage mask for the intersection of the current clip and path.
 fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> {
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
@@ -262,7 +257,7 @@ fn composite(mut canvas: Canvas, layer: Canvas, clip: [u8]) {
         let c = clip[i]
         if a != 0u8 && c != 0u8 {
             let px = Rgba { r: layer.rgba[base], g: layer.rgba[base + 1u64], b: layer.rgba[base + 2u64], a }
-            blend_at(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
+            blend_pixel(mut canvas, i % canvas.width, i / canvas.width, px, c.to_f32() / 255.0)
         }
     }
 }
@@ -974,7 +969,7 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a },
                         cov,
@@ -1043,7 +1038,7 @@ fn draw_image_axis(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba {
                             r: (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8(),
@@ -1109,7 +1104,7 @@ fn draw_image_axis_opaque(
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
                 if cov > 0.0 {
-                    blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
+                    blend_pixel(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
                 }
             }
         }
@@ -1198,7 +1193,7 @@ fn draw_image_axis_opaque(
                 let r = (sr * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
                 let g = (sg * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
                 let b = (sb * inv_x).to_f32().round().clamp(0.0, 255.0).to_u8()
-                blend_at(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
+                blend_pixel(mut canvas, x, y, Rgba.rgb(r, g, b), cov)
             }
         }
     }
@@ -1301,14 +1296,14 @@ fn draw_image_affine(
                     (1.0 - q.y) * hf - 0.5,
                 )
                 if a != 0u8 {
-                    blend_at(mut canvas, x, y, Rgba { r, g, b, a }, cov)
+                    blend_pixel(mut canvas, x, y, Rgba { r, g, b, a }, cov)
                 }
             } else {
                 let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
                 let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
                 let base = (row * w + col) * 4u64
                 if plane[base + 3u64] != 0u8 {
-                    blend_at(
+                    blend_pixel(
                         mut canvas, x, y,
                         Rgba { r: plane[base], g: plane[base + 1u64], b: plane[base + 2u64], a: plane[base + 3u64] },
                         cov,
@@ -1360,12 +1355,12 @@ fn draw_image_affine_direct(
             if cov <= 0.0 { continue }
             if interp {
                 let p = sample_image_bilinear(img, fill, q.x * wf - 0.5, (1.0 - q.y) * hf - 0.5)
-                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+                if p.a != 0u8 { blend_pixel(mut canvas, x, y, p, cov) }
             } else {
                 let col = ((q.x * wf).floor().max(0.0).min(wf - 1.0)).to_u64()
                 let row = (((1.0 - q.y) * hf).floor().max(0.0).min(hf - 1.0)).to_u64()
                 let p = img.rgba_at(row, col, fill)
-                if p.a != 0u8 { blend_at(mut canvas, x, y, p, cov) }
+                if p.a != 0u8 { blend_pixel(mut canvas, x, y, p, cov) }
             }
         }
     }
@@ -1406,7 +1401,7 @@ fn draw_image_axis_direct(
                 } else {
                     (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
                 }
-                if cov > 0.0 { blend_at(mut canvas, x, y, p, cov) }
+                if cov > 0.0 { blend_pixel(mut canvas, x, y, p, cov) }
             }
         }
         return
@@ -1452,7 +1447,7 @@ fn draw_image_axis_direct(
                 (clip[y * canvas.width + x].to_f32() / 255.0) * alpha_scale
             }
             if cov > 0.0 {
-                blend_at(
+                blend_pixel(
                     mut canvas, x, y,
                     Rgba {
                         r: (sr * inv_total).to_f32().round().clamp(0.0, 255.0).to_u8(),
