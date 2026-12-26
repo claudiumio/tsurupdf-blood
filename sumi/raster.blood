@@ -400,8 +400,11 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
     let w = canvas.width.to_f32()
     let h = canvas.height.to_f32()
     let half2 = half * half
+    // Samples sit on a half-pixel grid, so a stroke thinner than 0.5 px can
+    // pass between them without touching one. Those keep analytic coverage.
+    let thin = width < 0.5
     // No sample of a pixel is covered when its center is farther than this.
-    let reach = half + SAMPLE_REACH
+    let reach = half + if thin { 0.5 } else { SAMPLE_REACH }
     let reach2 = reach * reach
     // Negative when the stroke is too thin for any pixel to be wholly inside.
     let core = half - SAMPLE_REACH
@@ -411,6 +414,7 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
     let slots = Vec.filled(tiles_x * tiles_y, -1i64)
     let tiles = Vec.new<u64>()
     let masks = Vec.new<u64>()
+    let covers = Vec.new<f32>()
     let lanes = std.simd.f32x8.from_array([0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
     let mid = std.simd.f32x8.splat(0.5)
     let low = std.simd.f32x8.splat(0.25)
@@ -455,6 +459,9 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                         slots[tile_id] = slot
                         tiles.push(tile_id)
                         for _ in 0..STROKE_TILE { masks.push(0u64) }
+                        if thin {
+                            for _ in 0..(STROKE_TILE * STROKE_TILE) { covers.push(0.0f32) }
+                        }
                     }
                     let base = slot.to_u64() * STROKE_TILE
                     let tile_left = tx * STROKE_TILE
@@ -490,6 +497,17 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
                                     bits = bits | s0.to_u64() | (s1.to_u64() << 16u8) | (s2.to_u64() << 32u8) | (s3.to_u64() << 48u8)
                                 }
                                 word = word | (bits << (at - tile_left).to_u8())
+                                if thin {
+                                    let span = std.simd.f32x8.splat(half + 0.5)
+                                    let cov = std.simd.f32x8.clamp(span - std.simd.f32x8.sqrt(center), 0.0, width)
+                                    let covs = std.simd.f32x8.to_array(cov)
+                                    let row_c = slot.to_u64() * (STROKE_TILE * STROKE_TILE)
+                                        + (y - tile_top) * STROKE_TILE
+                                        + (at - tile_left)
+                                    for j in 0..n {
+                                        if covs[j] > covers[row_c + j] { covers[row_c + j] = covs[j] }
+                                    }
+                                }
                             }
                             continue(at + n)
                         }
@@ -510,12 +528,14 @@ fn stroke_clipped(mut canvas: Canvas, subpaths: Vec<Subpath>, paint: Rgba, width
         let y_end = if tile_top + STROKE_TILE < canvas.height { tile_top + STROKE_TILE } else { canvas.height }
         for y in tile_top..y_end {
             let word = masks[k * STROKE_TILE + (y - tile_top)]
-            if word == 0u64 { continue }
+            if word == 0u64 && !thin { continue }
+            let row_c = k * (STROKE_TILE * STROKE_TILE) + (y - tile_top) * STROKE_TILE
             for x in tile_left..x_end {
                 let v = (word >> (x - tile_left).to_u8()) & SAMPLE_PLANES
-                if v == 0u64 { continue }
-                let hits = std.u64.popcount(v)
-                blend_clipped(mut canvas, x, y, paint, hits.to_f32() / 4.0, clip)
+                if v == 0u64 && !thin { continue }
+                let sampled = std.u64.popcount(v).to_f32() / 4.0
+                let cov = if thin { sampled.max(covers[row_c + (x - tile_left)]) } else { sampled }
+                if cov > 0.0 { blend_clipped(mut canvas, x, y, paint, cov, clip) }
             }
         }
     }
