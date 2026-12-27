@@ -1,8 +1,9 @@
 namespace sumi
 
-// PDF text: font resources (embedded TrueType via FontFile2, or the standard 14
-// fallback faces), WinAnsi / Differences / ToUnicode code mapping, AFM widths for
-// standard fonts, and glyph outline emission through the existing path rasterizer.
+// PDF text: font resources (embedded TrueType via FontFile2, Type0 composite
+// fonts with TrueType or CFF programs, or the standard 14 fallback faces),
+// WinAnsi / Differences / ToUnicode code mapping, AFM widths for standard fonts,
+// and glyph outline emission through the existing path rasterizer.
 
 @derive(Copy)
 pub struct TextState {
@@ -13,6 +14,8 @@ pub struct TextState {
     pub leading: f32,
     pub rise: f32,
     pub render_mode: i64,
+    // Identity-V composite font selected: glyphs advance down the page.
+    pub vertical: bool,
 }
 
 fn TextState.new() -> TextState {
@@ -24,6 +27,7 @@ fn TextState.new() -> TextState {
         leading: 0.0,
         rise: 0.0,
         render_mode: 0i64,
+        vertical: false,
     }
 }
 
@@ -37,7 +41,37 @@ struct LoadedFont {
     cp_table: Vec<u32>,
     std_kind: StdKind,
     direct_code: bool,
+    cid: Option<CidFont>,
 }
+
+// A Type0 font with an Identity encoding: two-byte codes are CIDs.
+struct CidFont {
+    // By CID; negative means default_width.
+    widths: Vec<f32>,
+    default_width: f32,
+    // CID -> gid; empty means the CID is the gid.
+    gid_map: Vec<u16>,
+    unicode: CMap,
+    // Without a usable font program the fallback face is addressed by Unicode.
+    embedded: bool,
+    vertical: bool,
+    // Vertical origin and advance (/DW2).
+    vy: f32,
+    w1: f32,
+}
+
+// A ToUnicode map over codes below table.len().
+struct CMap {
+    table: Vec<u32>,
+    mask: Vec<u8>,
+    // Further code points of multi-character destinations (ligatures).
+    tails: Vec<(u32, u32)>,
+}
+
+const MAX_CIDS: u64 = 65536u64
+// Bounds the work a hostile /W or bfrange can ask for.
+const MAX_CMAP_WRITES: u64 = 262144u64
+const MAX_CMAP_TAILS: u64 = 4096u64
 
 struct FontBank {
     faces: Vec<Face>,
@@ -469,23 +503,77 @@ fn read_angle_hex(text: [u8], p0: u64) -> Option<(u32, u64, u64)> {
     .Some((val, ndig, end))
 }
 
-fn parse_bfchar_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start: u64) -> u64 {
+// A <...> destination: UTF-16BE code units, returned as code points.
+fn read_cmap_dst(text: [u8], p0: u64) -> Option<(Vec<u32>, u64)> {
+    let n = text.len()
+    let p = skip_ws_bytes(text, p0)
+    if p >= n || text[p] != '<' { return .None }
+    let units = Vec.new<u32>()
+    let v = 0u32
+    let digits = 0u64
+    let end = loop (q: u64 = p + 1u64) {
+        if q >= n { return .None }
+        let b = text[q]
+        if b == '>' { break q + 1u64 }
+        if b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 {
+            continue(q + 1u64)
+        }
+        let .Some(d) = hex_digit_u32(b) else { return .None }
+        v = v * 16u32 + d
+        digits = digits + 1u64
+        if digits == 4u64 {
+            if units.len() >= 32u64 { return .None }
+            units.push(v)
+            v = 0u32
+            digits = 0u64
+        }
+        continue(q + 1u64)
+    }
+    if digits > 0u64 { units.push(v) }
+    let cps = Vec.new<u32>()
+    let _ = loop (i: u64 = 0u64) {
+        if i >= units.len() { break 0u64 }
+        let u = units[i]
+        if u >= 0xD800u32 && u <= 0xDBFFu32 && i + 1u64 < units.len() {
+            let low = units[i + 1u64]
+            if low >= 0xDC00u32 && low <= 0xDFFFu32 {
+                cps.push(0x10000u32 + (u - 0xD800u32) * 1024u32 + (low - 0xDC00u32))
+                continue(i + 2u64)
+            }
+        }
+        cps.push(u)
+        continue(i + 1u64)
+    }
+    .Some((cps, end))
+}
+
+// Maps code to dst, with the last code point advanced by off (bfrange).
+fn cmap_set(mut map: CMap, code: u32, dst: Vec<u32>, off: u32) {
+    let c = code.to_u64()
+    if c >= map.table.len() || dst.is_empty() { return }
+    let last = dst.len() - 1u64
+    map.table[c] = if last == 0u64 { dst[0u64] + off } else { dst[0u64] }
+    map.mask[c] = 1u8
+    for i in 1..dst.len() {
+        if map.tails.len() >= MAX_CMAP_TAILS { return }
+        map.tails.push((code, if i == last { dst[i] + off } else { dst[i] }))
+    }
+}
+
+fn parse_bfchar_block(text: [u8], mut map: CMap, max_digits: u64, start: u64) -> u64 {
     let n = text.len()
     loop (p: u64 = start, count: u64 = 0u64) {
         if p >= n || count >= 4096u64 { break p }
         let q = skip_ws_bytes(text, p)
         if q >= n || text[q] != '<' { break q }
         let .Some((src, src_digits, q1)) = read_angle_hex(text, q) else { break q }
-        let .Some((dst, _, q2)) = read_angle_hex(text, q1) else { break q1 }
-        if src_digits <= 2u64 && src <= 255u32 {
-            table[src.to_u64()] = dst
-            mask[src.to_u64()] = 1u8
-        }
+        let .Some((dst, q2)) = read_cmap_dst(text, q1) else { break q1 }
+        if src_digits <= max_digits { cmap_set(mut map, src, dst, 0u32) }
         continue(q2, count + 1u64)
     }
 }
 
-fn parse_bfrange_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start: u64) -> u64 {
+fn parse_bfrange_block(text: [u8], mut map: CMap, max_digits: u64, mut writes: u64, start: u64) -> u64 {
     let n = text.len()
     loop (p: u64 = start, count: u64 = 0u64) {
         if p >= n || count >= 1024u64 { break p }
@@ -495,17 +583,15 @@ fn parse_bfrange_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start
         let .Some((hi, hi_digits, q2)) = read_angle_hex(text, q1) else { break q1 }
         let q3 = skip_ws_bytes(text, q2)
         if q3 >= n { break q3 }
-        let in_range = lo_digits <= 2u64 && hi_digits <= 2u64 && lo <= hi && lo <= 255u32
+        let in_range = lo_digits <= max_digits && hi_digits <= max_digits && lo <= hi && lo.to_u64() < map.table.len()
         if text[q3] == '<' {
-            let .Some((dst, _, q4)) = read_angle_hex(text, q3) else { break q3 }
+            let .Some((dst, q4)) = read_cmap_dst(text, q3) else { break q3 }
             if in_range {
-                let last = std.num.min<u32>(hi, 255u32)
+                let last = std.num.min<u64>(hi.to_u64(), map.table.len() - 1u64).to_u32()
                 loop (code: u32 = lo, off: u32 = 0u32) {
-                    if code > last { break }
-                    if dst < 0xFFFF0000u32 {
-                        table[code.to_u64()] = dst + off
-                        mask[code.to_u64()] = 1u8
-                    }
+                    if code > last || writes >= MAX_CMAP_WRITES { break }
+                    writes = writes + 1u64
+                    cmap_set(mut map, code, dst, off)
                     continue(code + 1u32, off + 1u32)
                 }
             }
@@ -517,11 +603,8 @@ fn parse_bfrange_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start
                 if w >= n { break w }
                 if text[w] == ']' { break w + 1u64 }
                 if text[w] != '<' { break w }
-                let .Some((dst, _, w1)) = read_angle_hex(text, w) else { break w }
-                if in_range && code <= 255u32 {
-                    table[code.to_u64()] = dst
-                    mask[code.to_u64()] = 1u8
-                }
+                let .Some((dst, w1)) = read_cmap_dst(text, w) else { break w }
+                if in_range { cmap_set(mut map, code, dst, 0u32) }
                 continue(w1, code + 1u32)
             }
             continue(next, count + 1u64)
@@ -530,30 +613,37 @@ fn parse_bfrange_block(text: [u8], mut table: Vec<u32>, mut mask: Vec<u8>, start
     }
 }
 
-fn parse_tounicode(text: [u8]) -> (Vec<u32>, Vec<u8>) {
-    let table = Vec.new<u32>()
-    let mask = Vec.new<u8>()
-    for _ in 0..256u64 {
-        table.push(0u32)
-        mask.push(0u8)
+// size 256 maps one-byte codes (simple fonts), MAX_CIDS two-byte codes.
+fn parse_cmap(text: [u8], size: u64) -> CMap {
+    let map = CMap {
+        table: Vec.filled(size, 0u32),
+        mask: Vec.filled(size, 0u8),
+        tails: Vec.new<(u32, u32)>(),
     }
+    let max_digits: u64 = if size <= 256u64 { 2u64 } else { 4u64 }
+    let writes = 0u64
     let n = text.len()
     let sentinel = 0xFFFF_FFFFu64
     loop (pos: u64 = 0u64, guard: u64 = 0u64) {
-        if pos >= n || guard > 512u64 { break }
+        if pos >= n || guard > 4096u64 { break }
         let pa = find_bytes(text, pos, b"beginbfchar")
         let pb = find_bytes(text, pos, b"beginbfrange")
         if pa.is_none() && pb.is_none() { break }
         let a = pa ?? sentinel
         let b = pb ?? sentinel
         if a <= b {
-            let next = parse_bfchar_block(text, mut table, mut mask, a + 11u64)
+            let next = parse_bfchar_block(text, mut map, max_digits, a + 11u64)
             continue(next, guard + 1u64)
         }
-        let next = parse_bfrange_block(text, mut table, mut mask, b + 12u64)
+        let next = parse_bfrange_block(text, mut map, max_digits, mut writes, b + 12u64)
         continue(next, guard + 1u64)
     }
-    (table, mask)
+    map
+}
+
+fn parse_tounicode(text: [u8]) -> (Vec<u32>, Vec<u8>) {
+    let map = parse_cmap(text, 256u64)
+    (map.table, map.mask)
 }
 
 // --- PDF object helpers -----------------------------------------------------
@@ -650,6 +740,160 @@ fn resource_font_dict(data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>
     }
 }
 
+// Decoded bytes of the stream at dict[key].
+fn tx_dict_stream(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: str) -> Option<Vec<u8>> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let .Stream { dict, data_src: .Main, data_start, data_len } = pdf.arena_get(doc.arena, rid) else { return .None }
+    let raw = data[data_start..(data_start + data_len)]
+    .Some(decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?)
+}
+
+fn tx_dict_array(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: str) -> Option<(u64, u64)> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, key) else { return .None }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return .None }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let items_len = doc.arena.items().len()
+    if n > 100000u64 || s > items_len || n > items_len - s { return .None }
+    .Some((s, n))
+}
+
+// /W entries: \`c [w1 w2 ...]\` or \`first last w\`.
+fn read_cid_widths(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId) -> Vec<f32> fails { pdf.Error } {
+    let out = Vec.new<f32>()
+    let .Some((s, n)) = tx_dict_array(data, mut doc, dict_id, "W")? else { return out }
+    let writes = 0u64
+    let _ = loop (i: u64 = 0u64) {
+        if i + 1u64 >= n { break 0u64 }
+        let first_item = doc.arena.items()[s + i]
+        let .Some(first) = num_of(data, mut doc, first_item)? else { break 0u64 }
+        if first < 0.0 || first >= MAX_CIDS.to_f32() { break 0u64 }
+        let next_item = doc.arena.items()[s + i + 1u64]
+        let next = pdf.resolve_obj(data, mut doc, next_item)?
+        let start = first.to_u64()
+        let widths = Vec.new<f32>()
+        let last = start
+        let used = 2u64
+        if read_array_numbers(data, mut doc, next)? is .Some(list) {
+            if list.is_empty() { continue(i + 2u64) }
+            last = start + list.len() - 1u64
+            widths = list
+        } else {
+            if i + 2u64 >= n { break 0u64 }
+            let .Some(end) = num_of(data, mut doc, next)? else { break 0u64 }
+            let width_item = doc.arena.items()[s + i + 2u64]
+            let .Some(w) = num_of(data, mut doc, width_item)? else { break 0u64 }
+            if end < first { break 0u64 }
+            last = end.to_u64()
+            widths.push(w)
+            used = 3u64
+        }
+        last = std.num.min(last, MAX_CIDS - 1u64)
+        for _ in out.len()..(last + 1u64) { out.push(-1.0f32) }
+        for cid in start..(last + 1u64) {
+            writes = writes + 1u64
+            out[cid] = if used == 2u64 { widths[cid - start] } else { widths[0u64] }
+        }
+        if writes >= MAX_CMAP_WRITES { break 0u64 }
+        continue(i + used)
+    }
+    out
+}
+
+fn read_cid_to_gid(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId) -> Option<Vec<u16>> fails { pdf.Error } {
+    let .Some(bytes) = tx_dict_stream(data, mut doc, dict_id, "CIDToGIDMap")? else { return .None }
+    let out = Vec.new<u16>()
+    for cid in 0..std.num.min(bytes.len() / 2u64, MAX_CIDS) {
+        out.push((bytes[cid * 2u64].to_u16() << 8u16) | bytes[cid * 2u64 + 1u64].to_u16())
+    }
+    .Some(out)
+}
+
+// Loads a Type0 font. None (another encoding, or no descendant) leaves the
+// dictionary to the simple-font path.
+// shortcut: only Identity-H/V; predefined CJK and embedded CMaps need a code -> CID parser.
+fn load_type0_font(
+    data: [u8],
+    mut doc: pdf.Doc,
+    font_dict_id: pdf.ObjId,
+    bold: bool,
+    mut bank: FontBank,
+) -> Option<i64> fails { pdf.Error } {
+    let encoding = tx_dict_name(data, mut doc, font_dict_id, "Encoding")? ?? ""
+    if encoding != "Identity-H" && encoding != "Identity-V" { return .None }
+    let .Some((s, n)) = tx_dict_array(data, mut doc, font_dict_id, "DescendantFonts")? else { return .None }
+    if n == 0u64 { return .None }
+    let first = doc.arena.items()[s]
+    let cid_dict = pdf.resolve_obj(data, mut doc, first)?
+    let .Dict { .. } = pdf.arena_get(doc.arena, cid_dict) else { return .None }
+
+    let face_idx: i64 = -1
+    let gid_map = Vec.new<u16>()
+    if pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), cid_dict, "FontDescriptor") is .Some(desc_ref) {
+        let desc = pdf.resolve_obj(data, mut doc, desc_ref)?
+        let program = match tx_dict_stream(data, mut doc, desc, "FontFile2")? {
+            .Some(bytes) => Option.Some(bytes),
+            .None => tx_dict_stream(data, mut doc, desc, "FontFile3")?,
+        }
+        if program is .Some(bytes) {
+            if Face.parse_cid(bytes.view_of()) is .Some(face) {
+                gid_map = face.cid_to_gid()
+                face_idx = bank.faces.len().to_i64()
+                bank.faces.push(face)
+            }
+        }
+    }
+    let embedded = face_idx >= 0i64
+    if !embedded {
+        face_idx = if bold { bank.bold_face } else { bank.regular_face }
+    }
+    if read_cid_to_gid(data, mut doc, cid_dict)? is .Some(map) { gid_map = map }
+
+    let default_width = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), cid_dict, "DW") {
+        .Some(id) => num_of(data, mut doc, id)? ?? 1000.0,
+        .None => 1000.0,
+    }
+    let vy: f32 = 880.0
+    let w1: f32 = -1000.0
+    if tx_dict_array(data, mut doc, cid_dict, "DW2")? is .Some((at, count)) {
+        if count == 2u64 {
+            let vy_item = doc.arena.items()[at]
+            let w1_item = doc.arena.items()[at + 1u64]
+            vy = num_of(data, mut doc, vy_item)? ?? vy
+            w1 = num_of(data, mut doc, w1_item)? ?? w1
+        }
+    }
+    let unicode = match tx_dict_stream(data, mut doc, font_dict_id, "ToUnicode")? {
+        .Some(bytes) => parse_cmap(bytes.view_of(), MAX_CIDS),
+        .None => parse_cmap([], MAX_CIDS),
+    }
+    let widths = read_cid_widths(data, mut doc, cid_dict)?
+    // shortcut: per-glyph /W2 vertical metrics are ignored; /DW2 applies to all.
+    let cid = CidFont {
+        widths,
+        default_width,
+        gid_map,
+        unicode,
+        embedded,
+        vertical: encoding == "Identity-V",
+        vy,
+        w1,
+    }
+    let idx = bank.fonts.len().to_i64()
+    bank.fonts.push(LoadedFont {
+        face_idx,
+        widths: Vec.new<f32>(),
+        first_char: 0i64,
+        cp_table: Vec.new<u32>(),
+        std_kind: .Other,
+        direct_code: false,
+        cid: .Some(cid),
+    })
+    .Some(idx)
+}
+
 fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: FontBank) -> i64 fails { pdf.Error } {
     let base_font_name = tx_dict_name(data, mut doc, font_dict_id, "BaseFont")?
     let base_font: str = match base_font_name {
@@ -659,34 +903,23 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
     let bold = base_font.contains("Bold")
     let std_kind = classify_std(base_font)
 
+    let subtype = tx_dict_name(data, mut doc, font_dict_id, "Subtype")? ?? ""
+    if subtype == "Type0" {
+        if load_type0_font(data, mut doc, font_dict_id, bold, mut bank)? is .Some(idx) { return idx }
+    }
+
     let face_idx: i64 = -1
     let direct_code = false
     let desc_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "FontDescriptor")
     match desc_opt {
         .Some(desc_ref) => {
             let dres = pdf.resolve_obj(data, mut doc, desc_ref)?
-            let ff_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dres, "FontFile2")
-            match ff_opt {
-                .Some(ff_ref) => {
-                    let fres = pdf.resolve_obj(data, mut doc, ff_ref)?
-                    match pdf.arena_get(doc.arena, fres) {
-                        .Stream { dict, data_src: .Main, data_start, data_len } => {
-                            let raw = data[data_start..(data_start + data_len)]
-                            let font_bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
-                            match Face.parse(font_bytes.view_of()) {
-                                .Some(face) => {
-                                    if !face.cmap_is_unicode() { direct_code = true }
-                                    let idx = bank.faces.len().to_i64()
-                                    bank.faces.push(face)
-                                    face_idx = idx
-                                },
-                                .None => {}
-                            }
-                        },
-                        _ => {}
-                    }
-                },
-                .None => {}
+            if tx_dict_stream(data, mut doc, dres, "FontFile2")? is .Some(font_bytes) {
+                if Face.parse(font_bytes.view_of()) is .Some(face) {
+                    if !face.cmap_is_unicode() { direct_code = true }
+                    face_idx = bank.faces.len().to_i64()
+                    bank.faces.push(face)
+                }
             }
         },
         .None => {}
@@ -734,27 +967,15 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
         },
         .None => {}
     }
-    let tu_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "ToUnicode")
-    match tu_opt {
-        .Some(tu_ref) => {
-            let tres = pdf.resolve_obj(data, mut doc, tu_ref)?
-            match pdf.arena_get(doc.arena, tres) {
-                .Stream { dict, data_src: .Main, data_start, data_len } => {
-                    let raw = data[data_start..(data_start + data_len)]
-                    let cmap_bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
-                    let (tu_tab, tu_mask) = parse_tounicode(cmap_bytes.view_of())
-                    for i in 0..256u64 {
-                        if tu_mask[i] != 0u8 { cp_table[i] = tu_tab[i] }
-                    }
-                },
-                _ => {}
-            }
-        },
-        .None => {}
+    if tx_dict_stream(data, mut doc, font_dict_id, "ToUnicode")? is .Some(cmap_bytes) {
+        let (tu_tab, tu_mask) = parse_tounicode(cmap_bytes.view_of())
+        for i in 0..256u64 {
+            if tu_mask[i] != 0u8 { cp_table[i] = tu_tab[i] }
+        }
     }
 
     let idx = bank.fonts.len().to_i64()
-    bank.fonts.push(LoadedFont { face_idx, widths, first_char, cp_table, std_kind, direct_code })
+    bank.fonts.push(LoadedFont { face_idx, widths, first_char, cp_table, std_kind, direct_code, cid: .None })
     idx
 }
 
@@ -820,8 +1041,13 @@ fn bank_outline(bank: FontBank, face_idx: i64, gid: u16) -> Vec<PathSeg> {
     face.outline(gid)
 }
 
-fn font_width(bank: FontBank, font_idx: u64, code: u8, gid: Option<u16>) -> f32 {
+fn font_width(bank: FontBank, font_idx: u64, code: u32, gid: Option<u16>) -> f32 {
     let .Some(font) = bank.fonts.get_view(font_idx) else { return 500.0 }
+    if font.cid is .Some(cid) {
+        let c = code.to_u64()
+        if c < cid.widths.len() && cid.widths[c] >= 0.0 { return cid.widths[c] }
+        return cid.default_width
+    }
     let code_i = code.to_i64()
     if !font.widths.is_empty() {
         let wi = code_i - font.first_char
@@ -830,7 +1056,7 @@ fn font_width(bank: FontBank, font_idx: u64, code: u8, gid: Option<u16>) -> f32 
             if w > 0.0 { return w }
         }
     }
-    if !(font.std_kind is .Other) { return std_width(font.std_kind, code) }
+    if !(font.std_kind is .Other) { return std_width(font.std_kind, code.to_u8()) }
     match gid {
         .Some(g) => {
             let upem = bank_face_upem(bank, font.face_idx)
@@ -843,17 +1069,78 @@ fn font_width(bank: FontBank, font_idx: u64, code: u8, gid: Option<u16>) -> f32 
     }
 }
 
-// Unicode code point and glyph id for one byte code, using the same rules as
-// rendering: direct glyph codes for non-Unicode subsets, cmap otherwise.
-fn font_code_map(bank: FontBank, font_idx: u64, code: u8) -> (u32, Option<u16>) {
-    let .Some(font) = bank.fonts.get_view(font_idx) else { return (win_ansi_cp(code), .None) }
-    let cp = font.cp_table[code.to_u64()]
+// The character code at bytes[at] and its length: two bytes in composite fonts.
+fn font_next_code(bank: FontBank, font_idx: u64, bytes: [u8], at: u64) -> (u32, u64) {
+    let first = bytes[at].to_u32()
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return (first, 1u64) }
+    if font.cid is .None || at + 1u64 >= bytes.len() { return (first, 1u64) }
+    ((first << 8u32) | bytes[at + 1u64].to_u32(), 2u64)
+}
+
+// Unicode code point and glyph id for one code, using the same rules as
+// rendering: CIDs through the CID map, direct glyph codes for non-Unicode
+// subsets, cmap otherwise.
+fn font_code_map(bank: FontBank, font_idx: u64, code: u32) -> (u32, Option<u16>) {
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return (win_ansi_cp(code.to_u8()), .None) }
+    let c = code.to_u64()
+    if font.cid is .Some(cid) {
+        let cp = if c < cid.unicode.table.len() { cid.unicode.table[c] } else { 0u32 }
+        if !cid.embedded { return (cp, bank_gid(bank, font_idx, cp)) }
+        if cid.gid_map.is_empty() { return (cp, .Some(code.to_u16())) }
+        return (cp, .Some(if c < cid.gid_map.len() { cid.gid_map[c] } else { 0u16 }))
+    }
+    let cp = font.cp_table[c]
     let gid = if font.direct_code {
-        bank_gid_code(bank, font_idx, code)
+        bank_gid_code(bank, font_idx, code.to_u8())
     } else {
         bank_gid(bank, font_idx, cp)
     }
     (cp, gid)
+}
+
+// Code points after the first one for a code that maps to several (ligatures).
+fn font_code_tail(bank: FontBank, font_idx: u64, code: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return out }
+    if font.cid is .Some(cid) {
+        for i in 0..cid.unicode.tails.len() {
+            if cid.unicode.tails[i].0 == code { out.push(cid.unicode.tails[i].1) }
+        }
+    }
+    out
+}
+
+fn font_is_vertical(bank: FontBank, font_idx: i64) -> bool {
+    if font_idx < 0i64 { return false }
+    let .Some(font) = bank.fonts.get_view(font_idx.to_u64()) else { return false }
+    if font.cid is .Some(cid) { return cid.vertical }
+    false
+}
+
+// Offset of the glyph's own origin from the text position, in 1000 units: zero
+// horizontally, the /DW2 position vector vertically.
+fn font_origin(bank: FontBank, font_idx: u64, code: u32) -> (f32, f32) {
+    let .Some(font) = bank.fonts.get_view(font_idx) else { return (0.0, 0.0) }
+    if font.cid is .Some(cid) {
+        if cid.vertical { return (0.0 - font_width(bank, font_idx, code, .None) / 2.0, 0.0 - cid.vy) }
+    }
+    (0.0, 0.0)
+}
+
+// Distance the text position moves along the writing direction for one code.
+fn font_advance(bank: FontBank, font_idx: u64, code: u32, len: u64, gid: Option<u16>, ts: TextState) -> f32 {
+    let extra = if len == 1u64 && code == 32u32 { ts.word_space } else { 0.0f32 }
+    if ts.vertical {
+        let .Some(font) = bank.fonts.get_view(font_idx) else { return 0.0 }
+        if font.cid is .Some(cid) { return cid.w1 / 1000.0 * ts.font_size + ts.char_space + extra }
+    }
+    (font_width(bank, font_idx, code, gid) / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
+}
+
+// Moves the text matrix d units along the writing direction.
+fn text_advance(tm: Matrix, d: f32, vertical: bool) -> Matrix {
+    let step = if vertical { Matrix.translate(0.0, d) } else { Matrix.translate(d, 0.0) }
+    Matrix.multiply(step, tm)
 }
 
 // Ascent and descent as fractions of the em, for text bounding boxes.
@@ -918,19 +1205,25 @@ fn show_bytes(
     let cur_tm = tm
     let total: f32 = 0.0
     let glyphs = Vec.new<(u16, Matrix)>()
-    for i in 0..bytes.len() {
-        let code = bytes[i]
+    let _ = loop (i: u64 = 0u64) {
+        if i >= bytes.len() { break 0u64 }
+        let (code, len) = font_next_code(bank, fi, bytes, i)
         let (_, gid_opt) = font_code_map(bank, fi, code)
-        let w = font_width(bank, fi, code, gid_opt)
-        let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
-        let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
+        let d = font_advance(bank, fi, code, len, gid_opt, ts)
         if (visible || clips) && ts.font_size > 0.0 {
             if gid_opt is .Some(gid) {
-                glyphs.push((gid, Matrix.multiply(gmat, Matrix.multiply(cur_tm, screen))))
+                let (ox, oy) = font_origin(bank, fi, code)
+                let at = Matrix {
+                    e: gmat.e + ox / 1000.0 * ts.font_size * ts.h_scale,
+                    f: gmat.f + oy / 1000.0 * ts.font_size,
+                    ..gmat
+                }
+                glyphs.push((gid, Matrix.multiply(at, Matrix.multiply(cur_tm, screen))))
             }
         }
-        cur_tm = Matrix.multiply(Matrix.translate(dx, 0.0), cur_tm)
-        total = total + dx
+        cur_tm = text_advance(cur_tm, d, ts.vertical)
+        total = total + d
+        continue(i + len)
     }
     if glyphs.is_empty() { return total }
     let face_idx = font.face_idx
@@ -983,12 +1276,13 @@ fn show_text(
 ) -> Matrix {
     let dx = show_bytes(mut canvas, clip, mut text_clip, mut bank, font_idx, gs, tm, page_matrix, bytes)
     if dx == 0.0 { return tm }
-    Matrix.multiply(Matrix.translate(dx, 0.0), tm)
+    text_advance(tm, dx, gs.text.vertical)
 }
 
 // TJ number adjustment: subtracts n/1000 em from the text position.
 fn kern_text(tm: Matrix, n: f64, ts: TextState) -> Matrix {
-    let tx = (0.0f64 - n / 1000.0).to_f32() * ts.font_size * ts.h_scale
+    let scale = if ts.vertical { 1.0f32 } else { ts.h_scale }
+    let tx = (0.0f64 - n / 1000.0).to_f32() * ts.font_size * scale
     if tx == 0.0 { return tm }
-    Matrix.multiply(Matrix.translate(tx, 0.0), tm)
+    text_advance(tm, tx, ts.vertical)
 }

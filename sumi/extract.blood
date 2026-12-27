@@ -126,43 +126,73 @@ fn ex_show(
     let (asc, desc) = ex_font_em(bank, font_idx)
     let y_lo = ts.rise + desc * ts.font_size
     let y_hi = ts.rise + asc * ts.font_size
-    for i in 0..bytes.len() {
-        let code = bytes[i]
+    let _ = loop (i: u64 = 0u64) {
+        if i >= bytes.len() { break 0u64 }
+        let (code, len) = if font_idx >= 0i64 {
+            font_next_code(bank, font_idx.to_u64(), bytes, i)
+        } else {
+            (bytes[i].to_u32(), 1u64)
+        }
         let mapped = if font_idx >= 0i64 {
             font_code_map(bank, font_idx.to_u64(), code)
         } else {
-            (win_ansi_cp(code), Option<u16>.None)
+            (win_ansi_cp(code.to_u8()), Option<u16>.None)
         }
         let cp = mapped.0
         let gid = mapped.1
-        let w = if font_idx >= 0i64 {
-            font_width(bank, font_idx.to_u64(), code, gid)
+        let d = if font_idx >= 0i64 {
+            font_advance(bank, font_idx.to_u64(), code, len, gid, ts)
         } else {
-            500.0f32
+            let extra = if code == 32u32 { ts.word_space } else { 0.0f32 }
+            (500.0 / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
         }
-        let extra = if code == 32u8 { ts.word_space } else { 0.0f32 }
-        let dx = (w / 1000.0 * ts.font_size + ts.char_space + extra) * ts.h_scale
         let p = screen.apply(tm.apply(Point { x: 0.0, y: 0.0 }))
-        let a = screen.apply(tm.apply(Point { x: ts.font_size * ts.h_scale, y: 0.0 }))
+        // Writing direction, one em long: right, or down for vertical fonts.
+        let em = if ts.vertical {
+            Point { x: 0.0, y: 0.0 - ts.font_size }
+        } else {
+            Point { x: ts.font_size * ts.h_scale, y: 0.0 }
+        }
+        let a = screen.apply(tm.apply(em))
         cur = ex_separate(mut chars, mut text, cur, p, a.x - p.x, a.y - p.y)
         if ex_cp_visible(cp) {
             let m = Matrix.multiply(tm, screen)
-            let c0 = m.apply(Point { x: 0.0, y: y_lo })
-            let c1 = m.apply(Point { x: dx, y: y_lo })
-            let c2 = m.apply(Point { x: dx, y: y_hi })
-            let c3 = m.apply(Point { x: 0.0, y: y_hi })
+            let (x0, x1, y0, y1) = if ts.vertical {
+                let half = if font_idx >= 0i64 {
+                    font_width(bank, font_idx.to_u64(), code, gid)
+                } else {
+                    1000.0f32
+                } / 2000.0 * ts.font_size * ts.h_scale
+                (0.0f32 - half, half, ts.rise + d.min(0.0), ts.rise + d.max(0.0))
+            } else {
+                (0.0f32, d, y_lo, y_hi)
+            }
+            let c0 = m.apply(Point { x: x0, y: y0 })
+            let c1 = m.apply(Point { x: x1, y: y0 })
+            let c2 = m.apply(Point { x: x1, y: y1 })
+            let c3 = m.apply(Point { x: x0, y: y1 })
             let min_x = c0.x.min(c1.x).min(c2.x).min(c3.x)
             let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y)
             let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x)
             let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y)
-            ex_append_cp(mut chars, mut text, cp, Rect.from_corners(min_x, min_y, max_x, max_y))
+            let rect = Rect.from_corners(min_x, min_y, max_x, max_y)
+            ex_append_cp(mut chars, mut text, cp, rect)
             cur.last_cp = cp
+            if font_idx >= 0i64 {
+                for extra in font_code_tail(bank, font_idx.to_u64(), code) {
+                    if ex_cp_visible(extra) {
+                        ex_append_cp(mut chars, mut text, extra, rect)
+                        cur.last_cp = extra
+                    }
+                }
+            }
         }
-        tm = Matrix.multiply(Matrix.translate(dx, 0.0), tm)
+        tm = text_advance(tm, d, ts.vertical)
         let e = screen.apply(tm.apply(Point { x: 0.0, y: 0.0 }))
         cur.x = e.x
         cur.y = e.y
         cur.has = true
+        continue(i + len)
     }
     (tm, cur)
 }
@@ -223,6 +253,7 @@ fn ex_run(
                     if nums.len() >= 1u64 {
                         gs.text.font_size = v(nums.view_of(), 1u64)
                         gs.font_idx = bank_load_font(data, mut doc, resources, name, mut bank)?
+                        gs.text.vertical = font_is_vertical(bank, gs.font_idx)
                     }
                 } else if op == "Tm" {
                     if nums.len() >= 6u64 {

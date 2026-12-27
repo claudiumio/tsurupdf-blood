@@ -2,7 +2,7 @@ namespace sumi
 
 // Pure TrueType (sfnt) parser over untrusted bytes. Exposes code point -> glyph
 // lookup, horizontal metrics and outlines as cubic PathSeg lists in font units
-// (y up). Every read is bounds-checked; malformed fonts yield None/empty.
+// (y up). A Face may instead wrap CFF outlines (see cff.blood). Every read is bounds-checked; malformed fonts yield None/empty.
 
 pub struct Face {
     priv data: Vec<u8>,
@@ -19,6 +19,7 @@ pub struct Face {
     priv glyf_off: u64,
     priv glyf_len: u64,
     priv hmtx_off: u64,
+    priv cff: Option<CffFont>,
 }
 
 @derive(Copy)
@@ -31,6 +32,8 @@ const TAG_HMTX: u32 = 0x686D7478u32
 const TAG_CMAP: u32 = 0x636D6170u32
 const TAG_LOCA: u32 = 0x6C6F6361u32
 const TAG_GLYF: u32 = 0x676C7966u32
+const TAG_CFF: u32 = 0x43464620u32
+const TAG_OTTO: u32 = 0x4F54544Fu32
 
 const MAX_COMPOSITE_DEPTH: u64 = 8u64
 const MAX_POINTS: u64 = 120000u64
@@ -120,6 +123,53 @@ fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bo
 }
 
 pub fn Face.parse(data: [u8]) -> Option<Face> {
+    parse_sfnt(data, true)
+}
+
+// Any font program embedded for a CID font: TrueType (the cmap is optional,
+// glyphs are addressed by id), OpenType with CFF outlines, or bare CFF.
+fn Face.parse_cid(data: [u8]) -> Option<Face> {
+    let .Some(version) = u32_at(data, 0u64) else { return .None }
+    if version == TAG_OTTO {
+        let .Some(count) = u16_at(data, 4u64) else { return .None }
+        for i in 0..count.to_u64() {
+            let rec = 12u64 + i * 16u64
+            let .Some(tag) = u32_at(data, rec) else { return .None }
+            if tag != TAG_CFF { continue }
+            let .Some(off) = word_at(data, rec + 8u64) else { return .None }
+            let .Some(len) = word_at(data, rec + 12u64) else { return .None }
+            if off > data.len() || len > data.len() - off { return .None }
+            return face_from_cff(data[off..(off + len)])
+        }
+        return .None
+    }
+    if (version >> 24u32) == 1u32 { return face_from_cff(data) }
+    parse_sfnt(data, false)
+}
+
+fn face_from_cff(data: [u8]) -> Option<Face> {
+    let .Some(cff) = CffFont.parse(data) else { return .None }
+    let num_glyphs = std.num.min(cff.charstrings.len(), 65535u64).to_u16()
+    .Some(Face {
+        data: Vec.new<u8>(),
+        units_per_em: 1000u16,
+        index_to_loc: 0,
+        num_glyphs,
+        num_h_metrics: 0u16,
+        ascender: 800,
+        descender: -200,
+        cmap_off: 0u64,
+        cmap_format: 0u16,
+        cmap_unicode: false,
+        loca_off: 0u64,
+        glyf_off: 0u64,
+        glyf_len: 0u64,
+        hmtx_off: 0u64,
+        cff: .Some(cff),
+    })
+}
+
+fn parse_sfnt(data: [u8], require_cmap: bool) -> Option<Face> {
     let n = data.len()
     if n < 12u64 { return .None }
     let .Some(version) = u32_at(data, 0u64) else { return .None }
@@ -156,7 +206,6 @@ pub fn Face.parse(data: [u8]) -> Option<Face> {
     let .Some((hhea, hhea_len)) = hhea_range else { return .None }
     let .Some((maxp, maxp_len)) = maxp_range else { return .None }
     let .Some((hmtx, hmtx_len)) = hmtx_range else { return .None }
-    let .Some((cmap, cmap_len)) = cmap_range else { return .None }
     let .Some((loca, loca_len)) = loca_range else { return .None }
     let .Some((glyf, glyf_len)) = glyf_range else { return .None }
 
@@ -178,7 +227,12 @@ pub fn Face.parse(data: [u8]) -> Option<Face> {
     if loca_len < loca_need { return .None }
     if glyf_len == 0u64 { return .None }
 
-    let .Some((cmap_sub, cmap_fmt, cmap_unicode)) = select_cmap(data, cmap, cmap_len) else { return .None }
+    let selected = match cmap_range {
+        .Some((cmap, cmap_len)) => select_cmap(data, cmap, cmap_len),
+        .None => Option<(u64, u16, bool)>.None,
+    }
+    if require_cmap && selected.is_none() { return .None }
+    let (cmap_sub, cmap_fmt, cmap_unicode) = selected ?? (0u64, 0u16, false)
 
     .Some(Face {
         data: data.to_vec(),
@@ -195,6 +249,7 @@ pub fn Face.parse(data: [u8]) -> Option<Face> {
         glyf_off: glyf,
         glyf_len,
         hmtx_off: hmtx,
+        cff: .None,
     })
 }
 
@@ -207,6 +262,12 @@ pub fn Face.descent_units(f: Face) -> i32 { f.descender }
 pub fn Face.glyph_count(f: Face) -> u16 { f.num_glyphs }
 
 pub fn Face.cmap_is_unicode(f: Face) -> bool { f.cmap_unicode }
+
+// The CID map built into CID-keyed CFF outlines; empty when CIDs are glyph ids.
+fn Face.cid_to_gid(f: Face) -> Vec<u16> {
+    if f.cff is .Some(cff) { return cff_cid_to_gid(cff) }
+    Vec.new<u16>()
+}
 
 fn cmap4_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
     if cp > 65535u32 { return .None }
@@ -599,6 +660,7 @@ fn append_glyph(
 
 pub fn Face.outline(f: Face, gid: u16) -> Vec<PathSeg> {
     let out = Vec.new<PathSeg>()
+    if f.cff is .Some(cff) { return cff_outline(cff, gid) }
     let _ = append_glyph(f, f.data.view_of(), gid, Matrix.identity(), 0u64, mut out)
     out
 }
