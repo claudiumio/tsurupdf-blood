@@ -710,6 +710,21 @@ fn read_cmap_uint(text: [u8], p0: u64) -> Option<(u32, u64)> {
     .Some((v, end))
 }
 
+// Earliest embedded-CMap section keyword at or after `from`, one forward scan
+// shared by the codespace, cidchar and cidrange branches.
+fn find_encoding_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
+    let n = text.len()
+    loop (i: u64 = from) {
+        if i + 12u64 > n { break .None }
+        if text[i] == 'b' {
+            if t1_match(text, i, b"begincodespacerange") { break .Some((1u8, i)) }
+            if t1_match(text, i, b"begincidchar") { break .Some((2u8, i)) }
+            if t1_match(text, i, b"begincidrange") { break .Some((3u8, i)) }
+        }
+        continue(i + 1u64)
+    }
+}
+
 // Embedded CMap stream used as a Type0 /Encoding: codespace ranges, code ->
 // CID map (begincidchar / begincidrange) and /WMode.
 fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, bool)> {
@@ -724,19 +739,11 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
     }
     let mapped = 0u64
     let writes = 0u64
-    let sentinel = 0xFFFF_FFFFu64
     loop (pos: u64 = 0u64, guard: u64 = 0u64) {
         if pos >= n || guard > 4096u64 { break }
-        let pa = find_bytes(text, pos, b"begincodespacerange")
-        let pb = find_bytes(text, pos, b"begincidchar")
-        let pc = find_bytes(text, pos, b"begincidrange")
-        let a = pa ?? sentinel
-        let b = pb ?? sentinel
-        let c = pc ?? sentinel
-        let m = std.num.min(a, std.num.min(b, c))
-        if m == sentinel { break }
-        if m == a {
-            let next = loop (p: u64 = a + 19u64, count: u64 = 0u64) {
+        let .Some((kind, at)) = find_encoding_keyword(text, pos) else { break }
+        if kind == 1u8 {
+            let next = loop (p: u64 = at + 19u64, count: u64 = 0u64) {
                 if p >= n || count >= 4096u64 { break p }
                 let q = skip_ws_bytes(text, p)
                 if q >= n || text[q] != '<' { break q }
@@ -749,8 +756,8 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
             }
             continue(next, guard + 1u64)
         }
-        if m == b {
-            let next = loop (p: u64 = b + 12u64, count: u64 = 0u64) {
+        if kind == 2u8 {
+            let next = loop (p: u64 = at + 12u64, count: u64 = 0u64) {
                 if p >= n || count >= 4096u64 { break p }
                 let q = skip_ws_bytes(text, p)
                 if q >= n || text[q] != '<' { break q }
@@ -766,7 +773,7 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
             }
             continue(next, guard + 1u64)
         }
-        let next = loop (p: u64 = c + 13u64, count: u64 = 0u64) {
+        let next = loop (p: u64 = at + 13u64, count: u64 = 0u64) {
             if p >= n || count >= 1024u64 { break p }
             let q = skip_ws_bytes(text, p)
             if q >= n || text[q] != '<' { break q }

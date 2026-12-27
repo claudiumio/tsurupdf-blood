@@ -117,16 +117,17 @@ fn cff_encoding(data: [u8], top: Vec<(u16, Vec<f64>)>, charset: Vec<u16>) -> Vec
     } else {
         return out
     }
+    // One SID -> gid table keeps hostile fonts linear: 65536 slots bounded by charset len.
+    let sid_gid = Vec.filled(65536u64, 0u16)
+    for g in 1..charset.len() {
+        let sid = charset[g].to_u64()
+        if sid_gid[sid] == 0u16 { sid_gid[sid] = g.to_u16() }
+    }
     for i in 0..pairs.len() {
         let code = pairs[i].0.to_u64()
-        let sid = pairs[i].1
         if code >= 256u64 { continue }
-        for g in 1..charset.len() {
-            if charset[g] == sid {
-                out[code] = g.to_u16()
-                break
-            }
-        }
+        let gid = sid_gid[pairs[i].1.to_u64()]
+        if gid != 0u16 { out[code] = gid }
     }
     out
 }
