@@ -63,9 +63,16 @@ fn tpdf_bytes(objs: Vec<Vec<u8>>) -> Vec<u8> {
 }
 
 // Objects 1..4 = catalog, pages, page (100x100, /F1 -> 5 0 R), content.
-// If font_stream is non-empty: 6 = descriptor, 7 = FontFile2 stream, and if
+// If font_stream is non-empty: 6 = descriptor, 7 = font file stream, and if
 // tounicode is non-empty: 8 = ToUnicode stream.
-fn tpdf_doc_text(content: [u8], font_body: str, font_stream: [u8], tounicode: [u8]) -> Vec<u8> {
+fn tpdf_doc_embedded(
+    content: [u8],
+    font_body: str,
+    file_key: str,
+    file_subtype: str,
+    font_stream: [u8],
+    tounicode: [u8],
+) -> Vec<u8> {
     let objs = Vec.new<Vec<u8>>()
     objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
     objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
@@ -73,13 +80,24 @@ fn tpdf_doc_text(content: [u8], font_body: str, font_stream: [u8], tounicode: [u
     objs.push(tpdf_stream_obj("", content))
     objs.push(tpdf_obj(font_body))
     if font_stream.len() > 0u64 {
-        objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>"))
-        objs.push(tpdf_stream_obj("", font_stream))
+        let desc = if file_key == "/FontFile3" {
+            "<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile3 7 0 R >>"
+        } else if file_key == "/FontFile" {
+            "<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 7 0 R >>"
+        } else {
+            "<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>"
+        }
+        objs.push(tpdf_obj(desc))
+        objs.push(tpdf_stream_obj(file_subtype, font_stream))
         if tounicode.len() > 0u64 {
             objs.push(tpdf_stream_obj("", tounicode))
         }
     }
     tpdf_bytes(objs)
+}
+
+fn tpdf_doc_text(content: [u8], font_body: str, font_stream: [u8], tounicode: [u8]) -> Vec<u8> {
+    tpdf_doc_embedded(content, font_body, "/FontFile2", "", font_stream, tounicode)
 }
 
 fn tcontent(s: str) -> Vec<u8> {
@@ -498,4 +516,219 @@ test "Type0 Identity-V stacks glyphs downwards and maps ToUnicode" {
     assert extracted.text == "AB"
     assert extracted.chars.len() == 2u64
     assert extracted.chars[1u64].rect.y > extracted.chars[0u64].rect.y
+}
+
+const T_CFF_SIMPLE_HEX: str = "010004010001010108546573744346460001010107aa0faf10b5110000000000002200ce0002002200ce000301010213210eef8b15f8248b058bf95005fc248b05090eef8b15f8248b05fb5cf95005090e"
+const T_TYPE1_PFA_HEX: str = "2521466f6e7454797065312d312e303a20546573742d526567756c617220312e300a2f466f6e744e616d65202f546573742d526567756c6172206465660a2f466f6e74547970652031206465660a2f466f6e744d6174726978205b302e3030312030203020302e303031203020305d20726561646f6e6c79206465660a2f456e636f64696e67203235362061727261792030203120323535207b3120696e6465782065786368202f2e6e6f74646566207075747d20666f720a647570203635202f41207075740a647570203939202f63636564696c6c61207075740a726561646f6e6c79206465660a63757272656e746469637420656e640a63757272656e7466696c652065657865630adc47e8620fbb9b1a111268be6f6854fc613db9b2d19ac35d295dbe078522355b1544140a334c4dff90b496a158d49edb1c9042bdf2d95708042241c267175f73028d9c33e456b98d73259ab41a0b28e6aab079c6952137f65d5dfc06bbfc76c1b6add4d296e9c9e91bc8efef7f6a91a061abfa7c3813e3478bcc964921bff0cd0885b9e79bbb487f1a0939cec9925ba2e094808354cfa58f97210d30db70fc3a3377f16341b0c41a7a1477a5d5e17e9c5ff31a77547c63c2643e7f6938210a636c656172746f6d61726b0a"
+const T_TYPE1_PFB_HEX: str = "80010b0100002521466f6e7454797065312d312e303a20546573742d526567756c617220312e300a2f466f6e744e616d65202f546573742d526567756c6172206465660a2f466f6e74547970652031206465660a2f466f6e744d6174726978205b302e3030312030203020302e303031203020305d20726561646f6e6c79206465660a2f456e636f64696e67203235362061727261792030203120323535207b3120696e6465782065786368202f2e6e6f74646566207075747d20666f720a647570203635202f41207075740a647570203939202f63636564696c6c61207075740a726561646f6e6c79206465660a63757272656e746469637420656e640a63757272656e7466696c652065657865630a8002be000000dc47e8620fbb9b1a111268be6f6854fc613db9b2d19ac35d295dbe078522355b1544140a334c4dff90b496a158d49edb1c9042bdf2d95708042241c267175f73028d9c33e456b98d73259ab41a0b28e6aab079c6952137f65d5dfc06bbfc76c1b6add4d296e9c9e91bc8efef7f6a91a061abfa7c3813e3478bcc964921bff0cd0885b9e79bbb487f1a0939cec9925ba2e094808354cfa58f97210d30db70fc3a3377f16341b0c41a7a1477a5d5e17e9c5ff31a77547c63c2643e7f693821800300000000"
+
+const T_TU_CODE: str = "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <0041> <0002> <0042> endbfchar"
+const T_CMAP_CIDCHAR: str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Test-H def /CMapType 1 def /WMode 0 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 2 begincidchar <0001> 5 <0002> 9 endcidchar endcmap end end"
+const T_CMAP_CIDRANGE: str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Test-H def /CMapType 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0001> <0002> 4 endcidrange endcmap end end"
+
+// Type0 with an embedded CMap stream as /Encoding (object 10).
+fn tpdf_doc_cid_cmap(content: [u8], tounicode: [u8], enc_cmap: [u8]) -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"))
+    objs.push(tpdf_stream_obj("", content))
+    objs.push(tpdf_obj("<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding 10 0 R /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Test /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /DW 1000 /W [5 [600] 9 [500]] /DW2 [880 -1000] >>"))
+    objs.push(tpdf_obj("<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 700 /Descent -200 /CapHeight 700 /StemV 80 /FontFile3 8 0 R >>"))
+    objs.push(tpdf_stream_obj("/Subtype /CIDFontType0C", tcff_cid_font()))
+    objs.push(tpdf_stream_obj("", tounicode))
+    objs.push(tpdf_stream_obj("/Type /CMap /CMapName /Test-H", enc_cmap))
+    tpdf_bytes(objs)
+}
+
+test "Type0 embedded CMap stream maps codes to CIDs with widths and glyphs" {
+    let doc = tpdf_doc_cid_cmap(
+        tcontent("BT /F1 24 Tf 20 40 Td <00010002> Tj ET").view_of(),
+        tcontent(T_TU_CODE).view_of(),
+        tcontent(T_CMAP_CIDCHAR).view_of(),
+    )
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 27u64, 48u64)
+    assert tdark(c, 40u64, 50u64)
+    assert twhite(c, 20u64, 52u64)
+    assert twhite(c, 20u64, 60u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AB"
+}
+
+test "Type0 embedded CMap stream maps cidrange codes to CIDs" {
+    let doc = tpdf_doc_cid_cmap(
+        tcontent("BT /F1 24 Tf 20 40 Td <00020002> Tj ET").view_of(),
+        tcontent(T_TU_CODE).view_of(),
+        tcontent(T_CMAP_CIDRANGE).view_of(),
+    )
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // code 2 -> CID 5 via <0001> <0002> 4: rectangle with width 600 repeated.
+    assert tdark(c, 27u64, 48u64)
+    assert tdark(c, 41u64, 48u64)
+    assert twhite(c, 35u64, 48u64)
+    assert twhite(c, 20u64, 52u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "BB"
+}
+
+test "simple Type1C CFF renders WinAnsi glyphs with Widths" {
+    let prog = thex(T_CFF_SIMPLE_HEX)
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestCFF /FirstChar 65 /LastChar 65 /Widths [600] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    let doc = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (AA) Tj ET").view_of(),
+        body,
+        "/FontFile3",
+        "/Subtype /Type1C",
+        prog.view_of(),
+        [],
+    )
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // A is a filled rectangle: top corners dark, gap between advances white.
+    assert tdark(c, 24u64, 46u64)
+    assert tdark(c, 30u64, 46u64)
+    assert tdark(c, 38u64, 46u64)
+    assert tdark(c, 45u64, 46u64)
+    assert twhite(c, 35u64, 46u64)
+    assert twhite(c, 21u64, 46u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AA"
+}
+
+test "simple Type1C CFF follows Differences glyph names" {
+    let prog = thex(T_CFF_SIMPLE_HEX)
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestCFF /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /ccedilla] >> /FontDescriptor 6 0 R >>"
+    let doc = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET").view_of(),
+        body,
+        "/FontFile3",
+        "/Subtype /Type1C",
+        prog.view_of(),
+        [],
+    )
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    // ccedilla is a filled triangle: base corners dark, upper sides white.
+    assert tdark(c, 23u64, 58u64)
+    assert tdark(c, 30u64, 58u64)
+    assert twhite(c, 23u64, 50u64)
+    assert twhite(c, 31u64, 50u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "ç"
+}
+
+test "simple Type1C CFF uses its built-in Encoding when PDF omits one" {
+    let prog = thex(T_CFF_SIMPLE_HEX)
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestCFF /FirstChar 1 /LastChar 2 /Widths [600 500] /FontDescriptor 6 0 R >>"
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("BT /F1 24 Tf 20 40 Td (")
+    cb.push_byte(1u8)
+    cb.push_byte(2u8)
+    cb.push_str(") Tj ET")
+    let doc = tpdf_doc_embedded(cb.view_of(), body, "/FontFile3", "/Subtype /Type1C", prog.view_of(), [])
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 24u64, 46u64)
+    assert tdark(c, 30u64, 46u64)
+    assert tdark(c, 41u64, 58u64)
+    assert twhite(c, 35u64, 46u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "Aç"
+}
+
+test "simple Type1 PFA follows PDF Encoding and Differences" {
+    let prog = thex(T_TYPE1_PFA_HEX)
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestType1 /FirstChar 65 /LastChar 65 /Widths [600] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"
+    let doc = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (AA) Tj ET").view_of(),
+        body,
+        "/FontFile",
+        "",
+        prog.view_of(),
+        [],
+    )
+    let c = render_page(doc.view_of(), 0u64, 1.0)?
+    assert tdark(c, 24u64, 46u64)
+    assert tdark(c, 30u64, 46u64)
+    assert tdark(c, 38u64, 46u64)
+    assert tdark(c, 45u64, 46u64)
+    assert twhite(c, 35u64, 46u64)
+    let extracted = extract_text(doc.view_of(), 0u64)?
+    assert extracted.text == "AA"
+
+    let diff_body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestType1 /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /ccedilla] >> /FontDescriptor 6 0 R >>"
+    let ddoc = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET").view_of(),
+        diff_body,
+        "/FontFile",
+        "",
+        prog.view_of(),
+        [],
+    )
+    let dc = render_page(ddoc.view_of(), 0u64, 1.0)?
+    assert tdark(dc, 23u64, 58u64)
+    assert tdark(dc, 30u64, 58u64)
+    assert twhite(dc, 23u64, 50u64)
+    assert twhite(dc, 31u64, 50u64)
+    let dext = extract_text(ddoc.view_of(), 0u64)?
+    assert dext.text == "ç"
+}
+
+test "simple Type1 PFA and PFB use their built-in Encoding when PDF omits one" {
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /TestType1 /FirstChar 65 /LastChar 65 /Widths [600] /FontDescriptor 6 0 R >>"
+    let pfa = thex(T_TYPE1_PFA_HEX)
+    let pfb = thex(T_TYPE1_PFB_HEX)
+    let d1 = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (AA) Tj ET").view_of(),
+        body,
+        "/FontFile",
+        "",
+        pfa.view_of(),
+        [],
+    )
+    let c1 = render_page(d1.view_of(), 0u64, 1.0)?
+    assert tdark(c1, 24u64, 46u64)
+    assert tdark(c1, 30u64, 46u64)
+    assert tdark(c1, 38u64, 46u64)
+    assert tdark(c1, 45u64, 46u64)
+    assert twhite(c1, 35u64, 46u64)
+    let e1 = extract_text(d1.view_of(), 0u64)?
+    assert e1.text == "AA"
+
+    let d2 = tpdf_doc_embedded(
+        tcontent("BT /F1 24 Tf 20 40 Td (AA) Tj ET").view_of(),
+        body,
+        "/FontFile",
+        "",
+        pfb.view_of(),
+        [],
+    )
+    let c2 = render_page(d2.view_of(), 0u64, 1.0)?
+    assert tdark(c2, 24u64, 46u64)
+    assert tdark(c2, 30u64, 46u64)
+    assert tdark(c2, 38u64, 46u64)
+    assert tdark(c2, 45u64, 46u64)
+    assert twhite(c2, 35u64, 46u64)
+    let e2 = extract_text(d2.view_of(), 0u64)?
+    assert e2.text == "AA"
+}
+
+test "embedded TrueType format 0 and symbol cmaps render direct codes" {
+    let body = "<< /Type /Font /Subtype /TrueType /BaseFont /Test /FontDescriptor 6 0 R >>"
+    let font0 = ttf_font_cmap0()
+    let d0 = tpdf_doc_text(tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET").view_of(), body, font0.view_of(), [])
+    let c0 = render_page(d0.view_of(), 0u64, 1.0)?
+    assert tdark(c0, 24u64, 46u64)
+    assert tdark(c0, 30u64, 46u64)
+    assert twhite(c0, 21u64, 46u64)
+    let e0 = extract_text(d0.view_of(), 0u64)?
+    assert e0.text == "A"
+
+    let font_sym = ttf_font_symbol()
+    let d1 = tpdf_doc_text(tcontent("BT /F1 24 Tf 20 40 Td (A) Tj ET").view_of(), body, font_sym.view_of(), [])
+    let c1 = render_page(d1.view_of(), 0u64, 1.0)?
+    assert tdark(c1, 24u64, 46u64)
+    assert tdark(c1, 30u64, 46u64)
+    assert twhite(c1, 21u64, 46u64)
+    let e1 = extract_text(d1.view_of(), 0u64)?
+    assert e1.text == "A"
 }
