@@ -55,6 +55,8 @@ struct CidFont {
     default_width: f32,
     // Encoding CMap code -> CID; empty means Identity, CID_NONE unmapped.
     enc: Vec<u32>,
+    // Sorted (code, CID) entries for 3- and 4-byte CMap codes beyond 65535.
+    enc_sparse: Vec<(u32, u32)>,
     // Encoding CMap codespace (lo, hi, byte length); empty means Identity-H/V.
     code_space: Vec<(u32, u32, u8)>,
     // CID -> gid; empty means the CID is the gid.
@@ -68,10 +70,11 @@ struct CidFont {
     w1: f32,
 }
 
-// A ToUnicode map over codes below table.len().
+// A ToUnicode map over codes below table.len(), plus sorted long codes.
 struct CMap {
     table: Vec<u32>,
     mask: Vec<u8>,
+    sparse: Vec<(u32, u32)>,
     // Further code points of multi-character destinations (ligatures).
     tails: Vec<(u32, u32)>,
 }
@@ -81,6 +84,8 @@ const MAX_CIDS: u64 = 65536u64
 // Bounds the work a hostile /W or bfrange can ask for.
 const MAX_CMAP_WRITES: u64 = 262144u64
 const MAX_CMAP_TAILS: u64 = 4096u64
+// Bounds codespace ranges kept from an embedded CMap (lookup scans them per code).
+const MAX_CMAP_RANGES: u64 = 64u64
 
 struct FontBank {
     faces: Vec<Face>,
@@ -511,6 +516,60 @@ fn skip_ws_bytes(text: [u8], p0: u64) -> u64 {
     }
 }
 
+// CMap text whitespace plus PostScript % comments through end of line.
+fn skip_cmap_ws(text: [u8], p0: u64) -> u64 {
+    let n = text.len()
+    loop (p: u64 = p0) {
+        if p >= n { break p }
+        let b = text[p]
+        if b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 {
+            continue(p + 1u64)
+        }
+        if b == '%' {
+            let q = loop (k: u64 = p + 1u64) {
+                if k >= n { break k }
+                if text[k] == 10u8 || text[k] == 13u8 { break k }
+                continue(k + 1u64)
+            }
+            continue(q)
+        }
+        break p
+    }
+}
+
+// Sorts by code with insertion order as tie-breaker, keeping the last duplicate.
+fn cmap_sparse_finish(entries: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let tagged = Vec.new<(u32, u64, u32)>()
+    for i in 0..entries.len() { tagged.push((entries[i].0, i, entries[i].1)) }
+    tagged.sort_by(|a: (u32, u64, u32), b: (u32, u64, u32)| -> std.Ordering {
+        if a.0 < b.0 { std.Ordering.Less }
+        else if a.0 > b.0 { std.Ordering.Greater }
+        else if a.1 < b.1 { std.Ordering.Less }
+        else if a.1 > b.1 { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    })
+    let out = Vec.new<(u32, u32)>()
+    for i in 0..tagged.len() {
+        let pair = (tagged[i].0, tagged[i].2)
+        if out.len() > 0u64 && out[out.len() - 1u64].0 == pair.0 {
+            out[out.len() - 1u64] = pair
+        } else {
+            out.push(pair)
+        }
+    }
+    out
+}
+
+fn cmap_sparse_lookup(entries: Vec<(u32, u32)>, code: u32) -> Option<u32> {
+    loop (lo: u64 = 0u64, hi: u64 = entries.len()) {
+        if lo >= hi { return .None }
+        let mid = (lo + hi) / 2u64
+        if entries[mid].0 == code { return .Some(entries[mid].1) }
+        if entries[mid].0 < code { continue(mid + 1u64, hi) }
+        continue(lo, mid)
+    }
+}
+
 fn find_bytes(text: [u8], from: u64, needle: [u8]) -> Option<u64> {
     let n = text.len()
     let m = needle.len()
@@ -533,7 +592,7 @@ fn find_bytes(text: [u8], from: u64, needle: [u8]) -> Option<u64> {
 
 fn read_angle_hex(text: [u8], p0: u64) -> Option<(u32, u64, u64)> {
     let n = text.len()
-    let p = skip_ws_bytes(text, p0)
+    let p = skip_cmap_ws(text, p0)
     if p >= n || text[p] != '<' { return .None }
     if p + 1u64 < n && text[p + 1u64] == '<' { return .None }
     let v = 0u32
@@ -557,7 +616,7 @@ fn read_angle_hex(text: [u8], p0: u64) -> Option<(u32, u64, u64)> {
 // A <...> destination: UTF-16BE code units, returned as code points.
 fn read_cmap_dst(text: [u8], p0: u64) -> Option<(Vec<u32>, u64)> {
     let n = text.len()
-    let p = skip_ws_bytes(text, p0)
+    let p = skip_cmap_ws(text, p0)
     if p >= n || text[p] != '<' { return .None }
     let units = Vec.new<u32>()
     let v = 0u32
@@ -600,11 +659,17 @@ fn read_cmap_dst(text: [u8], p0: u64) -> Option<(Vec<u32>, u64)> {
 
 // Maps code to dst, with the last code point advanced by off (bfrange).
 fn cmap_set(mut map: CMap, code: u32, dst: Vec<u32>, off: u32) {
-    let c = code.to_u64()
-    if c >= map.table.len() || dst.is_empty() { return }
+    if dst.is_empty() { return }
     let last = dst.len() - 1u64
-    map.table[c] = if last == 0u64 { dst[0u64] + off } else { dst[0u64] }
-    map.mask[c] = 1u8
+    let first = if last == 0u64 { dst[0u64] + off } else { dst[0u64] }
+    let c = code.to_u64()
+    if c < map.table.len() {
+        map.table[c] = first
+        map.mask[c] = 1u8
+    } else {
+        if map.sparse.len() >= MAX_CMAP_WRITES { return }
+        map.sparse.push((code, first))
+    }
     for i in 1..dst.len() {
         if map.tails.len() >= MAX_CMAP_TAILS { return }
         map.tails.push((code, if i == last { dst[i] + off } else { dst[i] }))
@@ -615,7 +680,7 @@ fn parse_bfchar_block(text: [u8], mut map: CMap, max_digits: u64, start: u64) ->
     let n = text.len()
     loop (p: u64 = start, count: u64 = 0u64) {
         if p >= n || count >= 4096u64 { break p }
-        let q = skip_ws_bytes(text, p)
+        let q = skip_cmap_ws(text, p)
         if q >= n || text[q] != '<' { break q }
         let .Some((src, src_digits, q1)) = read_angle_hex(text, q) else { break q }
         let .Some((dst, q2)) = read_cmap_dst(text, q1) else { break q1 }
@@ -628,29 +693,28 @@ fn parse_bfrange_block(text: [u8], mut map: CMap, max_digits: u64, mut writes: u
     let n = text.len()
     loop (p: u64 = start, count: u64 = 0u64) {
         if p >= n || count >= 1024u64 { break p }
-        let q = skip_ws_bytes(text, p)
+        let q = skip_cmap_ws(text, p)
         if q >= n || text[q] != '<' { break q }
         let .Some((lo, lo_digits, q1)) = read_angle_hex(text, q) else { break q }
         let .Some((hi, hi_digits, q2)) = read_angle_hex(text, q1) else { break q1 }
-        let q3 = skip_ws_bytes(text, q2)
+        let q3 = skip_cmap_ws(text, q2)
         if q3 >= n { break q3 }
-        let in_range = lo_digits <= max_digits && hi_digits <= max_digits && lo <= hi && lo.to_u64() < map.table.len()
+        let in_range = lo_digits <= max_digits && hi_digits <= max_digits && lo <= hi
         if text[q3] == '<' {
             let .Some((dst, q4)) = read_cmap_dst(text, q3) else { break q3 }
             if in_range {
-                let last = std.num.min<u64>(hi.to_u64(), map.table.len() - 1u64).to_u32()
-                loop (code: u32 = lo, off: u32 = 0u32) {
-                    if code > last || writes >= MAX_CMAP_WRITES { break }
+                loop (code: u64 = lo.to_u64(), off: u32 = 0u32) {
+                    if code > hi.to_u64() || writes >= MAX_CMAP_WRITES { break }
                     writes = writes + 1u64
-                    cmap_set(mut map, code, dst, off)
-                    continue(code + 1u32, off + 1u32)
+                    cmap_set(mut map, code.to_u32(), dst, off)
+                    continue(code + 1u64, off + 1u32)
                 }
             }
             continue(q4, count + 1u64)
         }
         if text[q3] == '[' {
             let next = loop (q: u64 = q3 + 1u64, code: u32 = lo) {
-                let w = skip_ws_bytes(text, q)
+                let w = skip_cmap_ws(text, q)
                 if w >= n { break w }
                 if text[w] == ']' { break w + 1u64 }
                 if text[w] != '<' { break w }
@@ -664,14 +728,15 @@ fn parse_bfrange_block(text: [u8], mut map: CMap, max_digits: u64, mut writes: u
     }
 }
 
-// size 256 maps one-byte codes (simple fonts), MAX_CIDS two-byte codes.
+// size 256 maps one-byte codes (simple fonts); larger maps take up to 4-byte codes.
 fn parse_cmap(text: [u8], size: u64) -> CMap {
     let map = CMap {
         table: Vec.filled(size, 0u32),
         mask: Vec.filled(size, 0u8),
+        sparse: Vec.new<(u32, u32)>(),
         tails: Vec.new<(u32, u32)>(),
     }
-    let max_digits: u64 = if size <= 256u64 { 2u64 } else { 4u64 }
+    let max_digits: u64 = if size <= 256u64 { 2u64 } else { 8u64 }
     let writes = 0u64
     let n = text.len()
     let sentinel = 0xFFFF_FFFFu64
@@ -689,12 +754,13 @@ fn parse_cmap(text: [u8], size: u64) -> CMap {
         let next = parse_bfrange_block(text, mut map, max_digits, mut writes, b + 12u64)
         continue(next, guard + 1u64)
     }
+    map.sparse = cmap_sparse_finish(map.sparse)
     map
 }
 
 fn read_cmap_uint(text: [u8], p0: u64) -> Option<(u32, u64)> {
     let n = text.len()
-    let p = skip_ws_bytes(text, p0)
+    let p = skip_cmap_ws(text, p0)
     if p >= n { return .None }
     let v = 0u32
     let digits = 0u64
@@ -715,6 +781,15 @@ fn read_cmap_uint(text: [u8], p0: u64) -> Option<(u32, u64)> {
 fn find_encoding_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
     let n = text.len()
     loop (i: u64 = from) {
+        if i >= n { break .None }
+        if text[i] == '%' {
+            let q = loop (k: u64 = i + 1u64) {
+                if k >= n { break k }
+                if text[k] == 10u8 || text[k] == 13u8 { break k }
+                continue(k + 1u64)
+            }
+            continue(q)
+        }
         if i + 12u64 > n { break .None }
         if text[i] == 'b' {
             if t1_match(text, i, b"begincodespacerange") { break .Some((1u8, i)) }
@@ -726,11 +801,14 @@ fn find_encoding_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
 }
 
 // Embedded CMap stream used as a Type0 /Encoding: codespace ranges, code ->
-// CID map (begincidchar / begincidrange) and /WMode.
-fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, bool)> {
+// CID map (begincidchar / begincidrange) and /WMode. Codes up to 4 bytes are
+// kept in the 65536 table or a sorted sparse vector; ranges are deduplicated
+// and capped so per-character lookup stays bounded.
+fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, Vec<(u32, u32)>, bool)> {
     let n = text.len()
     let space = Vec.new<(u32, u32, u8)>()
     let table = Vec.filled(65536u64, CID_NONE)
+    let sparse = Vec.new<(u32, u32)>()
     let vertical = false
     if find_bytes(text, 0u64, b"/WMode") is .Some(wpos) {
         if read_cmap_uint(text, wpos + 6u64) is .Some(pair) {
@@ -745,12 +823,19 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
         if kind == 1u8 {
             let next = loop (p: u64 = at + 19u64, count: u64 = 0u64) {
                 if p >= n || count >= 4096u64 { break p }
-                let q = skip_ws_bytes(text, p)
+                let q = skip_cmap_ws(text, p)
                 if q >= n || text[q] != '<' { break q }
                 let .Some((lo, lo_digits, q1)) = read_angle_hex(text, q) else { break q }
                 let .Some((hi, hi_digits, q2)) = read_angle_hex(text, q1) else { break q1 }
-                if lo_digits > 0u64 && lo_digits == hi_digits && lo_digits <= 4u64 && lo <= hi {
-                    space.push((lo, hi, (lo_digits / 2u64).to_u8()))
+                if lo_digits >= 2u64 && lo_digits == hi_digits && lo_digits % 2u64 == 0u64 && lo_digits <= 8u64 && lo <= hi {
+                    let nb = (lo_digits / 2u64).to_u8()
+                    let dup = loop (j: u64 = 0u64) {
+                        if j >= space.len() { break false }
+                        let r = space[j]
+                        if r.0 == lo && r.1 == hi && r.2 == nb { break true }
+                        continue(j + 1u64)
+                    }
+                    if !dup && space.len() < MAX_CMAP_RANGES { space.push((lo, hi, nb)) }
                 }
                 continue(q2, count + 1u64)
             }
@@ -759,15 +844,19 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
         if kind == 2u8 {
             let next = loop (p: u64 = at + 12u64, count: u64 = 0u64) {
                 if p >= n || count >= 4096u64 { break p }
-                let q = skip_ws_bytes(text, p)
+                let q = skip_cmap_ws(text, p)
                 if q >= n || text[q] != '<' { break q }
                 let .Some((src, src_digits, q1)) = read_angle_hex(text, q) else { break q }
                 let .Some((dst, q2)) = read_cmap_uint(text, q1) else { break q1 }
-                if src_digits > 0u64 && src_digits <= 4u64 && src < 65536u32 {
+                if src_digits >= 2u64 && src_digits <= 8u64 && src_digits % 2u64 == 0u64 {
                     if writes >= MAX_CMAP_WRITES { break q2 }
                     writes = writes + 1u64
-                    table[src.to_u64()] = dst
                     mapped = mapped + 1u64
+                    if src < 65536u32 {
+                        table[src.to_u64()] = dst
+                    } else {
+                        sparse.push((src, dst))
+                    }
                 }
                 continue(q2, count + 1u64)
             }
@@ -775,18 +864,22 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
         }
         let next = loop (p: u64 = at + 13u64, count: u64 = 0u64) {
             if p >= n || count >= 1024u64 { break p }
-            let q = skip_ws_bytes(text, p)
+            let q = skip_cmap_ws(text, p)
             if q >= n || text[q] != '<' { break q }
             let .Some((lo, lo_digits, q1)) = read_angle_hex(text, q) else { break q }
             let .Some((hi, hi_digits, q2)) = read_angle_hex(text, q1) else { break q1 }
             let .Some((dst, q3)) = read_cmap_uint(text, q2) else { break q2 }
-            if lo_digits > 0u64 && lo_digits == hi_digits && lo_digits <= 4u64 && lo <= hi && hi < 65536u32 {
-                loop (code: u32 = lo, cid: u32 = dst) {
-                    if code > hi || writes >= MAX_CMAP_WRITES { break }
+            if lo_digits >= 2u64 && lo_digits == hi_digits && lo_digits % 2u64 == 0u64 && lo_digits <= 8u64 && lo <= hi {
+                loop (code: u64 = lo.to_u64(), cid: u64 = dst.to_u64()) {
+                    if code > hi.to_u64() || writes >= MAX_CMAP_WRITES || cid > 4294967295u64 { break }
                     writes = writes + 1u64
-                    table[code.to_u64()] = cid
                     mapped = mapped + 1u64
-                    continue(code + 1u32, cid + 1u32)
+                    if code < 65536u64 {
+                        table[code] = cid.to_u32()
+                    } else {
+                        sparse.push((code.to_u32(), cid.to_u32()))
+                    }
+                    continue(code + 1u64, cid + 1u64)
                 }
             }
             continue(q3, count + 1u64)
@@ -794,7 +887,8 @@ fn parse_encoding_cmap(text: [u8]) -> Option<(Vec<(u32, u32, u8)>, Vec<u32>, boo
         continue(next, guard + 1u64)
     }
     if mapped == 0u64 { return .None }
-    .Some((space, table, vertical))
+    let sparse_out = cmap_sparse_finish(sparse)
+    .Some((space, table, sparse_out, vertical))
 }
 
 fn parse_tounicode(text: [u8]) -> (Vec<u32>, Vec<u8>) {
@@ -846,6 +940,10 @@ fn apply_differences(
     dict_id: pdf.ObjId,
     mut cp_table: Vec<u32>,
     mut cp_mask: Vec<u8>,
+    simple_program: bool,
+    name_gids: Map<str, u16>,
+    mut diff_gids: Vec<u16>,
+    mut diff_mask: Vec<u8>,
 ) fails { pdf.Error } {
     let .Some(diff_ref) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict_id, "Differences") else {
         return
@@ -865,12 +963,25 @@ fn apply_differences(
             .Name(sp) => {
                 let nm = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
                 if code >= 0i64 && code < 256i64 {
+                    let ci = code.to_u64()
+                    if simple_program {
+                        diff_mask[ci] = 1u8
+                        match name_gids.lookup(nm) {
+                            .Some(g) => { diff_gids[ci] = g },
+                            .None => { diff_gids[ci] = 0u16 },
+                        }
+                    }
                     match glyph_name_cp(nm) {
                         .Some(cp) => {
-                            cp_table[code.to_u64()] = cp
-                            cp_mask[code.to_u64()] = 1u8
+                            cp_table[ci] = cp
+                            cp_mask[ci] = 1u8
                         },
-                        .None => {}
+                        .None => {
+                            if simple_program {
+                                cp_table[ci] = 0u32
+                                cp_mask[ci] = 1u8
+                            }
+                        },
                     }
                 }
                 code = code + 1i64
@@ -984,6 +1095,7 @@ fn load_type0_font(
     let .Some(enc_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "Encoding") else { return .None }
     let enc_rid = pdf.resolve_obj(data, mut doc, enc_id)?
     let enc = Vec.new<u32>()
+    let enc_sparse = Vec.new<(u32, u32)>()
     let code_space = Vec.new<(u32, u32, u8)>()
     let vertical = false
     match pdf.arena_get(doc.arena, enc_rid) {
@@ -997,9 +1109,10 @@ fn load_type0_font(
         },
         .Stream { .. } => {
             let .Some(bytes) = tx_obj_stream(data, mut doc, enc_rid)? else { return .None }
-            let .Some((cs, table, vert)) = parse_encoding_cmap(bytes.view_of()) else { return .None }
+            let .Some((cs, table, sp, vert)) = parse_encoding_cmap(bytes.view_of()) else { return .None }
             code_space = cs
             enc = table
+            enc_sparse = sp
             vertical = vert
         },
         _ => return .None,
@@ -1056,6 +1169,7 @@ fn load_type0_font(
         widths,
         default_width,
         enc,
+        enc_sparse,
         code_space,
         gid_map,
         unicode,
@@ -1099,6 +1213,7 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
     let has_internal = false
     let gid_cps = Vec.new<u32>()
     let cp_gids = Vec.new<(u32, u16)>()
+    let name_gids: Map<str, u16> = Map.new<str, u16>()
     let prog_internal = Vec.filled(256u64, 0u16)
     let prog_name_cps = Vec.filled(256u64, 0u32)
     let desc_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "FontDescriptor")
@@ -1139,7 +1254,12 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
                     let gc = face.glyph_count().to_u64()
                     for gid in 0..gc {
                         let cp: u32 = match face.glyph_name(gid.to_u16()) {
-                            .Some(nm) => glyph_name_cp(nm) ?? 0u32,
+                            .Some(nm) => {
+                                if !name_gids.contains(nm) {
+                                    name_gids.insert(nm.clone(), gid.to_u16())
+                                }
+                                glyph_name_cp(nm) ?? 0u32
+                            },
                             .None => 0u32,
                         }
                         gid_cps.push(cp)
@@ -1194,6 +1314,7 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
 
     let explicit_enc = false
     let enc_standard = false
+    let enc_builtin = false
     let enc_dict = Option<pdf.ObjId>.None
     let enc_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), font_dict_id, "Encoding")
     match enc_opt {
@@ -1208,8 +1329,13 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
                 .Dict { .. } => {
                     explicit_enc = true
                     enc_dict = .Some(eres)
-                    let base_enc = tx_dict_name(data, mut doc, eres, "BaseEncoding")? ?? "StandardEncoding"
-                    enc_standard = base_enc == "StandardEncoding"
+                    // Without /BaseEncoding, a Type 1/CFF program's own encoding is the base.
+                    match tx_dict_name(data, mut doc, eres, "BaseEncoding")? {
+                        .Some(base) => { enc_standard = base == "StandardEncoding" },
+                        .None => {
+                            if simple_program && has_internal { enc_builtin = true } else { enc_standard = true }
+                        },
+                    }
                 },
                 _ => {}
             }
@@ -1219,7 +1345,7 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
     let cp_table = Vec.new<u32>()
     let cp_mask = Vec.new<u8>()
     for b in 0..256u64 {
-        let cp: u32 = if explicit_enc {
+        let cp: u32 = if explicit_enc && !enc_builtin {
             if enc_standard { std_encoding_cp(b.to_u8()) } else { win_ansi_cp(b.to_u8()) }
         } else if simple_program {
             if has_internal && prog_name_cps[b] != 0u32 { prog_name_cps[b] } else { std_encoding_cp(b.to_u8()) }
@@ -1229,8 +1355,10 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
         cp_table.push(cp)
         cp_mask.push(0u8)
     }
+    let diff_gids = Vec.filled(256u64, 0u16)
+    let diff_mask = Vec.filled(256u64, 0u8)
     if enc_dict is .Some(eres) {
-        apply_differences(data, mut doc, eres, mut cp_table, mut cp_mask)?
+        apply_differences(data, mut doc, eres, mut cp_table, mut cp_mask, simple_program, name_gids, mut diff_gids, mut diff_mask)?
     }
     // Encoding code -> code point before ToUnicode overrides it.
     let enc_cps = Vec.new<u32>()
@@ -1245,21 +1373,26 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
     }
     let code_gids = Vec.filled(256u64, 0u16)
     if simple_program {
-        if explicit_enc || !has_internal {
+        let use_builtin = has_internal && (!explicit_enc || enc_builtin)
+        if use_builtin {
             for code in 0..256u64 {
-                let cp = enc_cps[code]
-                for j in 0..cp_gids.len() {
-                    if cp_gids[j].0 == cp {
-                        code_gids[code] = cp_gids[j].1
-                        break
-                    }
-                }
+                code_gids[code] = prog_internal[code]
+                if diff_mask[code] != 0u8 { code_gids[code] = diff_gids[code] }
             }
-        }
-        if has_internal {
+        } else {
             for code in 0..256u64 {
-                if code_gids[code] == 0u16 && prog_internal[code] != 0u16 {
-                    code_gids[code] = prog_internal[code]
+                if diff_mask[code] != 0u8 {
+                    code_gids[code] = diff_gids[code]
+                } else {
+                    let cp = enc_cps[code]
+                    if cp != 0u32 {
+                        for j in 0..cp_gids.len() {
+                            if cp_gids[j].0 == cp {
+                                code_gids[code] = cp_gids[j].1
+                                break
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1332,12 +1465,20 @@ fn bank_outline(bank: FontBank, face_idx: i64, gid: u16) -> Vec<PathSeg> {
     face.outline(gid)
 }
 
+// CMap code -> CID; empty maps are Identity.
+fn cid_encoding_lookup(cid: CidFont, code: u32) -> u32 {
+    if cid.enc.is_empty() && cid.enc_sparse.is_empty() { return code }
+    if code.to_u64() < cid.enc.len() {
+        let v = cid.enc[code.to_u64()]
+        if v != CID_NONE { return v }
+    }
+    cmap_sparse_lookup(cid.enc_sparse, code) ?? CID_NONE
+}
+
 fn font_width(bank: FontBank, font_idx: u64, code: u32, gid: Option<u16>) -> f32 {
     let .Some(font) = bank.fonts.get_view(font_idx) else { return 500.0 }
     if font.cid is .Some(cid) {
-        let mapped = if cid.enc.is_empty() { code }
-            else if code.to_u64() < cid.enc.len() { cid.enc[code.to_u64()] }
-            else { CID_NONE }
+        let mapped = cid_encoding_lookup(cid, code)
         if mapped == CID_NONE { return cid.default_width }
         let c = mapped.to_u64()
         if c < cid.widths.len() && cid.widths[c] >= 0.0 { return cid.widths[c] }
@@ -1392,10 +1533,9 @@ fn font_code_map(bank: FontBank, font_idx: u64, code: u32) -> (u32, Option<u16>)
     let .Some(font) = bank.fonts.get_view(font_idx) else { return (win_ansi_cp(code.to_u8()), .None) }
     let c = code.to_u64()
     if font.cid is .Some(cid) {
-        let cp = if c < cid.unicode.table.len() { cid.unicode.table[c] } else { 0u32 }
-        let mapped = if cid.enc.is_empty() { code }
-            else if c < cid.enc.len() { cid.enc[c] }
-            else { CID_NONE }
+        let cp = if c < cid.unicode.table.len() { cid.unicode.table[c] }
+            else { cmap_sparse_lookup(cid.unicode.sparse, code) ?? 0u32 }
+        let mapped = cid_encoding_lookup(cid, code)
         if !cid.embedded { return (cp, bank_gid(bank, font_idx, cp)) }
         if mapped == CID_NONE { return (cp, .None) }
         if cid.gid_map.is_empty() { return (cp, .Some(mapped.to_u16())) }
