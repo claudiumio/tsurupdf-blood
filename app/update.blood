@@ -18,6 +18,26 @@ pub enum Channel {
     Nightly
 }
 
+/// Platform the update check runs on: Windows has no `/dev/null` and no POSIX shell.
+@derive(Copy, Eq)
+pub enum UpdateOs {
+    Linux
+    MacOs
+    Windows
+}
+
+/// Arguments for the update check's `curl` call, per OS and channel. The stable
+/// check discards its headers: `/dev/null` on Linux and macOS, `NUL` on Windows.
+pub fn check_curl_args(channel: Channel, os: UpdateOs) -> [str] {
+    match channel {
+        Channel.Stable => match os {
+            UpdateOs.Windows => ["-q", "-sS", "-I", "--max-time", "8", "-o", "NUL", "-w", "%{redirect_url}", LATEST_URL],
+            _ => ["-q", "-sS", "-I", "--max-time", "8", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_URL],
+        },
+        Channel.Nightly => ["-q", "-fsSL", "--max-time", "15", RELEASES_API_URL],
+    }
+}
+
 @derive(Copy)
 pub struct ReleaseVersion {
     pub major: u64
@@ -284,8 +304,8 @@ pub fn update_is_error(status: UpdateStatus) -> bool {
 pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
     match error {
         UpdateError.Unsupported => lang.pick(
-            "A atualização pelo app só funciona no Linux instalado pelo tarball. Baixe em github.com/claudiumio/tsurupdf-blood/releases",
-            "In-app updates only work on a Linux tarball install. Download from github.com/claudiumio/tsurupdf-blood/releases",
+            "A instalação de atualizações pelo app só funciona no Linux instalado pelo tarball. Baixe em github.com/claudiumio/tsurupdf-blood/releases",
+            "Installing updates from the app only works on a Linux tarball install. Download from github.com/claudiumio/tsurupdf-blood/releases",
         ),
         UpdateError.Download => lang.pick("Não foi possível baixar a atualização.", "Could not download the update."),
         UpdateError.Checksum => lang.pick(
