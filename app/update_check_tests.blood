@@ -1,0 +1,83 @@
+namespace tsuro
+
+test "update check arguments follow the OS and channel" {
+    let stable_linux = check_curl_args(Channel.Stable, UpdateOs.Linux)
+    let stable_macos = check_curl_args(Channel.Stable, UpdateOs.MacOs)
+    let stable_windows = check_curl_args(Channel.Stable, UpdateOs.Windows)
+    assert stable_linux.len() == 10u64
+    assert stable_macos.len() == 10u64
+    assert stable_windows.len() == 10u64
+    for i in 0..stable_linux.len() {
+        assert stable_macos[i] == stable_linux[i]
+        if i == 6u64 {
+            assert stable_linux[i] == "/dev/null"
+            assert stable_windows[i] == "NUL"
+        } else {
+            assert stable_windows[i] == stable_linux[i]
+        }
+    }
+    assert stable_windows[8u64] == "%{redirect_url}"
+    assert stable_windows[9u64] == LATEST_URL
+
+    let systems: [UpdateOs] = [UpdateOs.Linux, UpdateOs.MacOs, UpdateOs.Windows]
+    for os in systems {
+        let nightly = check_curl_args(Channel.Nightly, os)
+        assert nightly.len() == 5u64
+        assert nightly[0u64] == "-q"
+        assert nightly[1u64] == "-fsSL"
+        assert nightly[2u64] == "--max-time"
+        assert nightly[3u64] == "15"
+        assert nightly[4u64] == RELEASES_API_URL
+    }
+}
+
+test "an offer on a build that cannot install points to the releases page" {
+    let pt = update_message(UpdateStatus.Available { version: "0.2.0".clone() }, Lang.Pt, false)
+    let en = update_message(UpdateStatus.Available { version: "0.2.0".clone() }, Lang.En, false)
+    assert pt == "Versão 0.2.0 disponível em ${RELEASES_PAGE}"
+    assert en == "Version 0.2.0 is available at ${RELEASES_PAGE}"
+    assert update_message(UpdateStatus.Available { version: "0.2.0".clone() }, Lang.En, true) == "Version 0.2.0 is available."
+}
+
+fn no_curl_patch(root: str) -> std.sys.EnvPatch {
+    try {
+        let patch = std.sys.EnvPatch.new().set("PATH", root.clone())?
+        patch.set("SystemRoot", root.clone())?
+    } catch { _ => std.sys.EnvPatch.new() }
+}
+
+test "a check without curl fails instead of reporting unsupported" {
+    provide { std.sys.Host, tsuro.native.Native } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-no-curl")?
+        defer tmp.close_quiet()
+        provide { std.sys.Env.Overlay(no_curl_patch(tmp.path())) } {
+            let s = bare_screen()
+            s.request_update_check()
+            let job = service_update(mut s, .None)
+            match move job {
+                .Some(child) => child.abort(),
+                .None => (),
+            }
+            assert s.update_status is .Some(.Failed)
+        }
+    }
+}
+
+test "a check on Windows starts the system curl instead of reporting unsupported" {
+    if std.os.target() is .Windows {
+        provide { std.sys.Host, tsuro.native.Native } {
+            let s = bare_screen()
+            s.request_update_check()
+            let job = service_update(mut s, .None)
+            let started = match move job {
+                .Some(child) => {
+                    child.abort()
+                    true
+                },
+                .None => false,
+            }
+            assert started
+            assert s.update_status is .Some(.Checking)
+        }
+    }
+}

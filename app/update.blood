@@ -18,6 +18,43 @@ pub enum Channel {
     Nightly
 }
 
+/// Platform the update check runs on: Windows has no `/dev/null` and no POSIX shell.
+@derive(Copy, Eq)
+pub enum UpdateOs {
+    Linux
+    MacOs
+    Windows
+}
+
+/// Arguments for the update check's `curl` call, per OS and channel. The stable
+/// check discards its headers: `/dev/null` on Linux and macOS, `NUL` on Windows.
+pub fn check_curl_args(channel: Channel, os: UpdateOs) -> Vec<str> {
+    let args = Vec.new<str>()
+    if channel is Channel.Nightly {
+        args.push("-q".clone())
+        args.push("-fsSL".clone())
+        args.push("--max-time".clone())
+        args.push("15".clone())
+        args.push(RELEASES_API_URL.clone())
+        return args
+    }
+    args.push("-q".clone())
+    args.push("-sS".clone())
+    args.push("-I".clone())
+    args.push("--max-time".clone())
+    args.push("8".clone())
+    args.push("-o".clone())
+    if os is UpdateOs.Windows {
+        args.push("NUL".clone())
+    } else {
+        args.push("/dev/null".clone())
+    }
+    args.push("-w".clone())
+    args.push("%{redirect_url}".clone())
+    args.push(LATEST_URL.clone())
+    args
+}
+
 @derive(Copy)
 pub struct ReleaseVersion {
     pub major: u64
@@ -284,8 +321,8 @@ pub fn update_is_error(status: UpdateStatus) -> bool {
 pub fn update_error_message(error: UpdateError, lang: Lang) -> str {
     match error {
         UpdateError.Unsupported => lang.pick(
-            "A atualização pelo app só funciona no Linux instalado pelo tarball. Baixe em github.com/claudiumio/tsurupdf-blood/releases",
-            "In-app updates only work on a Linux tarball install. Download from github.com/claudiumio/tsurupdf-blood/releases",
+            "A instalação de atualizações pelo app só funciona no Linux instalado pelo tarball. Baixe em github.com/claudiumio/tsurupdf-blood/releases",
+            "Installing updates from the app only works on a Linux tarball install. Download from github.com/claudiumio/tsurupdf-blood/releases",
         ),
         UpdateError.Download => lang.pick("Não foi possível baixar a atualização.", "Could not download the update."),
         UpdateError.Checksum => lang.pick(
