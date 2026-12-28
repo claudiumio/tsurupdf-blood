@@ -94,6 +94,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1
 
 ## Commits and PRs
 
-- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description (#issue) (#PR)`, in English or Portuguese (for example `feat(app): add page counter`, `fix(sumi): handle empty xref`).
+- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description (#issue) (#PR)`, always in English (for example `feat(app): add page counter`, `fix(sumi): handle empty xref`).
 - Breaking changes use `!` after the type/scope and a `BREAKING CHANGE:` footer.
 - Keep commits focused and PR titles in the same Conventional Commits format.
+- Write PR titles and descriptions in English only, with no translated section. Say what changed, how it was verified and what is out of scope.
