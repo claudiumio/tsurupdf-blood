@@ -342,8 +342,10 @@ fn ccitt_row_1d(
     columns: u64, mut dst: Vec<u8>,
 ) -> (u64, bool) {
     let total = raw.len() * 8u64
-    loop (pos: u64 = start_pos, a: u64 = 0u64, color: u8 = 0u8) {
-        if a >= columns { break (pos, true) }
+    // A makeup code (64 or more) always needs a terminating code, even when the
+    // row is already full, so `open` keeps the row going until it is read.
+    loop (pos: u64 = start_pos, a: u64 = 0u64, color: u8 = 0u8, open: bool = false) {
+        if a >= columns && !open { break (pos, true) }
         if pos >= total { break (pos, false) }
         let entry = if color == 0u8 {
             white[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
@@ -360,8 +362,9 @@ fn ccitt_row_1d(
             break (pos + entry.len, false)
         }
         if color == 1u8 { ccitt_set_bits(mut dst, a, next) }
-        let next_color = if entry.value < 64i64 { 1u8 - color } else { color }
-        continue(pos + entry.len, next, next_color)
+        let makeup = entry.value >= 64i64
+        let next_color = if makeup { color } else { 1u8 - color }
+        continue(pos + entry.len, next, next_color, makeup)
     }
 }
 
@@ -536,6 +539,8 @@ pub fn ccitt_decode(
                 p.columns, ref_row.view_of(), mut dst,
             )
         }
+        // Not a single code was readable: this is not a partial row.
+        if !full && after == pos { break 0u64 }
         if out.len() + stride > limit { fail .LimitExceeded { what: "stream decoded size" } }
         for i in 0..stride {
             let b = dst[i]

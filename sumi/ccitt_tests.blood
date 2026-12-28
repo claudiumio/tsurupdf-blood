@@ -78,15 +78,15 @@ test "ccitt decodes Group 4 1D and 2D Group 3 vectors" {
     let g3_1d = ccitt_hex_bytes(CCITT_G3_1D_HEX)?
     let g3_2d = ccitt_hex_bytes(CCITT_G3_2D_HEX)?
 
-    let parms = "<< /K -1 /Columns 24 /EndOfLine true /EndOfBlock true >>"
+    let parms = "<< /K -1 /Columns 24 /EndOfLine true /EndOfBlock true /BlackIs1 true >>"
     let got_g4 = ccitt_decode_pdf("/CCITTFaxDecode", parms, g4.view_of(), 1000u64)?
     ccitt_assert_eq(got_g4.view_of(), expected.view_of())
 
-    let parms_1d = "<< /K 0 /Columns 24 /EndOfLine true >>"
+    let parms_1d = "<< /K 0 /Columns 24 /EndOfLine true /BlackIs1 true >>"
     let got_1d = ccitt_decode_pdf("/CCF", parms_1d, g3_1d.view_of(), 1000u64)?
     ccitt_assert_eq(got_1d.view_of(), expected.view_of())
 
-    let parms_2d = "<< /K 4 /Columns 24 /EndOfLine true >>"
+    let parms_2d = "<< /K 4 /Columns 24 /EndOfLine true /BlackIs1 true >>"
     let got_2d = ccitt_decode_pdf("/CCITTFaxDecode", parms_2d, g3_2d.view_of(), 1000u64)?
     ccitt_assert_eq(got_2d.view_of(), expected.view_of())
 }
@@ -135,6 +135,29 @@ test "ccitt honors exact Rows and EncodedByteAlign" {
     assert out.len() == 6u64
     assert out[0] == 0u8 && out[1] == 0u8 && out[2] == 0u8
     assert out[3] == 255u8 && out[4] == 255u8 && out[5] == 255u8
+}
+
+test "ccitt reads the terminating code after a makeup run that fills the row" {
+    // Three 64-pixel 1D rows: white 64+0, white 0 then black 64+0, white 64+0.
+    let raw = [0xD9u8, 0xA9u8, 0xA8u8, 0x1Eu8, 0x1Bu8, 0xECu8, 0xD4u8]
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K 0 /Columns 64 /Rows 3 /BlackIs1 true >>",
+        raw, 1000u64,
+    )?
+    assert out.len() == 24u64
+    for i in 0..24u64 {
+        let want = if i >= 8u64 && i < 16u64 { 255u8 } else { 0u8 }
+        assert out[i] == want
+    }
+}
+
+test "ccitt returns no samples when nothing can be decoded" {
+    // Seven zero bits are not a T.6 mode.
+    let raw = [0x00u8, 0x80u8]
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 >>", raw, 1000u64,
+    )?
+    assert out.len() == 0u64
 }
 
 test "ccitt handles truncated and random data without failing or overrunning" {
