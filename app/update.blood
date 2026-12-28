@@ -28,14 +28,31 @@ pub enum UpdateOs {
 
 /// Arguments for the update check's `curl` call, per OS and channel. The stable
 /// check discards its headers: `/dev/null` on Linux and macOS, `NUL` on Windows.
-pub fn check_curl_args(channel: Channel, os: UpdateOs) -> [str] {
-    match channel {
-        Channel.Stable => match os {
-            UpdateOs.Windows => ["-q", "-sS", "-I", "--max-time", "8", "-o", "NUL", "-w", "%{redirect_url}", LATEST_URL],
-            _ => ["-q", "-sS", "-I", "--max-time", "8", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_URL],
-        },
-        Channel.Nightly => ["-q", "-fsSL", "--max-time", "15", RELEASES_API_URL],
+pub fn check_curl_args(channel: Channel, os: UpdateOs) -> Vec<str> {
+    let args = Vec.new<str>()
+    if channel is Channel.Nightly {
+        args.push("-q".clone())
+        args.push("-fsSL".clone())
+        args.push("--max-time".clone())
+        args.push("15".clone())
+        args.push(RELEASES_API_URL.clone())
+        return args
     }
+    args.push("-q".clone())
+    args.push("-sS".clone())
+    args.push("-I".clone())
+    args.push("--max-time".clone())
+    args.push("8".clone())
+    args.push("-o".clone())
+    if os is UpdateOs.Windows {
+        args.push("NUL".clone())
+    } else {
+        args.push("/dev/null".clone())
+    }
+    args.push("-w".clone())
+    args.push("%{redirect_url}".clone())
+    args.push(LATEST_URL.clone())
+    args
 }
 
 @derive(Copy)
