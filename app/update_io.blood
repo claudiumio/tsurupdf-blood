@@ -212,9 +212,11 @@ pub fn current_update_os() -> UpdateOs {
 /// System32 on Windows, resolved from PATH (`curl`) on Linux and macOS.
 fn curl_program() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.os.target() is .Windows {
-        let root = match std.sys.Env.var("SystemRoot") {
-            .Some(value) => value,
-            .None => std.sys.Env.var("WINDIR") ?? "",
+        let system_root = try { std.os.env("SystemRoot")? } catch { _ => "".clone() }
+        let root = if system_root.is_empty() {
+            try { std.os.env("WINDIR")? } catch { _ => "".clone() }
+        } else {
+            system_root
         }
         if root.is_empty() { return .None }
         let shipped = "${root}\\System32\\curl.exe"
