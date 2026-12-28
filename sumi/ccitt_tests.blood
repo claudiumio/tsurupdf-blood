@@ -238,10 +238,11 @@ test "render skips unsupported JPXDecode image and keeps the rest of the page" {
     assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
 }
 
-// One 1D row of black 24 (0x02 0xE0), followed by three missing rows.
+// One 1D row: white 0 (0x35), black 24 (0x02 0xE0), followed by three missing rows.
 fn ccitt_truncated_image_pdf() -> Vec<u8> {
     let content = "1 0 0 rg 0 0 10 5 re f q 10 0 0 4 0 6 cm /Im1 Do Q"
     let img = Vec.new<u8>()
+    img.push(0x35u8)
     img.push(0x02u8)
     img.push(0xE0u8)
     let out = std.bytes.Bytes.new()

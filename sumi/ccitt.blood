@@ -546,13 +546,16 @@ pub fn ccitt_decode(
         let next_ridx = ridx + 1u64
         if p.rows > 0u64 && next_ridx >= p.rows { break 0u64 }
         if !full { break 0u64 }
-        let mut next = after
+        let next = after
         if p.byte_align && !p.end_of_line {
             next = ((next + 7u64) / 8u64) * 8u64
         }
         continue(next, 0u64, next_ridx, next_dim)
     }
     let blank = if p.black_is1 { 0u8 } else { 255u8 }
-    for _ in out.len()..(target_rows * stride) { out.push(blank) }
+    // Nothing decoded: stay empty so load_image skips the image.
+    if out.len() > 0u64 {
+        while out.len() < target_rows * stride { out.push(blank) }
+    }
     out
 }
