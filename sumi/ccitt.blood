@@ -1,0 +1,603 @@
+namespace sumi
+
+// CCITTFaxDecode for 1-bit image streams (ISO 32000-1 7.4.6, ITU-T T.4 and T.6).
+// Pure bitstream decoder: no I/O, no UI, no svg.
+// Code tables: T.4 Tables 2, 3a, 3b (same as T.6 Tables 2, 3) and T.6 Table 1.
+// EOL, byte alignment and 1D/2D tag handling follow MuPDF's fax filter.
+
+const CCITT_MAX_COLUMNS: u64 = 1_000_000u64
+const CCITT_TABLE_BITS: u64 = 13u64
+const CCITT_TABLE_SIZE: u64 = 8192u64
+const CCITT_MODE_PASS: i64 = -10i64
+const CCITT_MODE_H: i64 = -11i64
+const CCITT_MODE_EXT: i64 = -12i64
+
+@derive(Copy)
+struct CcittCode {
+    run: i64,
+    code: u64,
+    len: u64,
+}
+
+@derive(Copy)
+struct CcittEntry {
+    value: i64,
+    len: u64,
+}
+
+@derive(Copy)
+struct CcittParams {
+    k: i64,
+    columns: u64,
+    rows: u64,
+    black_is1: bool,
+    byte_align: bool,
+    end_of_line: bool,
+    end_of_block: bool,
+}
+
+fn ccitt_empty_table() -> Vec<CcittEntry> {
+    let t = Vec.with_capacity<CcittEntry>(CCITT_TABLE_SIZE)
+    let empty = CcittEntry { value: -1i64, len: 0u64 }
+    for _ in 0..CCITT_TABLE_SIZE { t.push(empty) }
+    t
+}
+
+fn ccitt_put(mut t: Vec<CcittEntry>, code: u64, len: u64, value: i64) {
+    let shift = CCITT_TABLE_BITS - len
+    let base = code << shift
+    let count = 1u64 << shift
+    let entry = CcittEntry { value, len }
+    for i in 0..count { t[base + i] = entry }
+}
+
+fn ccitt_shared_makeup() -> [CcittCode; 13] {
+    [
+        CcittCode { run: 1792i64, code: 0x08u64, len: 11u64 },
+        CcittCode { run: 1856i64, code: 0x0Cu64, len: 11u64 },
+        CcittCode { run: 1920i64, code: 0x0Du64, len: 11u64 },
+        CcittCode { run: 1984i64, code: 0x12u64, len: 12u64 },
+        CcittCode { run: 2048i64, code: 0x13u64, len: 12u64 },
+        CcittCode { run: 2112i64, code: 0x14u64, len: 12u64 },
+        CcittCode { run: 2176i64, code: 0x15u64, len: 12u64 },
+        CcittCode { run: 2240i64, code: 0x16u64, len: 12u64 },
+        CcittCode { run: 2304i64, code: 0x17u64, len: 12u64 },
+        CcittCode { run: 2368i64, code: 0x1Cu64, len: 12u64 },
+        CcittCode { run: 2432i64, code: 0x1Du64, len: 12u64 },
+        CcittCode { run: 2496i64, code: 0x1Eu64, len: 12u64 },
+        CcittCode { run: 2560i64, code: 0x1Fu64, len: 12u64 },
+    ]
+}
+
+fn ccitt_white_table() -> Vec<CcittEntry> {
+    let t = ccitt_empty_table()
+    let term = [
+        CcittCode { run: 0i64, code: 0x35u64, len: 8u64 },
+        CcittCode { run: 1i64, code: 0x07u64, len: 6u64 },
+        CcittCode { run: 2i64, code: 0x07u64, len: 4u64 },
+        CcittCode { run: 3i64, code: 0x08u64, len: 4u64 },
+        CcittCode { run: 4i64, code: 0x0Bu64, len: 4u64 },
+        CcittCode { run: 5i64, code: 0x0Cu64, len: 4u64 },
+        CcittCode { run: 6i64, code: 0x0Eu64, len: 4u64 },
+        CcittCode { run: 7i64, code: 0x0Fu64, len: 4u64 },
+        CcittCode { run: 8i64, code: 0x13u64, len: 5u64 },
+        CcittCode { run: 9i64, code: 0x14u64, len: 5u64 },
+        CcittCode { run: 10i64, code: 0x07u64, len: 5u64 },
+        CcittCode { run: 11i64, code: 0x08u64, len: 5u64 },
+        CcittCode { run: 12i64, code: 0x08u64, len: 6u64 },
+        CcittCode { run: 13i64, code: 0x03u64, len: 6u64 },
+        CcittCode { run: 14i64, code: 0x34u64, len: 6u64 },
+        CcittCode { run: 15i64, code: 0x35u64, len: 6u64 },
+        CcittCode { run: 16i64, code: 0x2Au64, len: 6u64 },
+        CcittCode { run: 17i64, code: 0x2Bu64, len: 6u64 },
+        CcittCode { run: 18i64, code: 0x27u64, len: 7u64 },
+        CcittCode { run: 19i64, code: 0x0Cu64, len: 7u64 },
+        CcittCode { run: 20i64, code: 0x08u64, len: 7u64 },
+        CcittCode { run: 21i64, code: 0x17u64, len: 7u64 },
+        CcittCode { run: 22i64, code: 0x03u64, len: 7u64 },
+        CcittCode { run: 23i64, code: 0x04u64, len: 7u64 },
+        CcittCode { run: 24i64, code: 0x28u64, len: 7u64 },
+        CcittCode { run: 25i64, code: 0x2Bu64, len: 7u64 },
+        CcittCode { run: 26i64, code: 0x13u64, len: 7u64 },
+        CcittCode { run: 27i64, code: 0x24u64, len: 7u64 },
+        CcittCode { run: 28i64, code: 0x18u64, len: 7u64 },
+        CcittCode { run: 29i64, code: 0x02u64, len: 8u64 },
+        CcittCode { run: 30i64, code: 0x03u64, len: 8u64 },
+        CcittCode { run: 31i64, code: 0x1Au64, len: 8u64 },
+        CcittCode { run: 32i64, code: 0x1Bu64, len: 8u64 },
+        CcittCode { run: 33i64, code: 0x12u64, len: 8u64 },
+        CcittCode { run: 34i64, code: 0x13u64, len: 8u64 },
+        CcittCode { run: 35i64, code: 0x14u64, len: 8u64 },
+        CcittCode { run: 36i64, code: 0x15u64, len: 8u64 },
+        CcittCode { run: 37i64, code: 0x16u64, len: 8u64 },
+        CcittCode { run: 38i64, code: 0x17u64, len: 8u64 },
+        CcittCode { run: 39i64, code: 0x28u64, len: 8u64 },
+        CcittCode { run: 40i64, code: 0x29u64, len: 8u64 },
+        CcittCode { run: 41i64, code: 0x2Au64, len: 8u64 },
+        CcittCode { run: 42i64, code: 0x2Bu64, len: 8u64 },
+        CcittCode { run: 43i64, code: 0x2Cu64, len: 8u64 },
+        CcittCode { run: 44i64, code: 0x2Du64, len: 8u64 },
+        CcittCode { run: 45i64, code: 0x04u64, len: 8u64 },
+        CcittCode { run: 46i64, code: 0x05u64, len: 8u64 },
+        CcittCode { run: 47i64, code: 0x0Au64, len: 8u64 },
+        CcittCode { run: 48i64, code: 0x0Bu64, len: 8u64 },
+        CcittCode { run: 49i64, code: 0x52u64, len: 8u64 },
+        CcittCode { run: 50i64, code: 0x53u64, len: 8u64 },
+        CcittCode { run: 51i64, code: 0x54u64, len: 8u64 },
+        CcittCode { run: 52i64, code: 0x55u64, len: 8u64 },
+        CcittCode { run: 53i64, code: 0x24u64, len: 8u64 },
+        CcittCode { run: 54i64, code: 0x25u64, len: 8u64 },
+        CcittCode { run: 55i64, code: 0x58u64, len: 8u64 },
+        CcittCode { run: 56i64, code: 0x59u64, len: 8u64 },
+        CcittCode { run: 57i64, code: 0x5Au64, len: 8u64 },
+        CcittCode { run: 58i64, code: 0x5Bu64, len: 8u64 },
+        CcittCode { run: 59i64, code: 0x4Au64, len: 8u64 },
+        CcittCode { run: 60i64, code: 0x4Bu64, len: 8u64 },
+        CcittCode { run: 61i64, code: 0x32u64, len: 8u64 },
+        CcittCode { run: 62i64, code: 0x33u64, len: 8u64 },
+        CcittCode { run: 63i64, code: 0x34u64, len: 8u64 },
+    ]
+    let makeup = [
+        CcittCode { run: 64i64, code: 0x1Bu64, len: 5u64 },
+        CcittCode { run: 128i64, code: 0x12u64, len: 5u64 },
+        CcittCode { run: 192i64, code: 0x17u64, len: 6u64 },
+        CcittCode { run: 256i64, code: 0x37u64, len: 7u64 },
+        CcittCode { run: 320i64, code: 0x36u64, len: 8u64 },
+        CcittCode { run: 384i64, code: 0x37u64, len: 8u64 },
+        CcittCode { run: 448i64, code: 0x64u64, len: 8u64 },
+        CcittCode { run: 512i64, code: 0x65u64, len: 8u64 },
+        CcittCode { run: 576i64, code: 0x68u64, len: 8u64 },
+        CcittCode { run: 640i64, code: 0x67u64, len: 8u64 },
+        CcittCode { run: 704i64, code: 0xCCu64, len: 9u64 },
+        CcittCode { run: 768i64, code: 0xCDu64, len: 9u64 },
+        CcittCode { run: 832i64, code: 0xD2u64, len: 9u64 },
+        CcittCode { run: 896i64, code: 0xD3u64, len: 9u64 },
+        CcittCode { run: 960i64, code: 0xD4u64, len: 9u64 },
+        CcittCode { run: 1024i64, code: 0xD5u64, len: 9u64 },
+        CcittCode { run: 1088i64, code: 0xD6u64, len: 9u64 },
+        CcittCode { run: 1152i64, code: 0xD7u64, len: 9u64 },
+        CcittCode { run: 1216i64, code: 0xD8u64, len: 9u64 },
+        CcittCode { run: 1280i64, code: 0xD9u64, len: 9u64 },
+        CcittCode { run: 1344i64, code: 0xDAu64, len: 9u64 },
+        CcittCode { run: 1408i64, code: 0xDBu64, len: 9u64 },
+        CcittCode { run: 1472i64, code: 0x98u64, len: 9u64 },
+        CcittCode { run: 1536i64, code: 0x99u64, len: 9u64 },
+        CcittCode { run: 1600i64, code: 0x9Au64, len: 9u64 },
+        CcittCode { run: 1664i64, code: 0x18u64, len: 6u64 },
+        CcittCode { run: 1728i64, code: 0x9Bu64, len: 9u64 },
+    ]
+    for c in term { ccitt_put(mut t, c.code, c.len, c.run) }
+    for c in makeup { ccitt_put(mut t, c.code, c.len, c.run) }
+    for c in ccitt_shared_makeup() { ccitt_put(mut t, c.code, c.len, c.run) }
+    t
+}
+
+fn ccitt_black_table() -> Vec<CcittEntry> {
+    let t = ccitt_empty_table()
+    let term = [
+        CcittCode { run: 0i64, code: 0x37u64, len: 10u64 },
+        CcittCode { run: 1i64, code: 0x02u64, len: 3u64 },
+        CcittCode { run: 2i64, code: 0x03u64, len: 2u64 },
+        CcittCode { run: 3i64, code: 0x02u64, len: 2u64 },
+        CcittCode { run: 4i64, code: 0x03u64, len: 3u64 },
+        CcittCode { run: 5i64, code: 0x03u64, len: 4u64 },
+        CcittCode { run: 6i64, code: 0x02u64, len: 4u64 },
+        CcittCode { run: 7i64, code: 0x03u64, len: 5u64 },
+        CcittCode { run: 8i64, code: 0x05u64, len: 6u64 },
+        CcittCode { run: 9i64, code: 0x04u64, len: 6u64 },
+        CcittCode { run: 10i64, code: 0x04u64, len: 7u64 },
+        CcittCode { run: 11i64, code: 0x05u64, len: 7u64 },
+        CcittCode { run: 12i64, code: 0x07u64, len: 7u64 },
+        CcittCode { run: 13i64, code: 0x04u64, len: 8u64 },
+        CcittCode { run: 14i64, code: 0x07u64, len: 8u64 },
+        CcittCode { run: 15i64, code: 0x18u64, len: 9u64 },
+        CcittCode { run: 16i64, code: 0x17u64, len: 10u64 },
+        CcittCode { run: 17i64, code: 0x18u64, len: 10u64 },
+        CcittCode { run: 18i64, code: 0x08u64, len: 10u64 },
+        CcittCode { run: 19i64, code: 0x67u64, len: 11u64 },
+        CcittCode { run: 20i64, code: 0x68u64, len: 11u64 },
+        CcittCode { run: 21i64, code: 0x6Cu64, len: 11u64 },
+        CcittCode { run: 22i64, code: 0x37u64, len: 11u64 },
+        CcittCode { run: 23i64, code: 0x28u64, len: 11u64 },
+        CcittCode { run: 24i64, code: 0x17u64, len: 11u64 },
+        CcittCode { run: 25i64, code: 0x18u64, len: 11u64 },
+        CcittCode { run: 26i64, code: 0xCAu64, len: 12u64 },
+        CcittCode { run: 27i64, code: 0xCBu64, len: 12u64 },
+        CcittCode { run: 28i64, code: 0xCCu64, len: 12u64 },
+        CcittCode { run: 29i64, code: 0xCDu64, len: 12u64 },
+        CcittCode { run: 30i64, code: 0x68u64, len: 12u64 },
+        CcittCode { run: 31i64, code: 0x69u64, len: 12u64 },
+        CcittCode { run: 32i64, code: 0x6Au64, len: 12u64 },
+        CcittCode { run: 33i64, code: 0x6Bu64, len: 12u64 },
+        CcittCode { run: 34i64, code: 0xD2u64, len: 12u64 },
+        CcittCode { run: 35i64, code: 0xD3u64, len: 12u64 },
+        CcittCode { run: 36i64, code: 0xD4u64, len: 12u64 },
+        CcittCode { run: 37i64, code: 0xD5u64, len: 12u64 },
+        CcittCode { run: 38i64, code: 0xD6u64, len: 12u64 },
+        CcittCode { run: 39i64, code: 0xD7u64, len: 12u64 },
+        CcittCode { run: 40i64, code: 0x6Cu64, len: 12u64 },
+        CcittCode { run: 41i64, code: 0x6Du64, len: 12u64 },
+        CcittCode { run: 42i64, code: 0xDAu64, len: 12u64 },
+        CcittCode { run: 43i64, code: 0xDBu64, len: 12u64 },
+        CcittCode { run: 44i64, code: 0x54u64, len: 12u64 },
+        CcittCode { run: 45i64, code: 0x55u64, len: 12u64 },
+        CcittCode { run: 46i64, code: 0x56u64, len: 12u64 },
+        CcittCode { run: 47i64, code: 0x57u64, len: 12u64 },
+        CcittCode { run: 48i64, code: 0x64u64, len: 12u64 },
+        CcittCode { run: 49i64, code: 0x65u64, len: 12u64 },
+        CcittCode { run: 50i64, code: 0x52u64, len: 12u64 },
+        CcittCode { run: 51i64, code: 0x53u64, len: 12u64 },
+        CcittCode { run: 52i64, code: 0x24u64, len: 12u64 },
+        CcittCode { run: 53i64, code: 0x37u64, len: 12u64 },
+        CcittCode { run: 54i64, code: 0x38u64, len: 12u64 },
+        CcittCode { run: 55i64, code: 0x27u64, len: 12u64 },
+        CcittCode { run: 56i64, code: 0x28u64, len: 12u64 },
+        CcittCode { run: 57i64, code: 0x58u64, len: 12u64 },
+        CcittCode { run: 58i64, code: 0x59u64, len: 12u64 },
+        CcittCode { run: 59i64, code: 0x2Bu64, len: 12u64 },
+        CcittCode { run: 60i64, code: 0x2Cu64, len: 12u64 },
+        CcittCode { run: 61i64, code: 0x5Au64, len: 12u64 },
+        CcittCode { run: 62i64, code: 0x66u64, len: 12u64 },
+        CcittCode { run: 63i64, code: 0x67u64, len: 12u64 },
+    ]
+    let makeup = [
+        CcittCode { run: 64i64, code: 0x0Fu64, len: 10u64 },
+        CcittCode { run: 128i64, code: 0xC8u64, len: 12u64 },
+        CcittCode { run: 192i64, code: 0xC9u64, len: 12u64 },
+        CcittCode { run: 256i64, code: 0x5Bu64, len: 12u64 },
+        CcittCode { run: 320i64, code: 0x33u64, len: 12u64 },
+        CcittCode { run: 384i64, code: 0x34u64, len: 12u64 },
+        CcittCode { run: 448i64, code: 0x35u64, len: 12u64 },
+        CcittCode { run: 512i64, code: 0x6Cu64, len: 13u64 },
+        CcittCode { run: 576i64, code: 0x6Du64, len: 13u64 },
+        CcittCode { run: 640i64, code: 0x4Au64, len: 13u64 },
+        CcittCode { run: 704i64, code: 0x4Bu64, len: 13u64 },
+        CcittCode { run: 768i64, code: 0x4Cu64, len: 13u64 },
+        CcittCode { run: 832i64, code: 0x4Du64, len: 13u64 },
+        CcittCode { run: 896i64, code: 0x72u64, len: 13u64 },
+        CcittCode { run: 960i64, code: 0x73u64, len: 13u64 },
+        CcittCode { run: 1024i64, code: 0x74u64, len: 13u64 },
+        CcittCode { run: 1088i64, code: 0x75u64, len: 13u64 },
+        CcittCode { run: 1152i64, code: 0x76u64, len: 13u64 },
+        CcittCode { run: 1216i64, code: 0x77u64, len: 13u64 },
+        CcittCode { run: 1280i64, code: 0x52u64, len: 13u64 },
+        CcittCode { run: 1344i64, code: 0x53u64, len: 13u64 },
+        CcittCode { run: 1408i64, code: 0x54u64, len: 13u64 },
+        CcittCode { run: 1472i64, code: 0x55u64, len: 13u64 },
+        CcittCode { run: 1536i64, code: 0x5Au64, len: 13u64 },
+        CcittCode { run: 1600i64, code: 0x5Bu64, len: 13u64 },
+        CcittCode { run: 1664i64, code: 0x64u64, len: 13u64 },
+        CcittCode { run: 1728i64, code: 0x65u64, len: 13u64 },
+    ]
+    for c in term { ccitt_put(mut t, c.code, c.len, c.run) }
+    for c in makeup { ccitt_put(mut t, c.code, c.len, c.run) }
+    for c in ccitt_shared_makeup() { ccitt_put(mut t, c.code, c.len, c.run) }
+    t
+}
+
+fn ccitt_mode_table() -> Vec<CcittEntry> {
+    let t = ccitt_empty_table()
+    let modes = [
+        CcittCode { run: CCITT_MODE_PASS, code: 0x1u64, len: 4u64 },
+        CcittCode { run: CCITT_MODE_H, code: 0x1u64, len: 3u64 },
+        CcittCode { run: 0i64, code: 0x1u64, len: 1u64 },
+        CcittCode { run: 1i64, code: 0x3u64, len: 3u64 },
+        CcittCode { run: 2i64, code: 0x3u64, len: 6u64 },
+        CcittCode { run: 3i64, code: 0x3u64, len: 7u64 },
+        CcittCode { run: -1i64, code: 0x2u64, len: 3u64 },
+        CcittCode { run: -2i64, code: 0x2u64, len: 6u64 },
+        CcittCode { run: -3i64, code: 0x2u64, len: 7u64 },
+        CcittCode { run: CCITT_MODE_EXT, code: 0x1u64, len: 7u64 },
+    ]
+    for c in modes { ccitt_put(mut t, c.code, c.len, c.run) }
+    t
+}
+
+// Reads n MSB-first bits from pos, padding past the end with zero bits.
+fn ccitt_peek(raw: [u8], pos: u64, n: u64) -> u64 {
+    let acc = 0u64
+    let total = raw.len() * 8u64
+    for i in 0..n {
+        let p = pos + i
+        let bit = if p < total {
+            (raw[p / 8u64].to_u64() >> (7u64 - p % 8u64)) & 1u64
+        } else { 0u64 }
+        acc = (acc << 1u64) | bit
+    }
+    acc
+}
+
+// Index of the first set bit in a byte at or after from_bit; 8 when none.
+fn ccitt_byte_first_one(byte: u64, from_bit: u64) -> u64 {
+    loop (k: u64 = from_bit) {
+        if k >= 8u64 { break 8u64 }
+        if ((byte >> (7u64 - k)) & 1u64) == 1u64 { break k }
+        continue(k + 1u64)
+    }
+}
+
+// First set bit at or after from, MSB-first; total when only zeros remain.
+// Whole zero bytes are skipped at once so long zero fill costs bytes, not bits.
+fn ccitt_next_one(raw: [u8], from: u64, total: u64) -> u64 {
+    let sb = from / 8u64
+    let first_off = from % 8u64
+    loop (b: u64 = sb, off: u64 = first_off) {
+        if b >= raw.len() { break total }
+        if b * 8u64 + off >= total { break total }
+        let byte = raw[b].to_u64()
+        let masked = byte & (255u64 >> off)
+        if masked != 0u64 {
+            break b * 8u64 + ccitt_byte_first_one(byte, off)
+        }
+        continue(b + 1u64, 0u64)
+    }
+}
+
+fn ccitt_pixel(line: [u8], x: u64) -> u8 {
+    if x >= line.len() * 8u64 { return 0u8 }
+    (line[x / 8u64] >> (7u8 - (x % 8u64).to_u8())) & 1u8
+}
+
+fn ccitt_set_bits(mut line: Vec<u8>, from: u64, to: u64) {
+    let a = if from > to { to } else { from }
+    let b = if to > line.len() * 8u64 { line.len() * 8u64 } else { to }
+    if a >= b { return }
+    for i in a..b {
+        let idx = i / 8u64
+        let mask = 1u8 << (7u8 - (i % 8u64).to_u8())
+        line[idx] = line[idx] | mask
+    }
+}
+
+// First changing element at a position strictly after `start` where the
+// reference line takes color `want` (white = 0, black = 1). At start = 0 the
+// imaginary pixel before the line is white, so a leading black run changes at 0.
+fn ccitt_find_transition(line: [u8], start: u64, columns: u64, want: u8) -> u64 {
+    let from = if start == 0u64 { 0u64 } else { start + 1u64 }
+    loop (i: u64 = from) {
+        if i >= columns { break columns }
+        let prev = if i == 0u64 { 0u8 } else { ccitt_pixel(line, i - 1u64) }
+        let px = ccitt_pixel(line, i)
+        if px != prev && px == want { break i }
+        continue(i + 1u64)
+    }
+}
+
+fn ccitt_row_1d(
+    raw: [u8], start_pos: u64, white: [CcittEntry], black: [CcittEntry],
+    columns: u64, mut dst: Vec<u8>,
+) -> (u64, bool) {
+    let total = raw.len() * 8u64
+    // A makeup code (64 or more) always needs a terminating code, even when the
+    // row is already full, so `open` keeps the row going until it is read.
+    loop (pos: u64 = start_pos, a: u64 = 0u64, color: u8 = 0u8, open: bool = false) {
+        if a >= columns && !open { break (pos, true) }
+        if pos >= total { break (pos, false) }
+        let entry = if color == 0u8 {
+            white[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
+        } else {
+            black[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
+        }
+        if entry.len == 0u64 || entry.value < 0i64 || pos + entry.len > total {
+            break (pos, false)
+        }
+        let run = entry.value.to_u64()
+        let next = a + run
+        if next > columns {
+            if color == 1u8 { ccitt_set_bits(mut dst, a, columns) }
+            break (pos + entry.len, false)
+        }
+        if color == 1u8 { ccitt_set_bits(mut dst, a, next) }
+        let makeup = entry.value >= 64i64
+        let next_color = if makeup { color } else { 1u8 - color }
+        continue(pos + entry.len, next, next_color, makeup)
+    }
+}
+
+fn ccitt_row_2d(
+    raw: [u8], start_pos: u64, modes: [CcittEntry],
+    white: [CcittEntry], black: [CcittEntry],
+    columns: u64, ref_row: [u8], mut dst: Vec<u8>,
+) -> (u64, bool) {
+    let total = raw.len() * 8u64
+    // stage 0 = 2D mode, 1 = horizontal first run, 2 = horizontal second run
+    loop (pos: u64 = start_pos, a: u64 = 0u64, color: u8 = 0u8, stage: u64 = 0u64) {
+        if stage == 0u64 && a >= columns { break (pos, true) }
+        if pos >= total { break (pos, false) }
+        if stage == 1u64 || stage == 2u64 {
+            let entry = if color == 0u8 {
+                white[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
+            } else {
+                black[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
+            }
+            if entry.len == 0u64 || entry.value < 0i64 || pos + entry.len > total {
+                break (pos, false)
+            }
+            let run = entry.value.to_u64()
+            let next = a + run
+            if next > columns {
+                if color == 1u8 { ccitt_set_bits(mut dst, a, columns) }
+                break (pos + entry.len, false)
+            }
+            if color == 1u8 { ccitt_set_bits(mut dst, a, next) }
+            if entry.value < 64i64 {
+                let next_stage = if stage == 1u64 { 2u64 } else { 0u64 }
+                continue(pos + entry.len, next, 1u8 - color, next_stage)
+            }
+            continue(pos + entry.len, next, color, stage)
+        }
+        let entry = modes[ccitt_peek(raw, pos, CCITT_TABLE_BITS)]
+        if entry.len == 0u64 || pos + entry.len > total { break (pos, false) }
+        let next_pos = pos + entry.len
+        if entry.value == CCITT_MODE_PASS {
+            let b1 = ccitt_find_transition(ref_row, a, columns, 1u8 - color)
+            let b2 = if b1 >= columns {
+                columns
+            } else {
+                ccitt_find_transition(ref_row, b1, columns, color)
+            }
+            if color == 1u8 { ccitt_set_bits(mut dst, a, b2) }
+            continue(next_pos, b2, color, 0u64)
+        }
+        if entry.value == CCITT_MODE_H {
+            continue(next_pos, a, color, 1u64)
+        }
+        if entry.value == CCITT_MODE_EXT { break (next_pos, false) }
+        let b1 = ccitt_find_transition(ref_row, a, columns, 1u8 - color)
+        let base = b1.to_i64() + entry.value
+        let a1 = if base < 0i64 { 0i64 } else if base > columns.to_i64() { columns.to_i64() } else { base }
+        if a1 < a.to_i64() { a1 = a.to_i64() }
+        let a1u = a1.to_u64()
+        if color == 1u8 { ccitt_set_bits(mut dst, a, a1u) }
+        continue(next_pos, a1u, 1u8 - color, 0u64)
+    }
+}
+
+fn ccitt_dict_int(
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64,
+) -> i64 fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return def }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Int(v) => v,
+        _ => def,
+    }
+}
+
+fn ccitt_int(
+    data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str, def: i64,
+) -> i64 fails { pdf.Error } {
+    let .Some(pid) = parms_opt else { return def }
+    ccitt_dict_int(data, mut doc, pid, key, def)?
+}
+
+fn ccitt_bool(
+    data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str, def: bool,
+) -> bool fails { pdf.Error } {
+    let .Some(pid) = parms_opt else { return def }
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), pid, key) else { return def }
+    let rid = pdf.resolve_obj(data, mut doc, id)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Bool(v) => v,
+        _ => def,
+    }
+}
+
+fn ccitt_params(data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>) -> CcittParams fails { pdf.Error } {
+    let k = ccitt_int(data, mut doc, parms_opt, "K", 0i64)?
+    let columns = ccitt_int(data, mut doc, parms_opt, "Columns", 1728i64)?
+    let rows = ccitt_int(data, mut doc, parms_opt, "Rows", 0i64)?
+    let black_is1 = ccitt_bool(data, mut doc, parms_opt, "BlackIs1", false)?
+    let byte_align = ccitt_bool(data, mut doc, parms_opt, "EncodedByteAlign", false)?
+    // ISO 32000-1 7.4.6 Table 12 defaults /EndOfLine to false; EOL codes are
+    // accepted opportunistically in every mode regardless of this flag.
+    let end_of_line = ccitt_bool(data, mut doc, parms_opt, "EndOfLine", false)?
+    let end_of_block = ccitt_bool(data, mut doc, parms_opt, "EndOfBlock", true)?
+    CcittParams {
+        k,
+        columns: if columns > 0i64 { columns.to_u64() } else { 0u64 },
+        rows: if rows > 0i64 { rows.to_u64() } else { 0u64 },
+        black_is1,
+        byte_align,
+        end_of_line,
+        end_of_block,
+    }
+}
+
+// Decodes a CCITTFaxDecode stream into 1-bit MSB-first samples, padded to the
+// byte. Internally 1 = black, 0 = white; /BlackIs1 false inverts the output.
+// When this is the final filter, missing rows up to the image /Height are
+// filled with white so a truncated scan still renders the rows it decoded.
+fn ccitt_decode(
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, parms_opt: Option<pdf.ObjId>,
+    raw: [u8], limit: u64, is_last: bool,
+) -> Vec<u8> fails { pdf.Error } {
+    let p = ccitt_params(data, mut doc, parms_opt)?
+    if p.columns == 0u64 || p.columns > CCITT_MAX_COLUMNS {
+        fail .BadDecompress { msg: "CCITTFaxDecode: invalid Columns" }
+    }
+    let stride = (p.columns + 7u64) / 8u64
+    let image_height = if is_last { ccitt_dict_int(data, mut doc, dict, "Height", 0i64)? } else { 0i64 }
+    let target_rows = if image_height > 0i64 { image_height.to_u64() } else { p.rows }
+    if target_rows > limit / stride { fail .LimitExceeded { what: "stream decoded size" } }
+    let white = ccitt_white_table()
+    let black = ccitt_black_table()
+    let modes = ccitt_mode_table()
+    let total = raw.len() * 8u64
+    let out = Vec.new<u8>()
+    let ref_row = Vec.filled(stride, 0u8)
+    let dst = Vec.filled(stride, 0u8)
+    let eob_eols = if p.k < 0i64 { 2u64 } else { 6u64 }
+    let initial_dim = if p.k < 0i64 { 2u64 } else { 1u64 }
+    let mixed = if p.k > 0i64 { p.k.to_u64() } else { 1u64 }
+
+    loop (pos: u64 = 0u64, eolc: u64 = 0u64, ridx: u64 = 0u64, dim: u64 = initial_dim) {
+        // With /EndOfBlock true the terminating marker ends the data and takes
+        // precedence over /Rows (ISO 32000-1 7.4.6 Table 12); /Rows only ends
+        // the image when /EndOfBlock is false.
+        if !p.end_of_block && p.rows > 0u64 && ridx >= p.rows { break 0u64 }
+        if pos >= total { break 0u64 }
+        let w12 = ccitt_peek(raw, pos, 12u64)
+        if w12 == 1u64 {
+            let next = pos + 12u64
+            let next_dim = dim
+            if p.k > 0i64 {
+                if next >= total { break 0u64 }
+                let tag = ccitt_peek(raw, next, 1u64)
+                next_dim = if tag == 1u64 { 1u64 } else { 2u64 }
+                next += 1u64
+            }
+            let ec = eolc + 1u64
+            if p.end_of_block && ec >= eob_eols { break 0u64 }
+            continue(next, ec, ridx, next_dim)
+        }
+        if w12 == 0u64 {
+            // Zero fill before an EOL cannot start any T.4/T.6 code. Jump to
+            // the 12-bit window ending at the next 1 bit, so an EOL marker is
+            // found at any bit alignment without walking the zeros one by one.
+            let q = ccitt_next_one(raw, pos + 12u64, total)
+            if q >= total { break 0u64 }
+            continue(q - 11u64, eolc, ridx, dim)
+        }
+        let next_dim = if p.k > 0i64 && eolc == 0u64 {
+            if ridx % mixed == 0u64 { 1u64 } else { 2u64 }
+        } else {
+            dim
+        }
+        let (after, full) = if next_dim == 1u64 {
+            ccitt_row_1d(raw, pos, white.view_of(), black.view_of(), p.columns, mut dst)
+        } else {
+            ccitt_row_2d(
+                raw, pos, modes.view_of(), white.view_of(), black.view_of(),
+                p.columns, ref_row.view_of(), mut dst,
+            )
+        }
+        // Not a single code was readable: this is not a partial row.
+        if !full && after == pos { break 0u64 }
+        if out.len() + stride > limit { fail .LimitExceeded { what: "stream decoded size" } }
+        for i in 0..stride {
+            let b = dst[i]
+            out.push(if p.black_is1 { b } else { b ^ 255u8 })
+        }
+        ref_row = dst.view_of().to_vec()
+        for i in 0..stride { dst[i] = 0u8 }
+        let next_ridx = ridx + 1u64
+        if !p.end_of_block && p.rows > 0u64 && next_ridx >= p.rows { break 0u64 }
+        if !full { break 0u64 }
+        let next = after
+        if p.byte_align && !p.end_of_line {
+            next = ((next + 7u64) / 8u64) * 8u64
+        }
+        continue(next, 0u64, next_ridx, next_dim)
+    }
+    let blank = if p.black_is1 { 0u8 } else { 255u8 }
+    // Nothing decoded: stay empty so load_image skips the image.
+    if out.len() > 0u64 {
+        let target_len = target_rows * stride
+        if out.len() < target_len {
+            let pad_from = out.len()
+            for _ in pad_from..target_len { out.push(blank) }
+        }
+    }
+    out
+}

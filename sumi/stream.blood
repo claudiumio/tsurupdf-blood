@@ -397,7 +397,8 @@ fn dct_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
 }
 
 fn apply_single(
-    data: [u8], mut doc: pdf.Doc, sp: pdf.ByteSpan, parms_opt: Option<pdf.ObjId>, raw: [u8], limit: u64,
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, sp: pdf.ByteSpan,
+    parms_opt: Option<pdf.ObjId>, raw: [u8], limit: u64, is_last: bool,
 ) -> Vec<u8> fails { pdf.Error } {
     let pool = doc.arena.pool()
     let objstm = doc.objstm_pool.view_of()
@@ -436,6 +437,16 @@ fn apply_single(
         let decoded = dct_decode(raw, limit)?
         if transform is .Some(v) { validate_dct_color_transform(raw, v)? }
         return decoded
+    }
+    if pdf.span_eq(data, pool, objstm, sp, "CCITTFaxDecode") || pdf.span_eq(data, pool, objstm, sp, "CCF") {
+        return ccitt_decode(data, mut doc, dict, parms_opt, raw, limit, is_last)?
+    }
+    // JBIG2Decode and JPXDecode are image-only filters (ISO 32000-1 7.4.8,
+    // 7.4.9). Empty samples make load_image skip the image instead of
+    // aborting the whole page; other errors still propagate.
+    if pdf.span_eq(data, pool, objstm, sp, "JBIG2Decode")
+        || pdf.span_eq(data, pool, objstm, sp, "JPXDecode") {
+        return Vec.new<u8>()
     }
     let name = pdf.span_to_str_lossy(data, pool, objstm, sp)
     fail .Unsupported { what: "stream filter /$name" }
@@ -504,7 +515,7 @@ pub fn decode_stream(
     match pdf.arena_get(doc.arena, fid) {
         .Name(sp) => {
             let parms = parms_at(data, mut doc, parms_opt, 0u64)?
-            apply_single(data, mut doc, sp, parms, raw, limit)?
+            apply_single(data, mut doc, dict, sp, parms, raw, limit, true)?
         },
         .Array { start, len } => {
             let n = len.to_u64()
@@ -518,7 +529,7 @@ pub fn decode_stream(
                     fail .Unsupported { what: "non-name stream filter" }
                 }
                 let parms = parms_at(data, mut doc, parms_opt, i)?
-                cur = apply_single(data, mut doc, sp, parms, cur.view_of(), limit)?
+                cur = apply_single(data, mut doc, dict, sp, parms, cur.view_of(), limit, i == n - 1u64)?
             }
             cur
         },
