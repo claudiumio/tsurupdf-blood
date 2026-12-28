@@ -437,6 +437,16 @@ fn apply_single(
         if transform is .Some(v) { validate_dct_color_transform(raw, v)? }
         return decoded
     }
+    if pdf.span_eq(data, pool, objstm, sp, "CCITTFaxDecode") || pdf.span_eq(data, pool, objstm, sp, "CCF") {
+        return ccitt_decode(data, mut doc, parms_opt, raw, limit)?
+    }
+    // JBIG2Decode and JPXDecode are image-only filters (ISO 32000-1 7.4.8,
+    // 7.4.9). Empty samples make load_image skip the image instead of
+    // aborting the whole page; other errors still propagate.
+    if pdf.span_eq(data, pool, objstm, sp, "JBIG2Decode")
+        || pdf.span_eq(data, pool, objstm, sp, "JPXDecode") {
+        return Vec.new<u8>()
+    }
     let name = pdf.span_to_str_lossy(data, pool, objstm, sp)
     fail .Unsupported { what: "stream filter /$name" }
 }
