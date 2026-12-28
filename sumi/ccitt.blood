@@ -416,7 +416,7 @@ fn ccitt_row_2d(
         if entry.value == CCITT_MODE_EXT { break (next_pos, false) }
         let b1 = ccitt_find_transition(ref_row, a, columns, 1u8 - color)
         let base = b1.to_i64() + entry.value
-        let mut a1 = if base < 0i64 { 0i64 } else if base > columns.to_i64() { columns.to_i64() } else { base }
+        let a1 = if base < 0i64 { 0i64 } else if base > columns.to_i64() { columns.to_i64() } else { base }
         if a1 < a.to_i64() { a1 = a.to_i64() }
         let a1u = a1.to_u64()
         if color == 1u8 { ccitt_set_bits(mut dst, a, a1u) }
@@ -424,17 +424,10 @@ fn ccitt_row_2d(
     }
 }
 
-fn ccitt_param_id(
-    data: [u8], doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str,
-) -> Option<pdf.ObjId> {
-    let .Some(pid) = parms_opt else { return .None }
-    pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), pid, key)
-}
-
-fn ccitt_int(
-    data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str, def: i64,
+fn ccitt_dict_int(
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str, def: i64,
 ) -> i64 fails { pdf.Error } {
-    let .Some(id) = ccitt_param_id(data, doc, parms_opt, key) else { return def }
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return def }
     let rid = pdf.resolve_obj(data, mut doc, id)?
     match pdf.arena_get(doc.arena, rid) {
         .Int(v) => v,
@@ -442,10 +435,18 @@ fn ccitt_int(
     }
 }
 
+fn ccitt_int(
+    data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str, def: i64,
+) -> i64 fails { pdf.Error } {
+    let .Some(pid) = parms_opt else { return def }
+    ccitt_dict_int(data, mut doc, pid, key, def)?
+}
+
 fn ccitt_bool(
     data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, key: str, def: bool,
 ) -> bool fails { pdf.Error } {
-    let .Some(id) = ccitt_param_id(data, doc, parms_opt, key) else { return def }
+    let .Some(pid) = parms_opt else { return def }
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), pid, key) else { return def }
     let rid = pdf.resolve_obj(data, mut doc, id)?
     match pdf.arena_get(doc.arena, rid) {
         .Bool(v) => v,
@@ -476,24 +477,27 @@ fn ccitt_params(data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>) -> C
 
 // Decodes a CCITTFaxDecode stream into 1-bit MSB-first samples, padded to the
 // byte. Internally 1 = black, 0 = white; /BlackIs1 false inverts the output.
+// When this is the final filter, missing rows up to the image /Height are
+// filled with white so a truncated scan still renders the rows it decoded.
 pub fn ccitt_decode(
-    data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>, raw: [u8], limit: u64,
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, parms_opt: Option<pdf.ObjId>,
+    raw: [u8], limit: u64, is_last: bool,
 ) -> Vec<u8> fails { pdf.Error } {
     let p = ccitt_params(data, mut doc, parms_opt)?
     if p.columns == 0u64 || p.columns > CCITT_MAX_COLUMNS {
         fail .BadDecompress { msg: "CCITTFaxDecode: invalid Columns" }
     }
     let stride = (p.columns + 7u64) / 8u64
-    if p.rows > 0u64 && p.rows > limit / stride {
-        fail .LimitExceeded { what: "stream decoded size" }
-    }
+    let image_height = if is_last { ccitt_dict_int(data, mut doc, dict, "Height", 0i64)? } else { 0i64 }
+    let target_rows = if image_height > 0i64 { image_height.to_u64() } else { p.rows }
+    if target_rows > limit / stride { fail .LimitExceeded { what: "stream decoded size" } }
     let white = ccitt_white_table()
     let black = ccitt_black_table()
     let modes = ccitt_mode_table()
     let total = raw.len() * 8u64
     let out = Vec.new<u8>()
-    let mut ref_row = Vec.filled(stride, 0u8)
-    let mut dst = Vec.filled(stride, 0u8)
+    let ref_row = Vec.filled(stride, 0u8)
+    let dst = Vec.filled(stride, 0u8)
     let eob_eols = if p.k < 0i64 { 2u64 } else { 6u64 }
     let initial_dim = if p.k < 0i64 { 2u64 } else { 1u64 }
     let mixed = if p.k > 0i64 { p.k.to_u64() } else { 1u64 }
@@ -503,8 +507,8 @@ pub fn ccitt_decode(
         if pos >= total { break 0u64 }
         let w12 = ccitt_peek(raw, pos, 12u64)
         if w12 == 1u64 {
-            let mut next = pos + 12u64
-            let mut next_dim = dim
+            let next = pos + 12u64
+            let next_dim = dim
             if p.k > 0i64 {
                 if next >= total { break 0u64 }
                 let tag = ccitt_peek(raw, next, 1u64)
@@ -548,5 +552,7 @@ pub fn ccitt_decode(
         }
         continue(next, 0u64, next_ridx, next_dim)
     }
+    let blank = if p.black_is1 { 0u8 } else { 255u8 }
+    for _ in out.len()..(target_rows * stride) { out.push(blank) }
     out
 }

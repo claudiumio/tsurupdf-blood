@@ -237,3 +237,63 @@ test "render skips unsupported JPXDecode image and keeps the rest of the page" {
     let white = rp_pixel(c, 7u64, 5u64)
     assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
 }
+
+// One 1D row of black 24 (0x02 0xE0), followed by three missing rows.
+fn ccitt_truncated_image_pdf() -> Vec<u8> {
+    let content = "1 0 0 rg 0 0 10 5 re f q 10 0 0 4 0 6 cm /Im1 Do Q"
+    let img = Vec.new<u8>()
+    img.push(0x02u8)
+    img.push(0xE0u8)
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_str(content)
+    out.push_str("\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Length ")
+    out.push_u64(img.len())
+    out.push_str(" /Type /XObject /Subtype /Image /Width 24 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns 24 /EncodedByteAlign true /BlackIs1 false >> >>\nstream\n")
+    out.push_bytes(img.view_of())
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+test "render pads missing rows of truncated CCITT image with white" {
+    let data = ccitt_truncated_image_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
+    let decoded = rp_pixel(c, 5u64, 0u64)
+    assert decoded.r == 0u8 && decoded.g == 0u8 && decoded.b == 0u8
+    let padded = rp_pixel(c, 5u64, 3u64)
+    assert padded.r == 255u8 && padded.g == 255u8 && padded.b == 255u8
+    let red = rp_pixel(c, 5u64, 7u64)
+    assert red.r > 200u8 && red.g < 30u8 && red.b < 30u8
+}
