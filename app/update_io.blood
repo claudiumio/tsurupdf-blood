@@ -210,7 +210,7 @@ pub fn current_update_os() -> UpdateOs {
 
 /// Program that runs the update's HTTP calls: the `curl.exe` shipped in
 /// System32 on Windows, resolved from PATH (`curl`) on Linux and macOS.
-fn curl_program() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+fn curl_program() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.os.target() is .Windows {
         let system_root = try { std.os.env("SystemRoot")? } catch { _ => "".clone() }
         let root = if system_root.is_empty() {
@@ -251,7 +251,7 @@ fn spawn_tool(name: str, args: [str]) -> Option<std.sys.IoChild> needs { std.sys
 
 fn start_check(mut s: Screen) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let args = check_curl_args(s.channel(), current_update_os())
-    match spawn_curl(args) {
+    match spawn_curl(args.view_of()) {
         .Some(running) => .Some(running),
         .None => {
             s.finish_update_check(tsuro.native.ReleaseReply.Failed)
