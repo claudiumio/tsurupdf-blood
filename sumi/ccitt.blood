@@ -307,6 +307,32 @@ fn ccitt_peek(raw: [u8], pos: u64, n: u64) -> u64 {
     acc
 }
 
+// Index of the first set bit in a byte at or after from_bit; 8 when none.
+fn ccitt_byte_first_one(byte: u64, from_bit: u64) -> u64 {
+    loop (k: u64 = from_bit) {
+        if k >= 8u64 { break 8u64 }
+        if ((byte >> (7u64 - k)) & 1u64) == 1u64 { break k }
+        continue(k + 1u64)
+    }
+}
+
+// First set bit at or after from, MSB-first; total when only zeros remain.
+// Whole zero bytes are skipped at once so long zero fill costs bytes, not bits.
+fn ccitt_next_one(raw: [u8], from: u64, total: u64) -> u64 {
+    let sb = from / 8u64
+    let first_off = from % 8u64
+    loop (b: u64 = sb, off: u64 = first_off) {
+        if b >= raw.len() { break total }
+        if b * 8u64 + off >= total { break total }
+        let byte = raw[b].to_u64()
+        let masked = byte & (255u64 >> off)
+        if masked != 0u64 {
+            break b * 8u64 + ccitt_byte_first_one(byte, off)
+        }
+        continue(b + 1u64, 0u64)
+    }
+}
+
 fn ccitt_pixel(line: [u8], x: u64) -> u8 {
     if x >= line.len() * 8u64 { return 0u8 }
     (line[x / 8u64] >> (7u8 - (x % 8u64).to_u8())) & 1u8
@@ -482,7 +508,7 @@ fn ccitt_params(data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>) -> C
 // byte. Internally 1 = black, 0 = white; /BlackIs1 false inverts the output.
 // When this is the final filter, missing rows up to the image /Height are
 // filled with white so a truncated scan still renders the rows it decoded.
-pub fn ccitt_decode(
+fn ccitt_decode(
     data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, parms_opt: Option<pdf.ObjId>,
     raw: [u8], limit: u64, is_last: bool,
 ) -> Vec<u8> fails { pdf.Error } {
@@ -526,8 +552,12 @@ pub fn ccitt_decode(
             continue(next, ec, ridx, next_dim)
         }
         if w12 == 0u64 {
-            // Zero fill before an EOL cannot start any T.4/T.6 code.
-            continue(pos + 1u64, eolc, ridx, dim)
+            // Zero fill before an EOL cannot start any T.4/T.6 code. Jump to
+            // the 12-bit window ending at the next 1 bit, so an EOL marker is
+            // found at any bit alignment without walking the zeros one by one.
+            let q = ccitt_next_one(raw, pos + 12u64, total)
+            if q >= total { break 0u64 }
+            continue(q - 11u64, eolc, ridx, dim)
         }
         let next_dim = if p.k > 0i64 && eolc == 0u64 {
             if ridx % mixed == 0u64 { 1u64 } else { 2u64 }
