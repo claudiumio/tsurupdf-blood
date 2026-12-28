@@ -245,6 +245,34 @@ test "ccitt respects output limit and Columns bounds" {
     assert zero
 }
 
+test "ccitt skips a long zero run before an unaligned G4 end marker" {
+    // Eight all-white G4 rows (one V(0) bit each = 0xFF), 4096 zero bytes,
+    // then the two-EOL end marker shifted three bits inside a byte:
+    // 000000000001 000000000001 starting at bit 32779.
+    let payload = Vec.with_capacity<u8>(4101u64)
+    payload.push(0xFFu8)
+    for _ in 0..4096u64 { payload.push(0x00u8) }
+    payload.push(0x00u8)
+    payload.push(0x02u8)
+    payload.push(0x00u8)
+    payload.push(0x20u8)
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 /BlackIs1 true >>",
+        payload.view_of(), 1000u64,
+    )?
+    // All eight rows are kept; none of the zero fill becomes a row.
+    assert out.len() == 24u64
+    for i in 0..24u64 { assert out[i] == 0u8 }
+}
+
+test "ccitt terminates a long all-zero G4 stream with no samples" {
+    let zeros = Vec.filled(262_144u64, 0x00u8)
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 >>", zeros.view_of(), 1000u64,
+    )?
+    assert out.len() == 0u64
+}
+
 fn ccitt_jpx_rect_pdf() -> Vec<u8> {
     let content = "1 0 0 rg 0 0 5 10 re f 10 0 0 10 0 0 cm /Im1 Do"
     let img = "0000"
