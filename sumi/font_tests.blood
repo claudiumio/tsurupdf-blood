@@ -568,3 +568,24 @@ test "CFF built-in Encoding format 1 assigns glyph ids sequentially" {
     assert out[0x44u64] == 4u16
     assert out[0x45u64] == 5u16
 }
+
+test "CFF format 1 encoding does not scan a hostile charset" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(1u8)
+    b.push_byte(255u8)
+    for _ in 0..255u64 {
+        b.push_byte(1u8)
+        b.push_byte(255u8)
+    }
+    let data = b.into_vec()
+    let top = Vec.new<(u16, Vec<f64>)>()
+    let args = Vec.new<f64>()
+    args.push(2.0f64)
+    top.push((16u16, args))
+    let charset = Vec.filled(65535u64, 0u16)
+    let out = cff_encoding(data.view_of(), top, charset)
+    assert out[1u64] == 65025u16
+    assert out[255u64] == 65279u16
+}

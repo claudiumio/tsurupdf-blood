@@ -779,3 +779,20 @@ test "embedded CMap caps and deduplicates codespace ranges" {
     let .Some((sp, _, _, _)) = parse_encoding_cmap(cb.view_of()) else { assert false; return }
     assert sp.len() == 1u64
 }
+
+test "large CMap streams are parsed in one pass" {
+    let cb = std.bytes.Bytes.new()
+    cb.push_str("/WMode 0 def ")
+    for _ in 0..2000u64 { cb.push_str("begincidchar <0001> 5 endcidchar ") }
+    cb.push_str("begincidchar <0002> 9 endcidchar ")
+    let .Some((_, table, _, _)) = parse_encoding_cmap(cb.view_of()) else { assert false; return }
+    assert table[1u64] == 5u32
+    assert table[2u64] == 9u32
+
+    let tu = std.bytes.Bytes.new()
+    for _ in 0..2000u64 { tu.push_str("beginbfchar <41> <0041> endbfchar ") }
+    tu.push_str("beginbfchar <42> <0042> endbfchar ")
+    let map = parse_cmap(tu.view_of(), 256u64)
+    assert map.table[0x41u64] == 65u32
+    assert map.table[0x42u64] == 66u32
+}

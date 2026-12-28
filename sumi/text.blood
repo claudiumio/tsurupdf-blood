@@ -739,19 +739,14 @@ fn parse_cmap(text: [u8], size: u64) -> CMap {
     let max_digits: u64 = if size <= 256u64 { 2u64 } else { 8u64 }
     let writes = 0u64
     let n = text.len()
-    let sentinel = 0xFFFF_FFFFu64
     loop (pos: u64 = 0u64, guard: u64 = 0u64) {
         if pos >= n || guard > 4096u64 { break }
-        let pa = find_bytes(text, pos, b"beginbfchar")
-        let pb = find_bytes(text, pos, b"beginbfrange")
-        if pa.is_none() && pb.is_none() { break }
-        let a = pa ?? sentinel
-        let b = pb ?? sentinel
-        if a <= b {
-            let next = parse_bfchar_block(text, mut map, max_digits, a + 11u64)
+        let .Some((kind, at)) = find_cmap_bf_keyword(text, pos) else { break }
+        if kind == 1u8 {
+            let next = parse_bfchar_block(text, mut map, max_digits, at + 11u64)
             continue(next, guard + 1u64)
         }
-        let next = parse_bfrange_block(text, mut map, max_digits, mut writes, b + 12u64)
+        let next = parse_bfrange_block(text, mut map, max_digits, mut writes, at + 12u64)
         continue(next, guard + 1u64)
     }
     map.sparse = cmap_sparse_finish(map.sparse)
@@ -774,6 +769,29 @@ fn read_cmap_uint(text: [u8], p0: u64) -> Option<(u32, u64)> {
     }
     if digits == 0u64 { return .None }
     .Some((v, end))
+}
+
+// Earliest ToUnicode block keyword at or after `from`, one forward scan that
+// skips PostScript comments as well.
+fn find_cmap_bf_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
+    let n = text.len()
+    loop (i: u64 = from) {
+        if i >= n { break .None }
+        if text[i] == '%' {
+            let q = loop (k: u64 = i + 1u64) {
+                if k >= n { break k }
+                if text[k] == 10u8 || text[k] == 13u8 { break k }
+                continue(k + 1u64)
+            }
+            continue(q)
+        }
+        if i + 11u64 > n { break .None }
+        if text[i] == 'b' {
+            if t1_match(text, i, b"beginbfchar") { break .Some((1u8, i)) }
+            if t1_match(text, i, b"beginbfrange") { break .Some((2u8, i)) }
+        }
+        continue(i + 1u64)
+    }
 }
 
 // Earliest embedded-CMap section keyword at or after `from`, one forward scan
