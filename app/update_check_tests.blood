@@ -39,16 +39,18 @@ test "an offer on a build that cannot install points to the releases page" {
     assert update_message(UpdateStatus.Available { version: "0.2.0".clone() }, Lang.En, true) == "Version 0.2.0 is available."
 }
 
-fn no_curl_patch() -> std.sys.EnvPatch {
+fn no_curl_patch(root: str) -> std.sys.EnvPatch {
     try {
-        let patch = std.sys.EnvPatch.new().set("PATH", "")?
-        patch.set("SystemRoot", "/tsuro-no-system-root")?
+        let patch = std.sys.EnvPatch.new().set("PATH", root.clone())?
+        patch.set("SystemRoot", root.clone())?
     } catch { _ => std.sys.EnvPatch.new() }
 }
 
 test "a check without curl fails instead of reporting unsupported" {
     provide { std.sys.Host, tsuro.native.Native } {
-        provide { std.sys.Env.Overlay(no_curl_patch()) } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-no-curl")?
+        defer tmp.close_quiet()
+        provide { std.sys.Env.Overlay(no_curl_patch(tmp.path())) } {
             let s = bare_screen()
             s.request_update_check()
             let job = service_update(mut s, .None)
