@@ -39,13 +39,16 @@ test "an offer on a build that cannot install points to the releases page" {
     assert update_message(UpdateStatus.Available { version: "0.2.0".clone() }, Lang.En, true) == "Version 0.2.0 is available."
 }
 
-fn empty_path_patch() -> std.sys.EnvPatch {
-    try { std.sys.EnvPatch.new().set("PATH", "")? } catch { _ => std.sys.EnvPatch.new() }
+fn no_curl_patch() -> std.sys.EnvPatch {
+    try {
+        let patch = std.sys.EnvPatch.new().set("PATH", "")?
+        patch.set("SystemRoot", "/tsuro-no-system-root")?
+    } catch { _ => std.sys.EnvPatch.new() }
 }
 
 test "a check without curl fails instead of reporting unsupported" {
     provide { std.sys.Host, tsuro.native.Native } {
-        provide { std.sys.Env.Overlay(empty_path_patch()) } {
+        provide { std.sys.Env.Overlay(no_curl_patch()) } {
             let s = bare_screen()
             s.request_update_check()
             let job = service_update(mut s, .None)
