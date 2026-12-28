@@ -239,6 +239,58 @@ fn ttf_cmap12() -> Vec<u8> {
     cmap.into_vec()
 }
 
+fn ttf_cmap0() -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(262u16)
+    sub.push_u16_be(0u16)
+    for code in 0..256u64 {
+        if code == 0x41u64 {
+            sub.push_byte(1u8)
+        } else if code == 0x42u64 {
+            sub.push_byte(2u8)
+        } else {
+            sub.push_byte(0u8)
+        }
+    }
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(0u16)
+    cmap.push_u32_be(12u32)
+    cmap.push_bytes(sub.view_of())
+    cmap.into_vec()
+}
+
+fn ttf_cmap_symbol() -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    sub.push_u16_be(4u16)
+    sub.push_u16_be(32u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(4u16)
+    sub.push_u16_be(2u16)
+    sub.push_u16_be(1u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(0xF041u16)
+    sub.push_u16_be(0xFFFFu16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(0xF041u16)
+    sub.push_u16_be(0xFFFFu16)
+    sub.push_u16_be(ttf_i16(1 - 0xF041))
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(0u16)
+    sub.push_u16_be(0u16)
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16)
+    cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16)
+    cmap.push_u16_be(0u16)
+    cmap.push_u32_be(12u32)
+    cmap.push_bytes(sub.view_of())
+    cmap.into_vec()
+}
+
 fn ttf_cmap6_direct() -> Vec<u8> {
     let sub = std.bytes.Bytes.new()
     sub.push_u16_be(6u16)
@@ -277,19 +329,27 @@ fn ttf_append(mut out: std.bytes.Bytes, table: Vec<u8>, pad_to: u64) {
 }
 
 fn ttf_font(use12: bool, short_loca: bool) -> Vec<u8> {
-    ttf_font_impl(use12, short_loca, false)
+    let cmap = if use12 { ttf_cmap12() } else { ttf_cmap4() }
+    ttf_font_with_cmap(cmap, short_loca)
 }
 
 fn ttf_font_direct(short_loca: bool) -> Vec<u8> {
-    ttf_font_impl(false, short_loca, true)
+    ttf_font_with_cmap(ttf_cmap6_direct(), short_loca)
 }
 
-fn ttf_font_impl(use12: bool, short_loca: bool, direct: bool) -> Vec<u8> {
+fn ttf_font_cmap0() -> Vec<u8> {
+    ttf_font_with_cmap(ttf_cmap0(), false)
+}
+
+fn ttf_font_symbol() -> Vec<u8> {
+    ttf_font_with_cmap(ttf_cmap_symbol(), false)
+}
+
+fn ttf_font_with_cmap(cmap: Vec<u8>, short_loca: bool) -> Vec<u8> {
     let head = ttf_head(short_loca)
     let hhea = ttf_hhea()
     let maxp = ttf_maxp()
     let hmtx = ttf_hmtx()
-    let cmap = if direct { ttf_cmap6_direct() } else if use12 { ttf_cmap12() } else { ttf_cmap4() }
     let loca = ttf_loca(short_loca)
     let glyf = ttf_glyf()
 
@@ -469,4 +529,63 @@ test "font parses cmap format 6 on a non-Unicode platform" {
     let u4 = ttf_font(false, false)
     let .Some(face4) = Face.parse(u4.view_of()) else { assert false; return }
     assert face4.cmap_is_unicode()
+}
+
+test "font parses cmap format 0 and symbol cmap lookups" {
+    let bytes0 = ttf_font_cmap0()
+    let .Some(face0) = Face.parse(bytes0.view_of()) else { assert false; return }
+    assert !face0.cmap_is_unicode()
+    assert face0.glyph_index(0x41u32) == .Some(1u16)
+    assert face0.glyph_index(0x42u32) == .Some(2u16)
+    assert face0.glyph_index(0x43u32).is_none()
+    let bytes_sym = ttf_font_symbol()
+    let .Some(face_sym) = Face.parse(bytes_sym.view_of()) else { assert false; return }
+    assert !face_sym.cmap_is_unicode()
+    assert face_sym.glyph_index(0x41u32) == .Some(1u16)
+    assert face_sym.glyph_index(0x42u32).is_none()
+}
+
+test "CFF built-in Encoding format 1 assigns glyph ids sequentially" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(1u8)
+    b.push_byte(2u8)
+    b.push_byte(0x41u8)
+    b.push_byte(1u8)
+    b.push_byte(0x43u8)
+    b.push_byte(2u8)
+    let data = b.into_vec()
+    let top = Vec.new<(u16, Vec<f64>)>()
+    let args = Vec.new<f64>()
+    args.push(2.0f64)
+    top.push((16u16, args))
+    let charset = Vec.filled(6u64, 0u16)
+    let out = cff_encoding(data.view_of(), top, charset)
+    assert out[0x41u64] == 1u16
+    assert out[0x42u64] == 2u16
+    assert out[0x43u64] == 3u16
+    assert out[0x44u64] == 4u16
+    assert out[0x45u64] == 5u16
+}
+
+test "CFF format 1 encoding does not scan a hostile charset" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(1u8)
+    b.push_byte(255u8)
+    for _ in 0..255u64 {
+        b.push_byte(1u8)
+        b.push_byte(255u8)
+    }
+    let data = b.into_vec()
+    let top = Vec.new<(u16, Vec<f64>)>()
+    let args = Vec.new<f64>()
+    args.push(2.0f64)
+    top.push((16u16, args))
+    let charset = Vec.filled(65535u64, 0u16)
+    let out = cff_encoding(data.view_of(), top, charset)
+    assert out[1u64] == 65025u16
+    assert out[255u64] == 65279u16
 }

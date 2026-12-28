@@ -15,11 +15,13 @@ pub struct Face {
     priv cmap_off: u64,
     priv cmap_format: u16,
     priv cmap_unicode: bool,
+    priv cmap_symbol: bool,
     priv loca_off: u64,
     priv glyf_off: u64,
     priv glyf_len: u64,
     priv hmtx_off: u64,
     priv cff: Option<CffFont>,
+    priv t1: Option<Type1Font>,
 }
 
 @derive(Copy)
@@ -84,7 +86,7 @@ fn word_at(data: [u8], off: u64) -> Option<u64> {
     .Some(v.to_u64())
 }
 
-fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bool)> {
+fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bool, bool)> {
     if cmap_len < 4u64 { return .None }
     let .Some(num_tables) = u16_at(data, cmap_off + 2u64) else { return .None }
     let rec_end = 4u64 + num_tables.to_u64() * 8u64
@@ -93,6 +95,7 @@ fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bo
     let best_off = 0u64
     let best_fmt = 0u16
     let best_unicode = false
+    let best_symbol = false
     for i in 0..num_tables.to_u64() {
         let rec = cmap_off + 4u64 + i * 8u64
         let .Some(plat) = u16_at(data, rec) else { return .None }
@@ -102,13 +105,14 @@ fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bo
         if rel + 4u64 > cmap_len { continue }
         let sub = cmap_off + rel
         let .Some(fmt) = u16_at(data, sub) else { continue }
-        let fmt_score: u32 = if fmt == 12u16 { 100u32 } else if fmt == 4u16 { 80u32 } else if fmt == 6u16 { 50u32 } else { 0u32 }
+        let fmt_score: u32 = if fmt == 12u16 { 100u32 } else if fmt == 4u16 { 80u32 } else if fmt == 6u16 { 50u32 } else if fmt == 0u16 { 30u32 } else { 0u32 }
         if fmt_score == 0u32 { continue }
-        let min_len: u64 = if fmt == 12u16 { 16u64 } else if fmt == 4u16 { 14u64 } else { 10u64 }
+        let min_len: u64 = if fmt == 12u16 { 16u64 } else if fmt == 4u16 { 14u64 } else if fmt == 6u16 { 10u64 } else { 262u64 }
         if rel + min_len > cmap_len { continue }
         let plat_score: u32 = if plat == 3u16 && enc == 10u16 { 12u32 }
             else if plat == 3u16 && enc == 1u16 { 8u32 }
             else if plat == 0u16 { 4u32 }
+            else if plat == 1u16 && enc == 0u16 { 2u32 }
             else { 0u32 }
         let score = fmt_score + plat_score
         if score > best_score {
@@ -116,10 +120,11 @@ fn select_cmap(data: [u8], cmap_off: u64, cmap_len: u64) -> Option<(u64, u16, bo
             best_off = sub
             best_fmt = fmt
             best_unicode = plat == 0u16 || (plat == 3u16 && (enc == 1u16 || enc == 10u16))
+            best_symbol = plat == 3u16 && enc == 0u16
         }
     }
     if best_score == 0u32 { return .None }
-    .Some((best_off, best_fmt, best_unicode))
+    .Some((best_off, best_fmt, best_unicode, best_symbol))
 }
 
 pub fn Face.parse(data: [u8]) -> Option<Face> {
@@ -161,11 +166,38 @@ fn face_from_cff(data: [u8]) -> Option<Face> {
         cmap_off: 0u64,
         cmap_format: 0u16,
         cmap_unicode: false,
+        cmap_symbol: false,
         loca_off: 0u64,
         glyf_off: 0u64,
         glyf_len: 0u64,
         hmtx_off: 0u64,
         cff: .Some(cff),
+        t1: .None,
+    })
+}
+
+// Simple Type 1 font program (PFB/PFA) embedded as /FontFile.
+fn Face.parse_type1(data: [u8]) -> Option<Face> {
+    let .Some(t1) = Type1Font.parse(data) else { return .None }
+    let num_glyphs = std.num.min(t1.glyphs.len(), 65535u64).to_u16()
+    .Some(Face {
+        data: Vec.new<u8>(),
+        units_per_em: 1000u16,
+        index_to_loc: 0,
+        num_glyphs,
+        num_h_metrics: 0u16,
+        ascender: 800,
+        descender: -200,
+        cmap_off: 0u64,
+        cmap_format: 0u16,
+        cmap_unicode: false,
+        cmap_symbol: false,
+        loca_off: 0u64,
+        glyf_off: 0u64,
+        glyf_len: 0u64,
+        hmtx_off: 0u64,
+        cff: .None,
+        t1: .Some(t1),
     })
 }
 
@@ -229,10 +261,10 @@ fn parse_sfnt(data: [u8], require_cmap: bool) -> Option<Face> {
 
     let selected = match cmap_range {
         .Some((cmap, cmap_len)) => select_cmap(data, cmap, cmap_len),
-        .None => Option<(u64, u16, bool)>.None,
+        .None => Option<(u64, u16, bool, bool)>.None,
     }
     if require_cmap && selected.is_none() { return .None }
-    let (cmap_sub, cmap_fmt, cmap_unicode) = selected ?? (0u64, 0u16, false)
+    let (cmap_sub, cmap_fmt, cmap_unicode, cmap_symbol) = selected ?? (0u64, 0u16, false, false)
 
     .Some(Face {
         data: data.to_vec(),
@@ -245,11 +277,13 @@ fn parse_sfnt(data: [u8], require_cmap: bool) -> Option<Face> {
         cmap_off: cmap_sub,
         cmap_format: cmap_fmt,
         cmap_unicode,
+        cmap_symbol,
         loca_off: loca,
         glyf_off: glyf,
         glyf_len,
         hmtx_off: hmtx,
         cff: .None,
+        t1: .None,
     })
 }
 
@@ -267,6 +301,42 @@ pub fn Face.cmap_is_unicode(f: Face) -> bool { f.cmap_unicode }
 fn Face.cid_to_gid(f: Face) -> Vec<u16> {
     if f.cff is .Some(cff) { return cff_cid_to_gid(cff) }
     Vec.new<u16>()
+}
+
+// Glyph name from a simple Type 1 or CFF font program, for /Encoding and
+// Encoding-name code resolution.
+fn Face.glyph_name(f: Face, gid: u16) -> Option<str> {
+    let g = gid.to_u64()
+    if f.t1 is .Some(t1) {
+        if g < t1.names.len() { return .Some(t1.names[g].clone()) }
+        return .None
+    }
+    if f.cff is .Some(cff) {
+        if cff.cid_keyed || g >= cff.charset.len() { return .None }
+        return cff_string_name(cff, cff.charset[g])
+    }
+    .None
+}
+
+fn Face.simple_program(f: Face) -> bool {
+    if f.t1.is_some() { return true }
+    if f.cff is .Some(cff) { return !cff.cid_keyed }
+    false
+}
+
+// Built-in Encoding of a simple font program: 256 code -> gid, zeros where
+// the program has no explicit encoding or the code maps to .notdef.
+fn Face.code_gids(f: Face) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    if f.t1 is .Some(t1) {
+        for i in 0..t1.enc_gids.len() { out.push(t1.enc_gids[i]) }
+        return out
+    }
+    if f.cff is .Some(cff) {
+        if cff.cid_keyed { return out }
+        for i in 0..cff.enc_gids.len() { out.push(cff.enc_gids[i]) }
+    }
+    out
 }
 
 fn cmap4_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
@@ -350,11 +420,30 @@ fn cmap6_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
     .Some(gid)
 }
 
+fn cmap0_lookup(data: [u8], off: u64, cp: u32) -> Option<u16> {
+    if cp >= 256u32 { return .None }
+    let .Some(len) = u16_at(data, off + 2u64) else { return .None }
+    if len < 262u16 || off + 262u64 > data.len() { return .None }
+    let .Some(g) = u8_at(data, off + 6u64 + cp.to_u64()) else { return .None }
+    if g == 0u8 { return .None }
+    .Some(g.to_u16())
+}
+
+fn cmap_lookup_format(data: [u8], fmt: u16, off: u64, cp: u32) -> Option<u16> {
+    if fmt == 0u16 { return cmap0_lookup(data, off, cp) }
+    if fmt == 4u16 { return cmap4_lookup(data, off, cp) }
+    if fmt == 12u16 { return cmap12_lookup(data, off, cp) }
+    if fmt == 6u16 { return cmap6_lookup(data, off, cp) }
+    .None
+}
+
 pub fn Face.glyph_index(f: Face, cp: u32) -> Option<u16> {
     let data = f.data.view_of()
-    if f.cmap_format == 4u16 { return cmap4_lookup(data, f.cmap_off, cp) }
-    if f.cmap_format == 12u16 { return cmap12_lookup(data, f.cmap_off, cp) }
-    if f.cmap_format == 6u16 { return cmap6_lookup(data, f.cmap_off, cp) }
+    let direct = cmap_lookup_format(data, f.cmap_format, f.cmap_off, cp)
+    if direct is .Some(g) { return .Some(g) }
+    if f.cmap_symbol {
+        return cmap_lookup_format(data, f.cmap_format, f.cmap_off, cp | 0xF000u32)
+    }
     .None
 }
 
@@ -660,6 +749,7 @@ fn append_glyph(
 
 pub fn Face.outline(f: Face, gid: u16) -> Vec<PathSeg> {
     let out = Vec.new<PathSeg>()
+    if f.t1 is .Some(t1) { return type1_outline(t1, gid) }
     if f.cff is .Some(cff) { return cff_outline(cff, gid) }
     let _ = append_glyph(f, f.data.view_of(), gid, Matrix.identity(), 0u64, mut out)
     out

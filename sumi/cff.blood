@@ -14,7 +14,107 @@ struct CffFont {
     fd_of: Vec<u8>,
     // gid -> SID, or CID when cid_keyed.
     charset: Vec<u16>,
+    // Custom strings INDEX ranges beyond the 391 standard strings.
+    strings: Vec<(u64, u64)>,
+    // Built-in Encoding code -> gid; empty when Standard/Expert or CID-keyed.
+    enc_gids: Vec<u16>,
     cid_keyed: bool,
+}
+
+const CFF_STD_STRINGS: [str; 391] = [
+    ".notdef", "space", "exclam", "quotedbl", "numbersign", "dollar", "percent", "ampersand",
+    "quoteright", "parenleft", "parenright", "asterisk", "plus", "comma", "hyphen", "period",
+    "slash", "zero", "one", "two", "three", "four", "five", "six",
+    "seven", "eight", "nine", "colon", "semicolon", "less", "equal", "greater",
+    "question", "at", "A", "B", "C", "D", "E", "F",
+    "G", "H", "I", "J", "K", "L", "M", "N",
+    "O", "P", "Q", "R", "S", "T", "U", "V",
+    "W", "X", "Y", "Z", "bracketleft", "backslash", "bracketright", "asciicircum",
+    "underscore", "quoteleft", "a", "b", "c", "d", "e", "f",
+    "g", "h", "i", "j", "k", "l", "m", "n",
+    "o", "p", "q", "r", "s", "t", "u", "v",
+    "w", "x", "y", "z", "braceleft", "bar", "braceright", "asciitilde",
+    "exclamdown", "cent", "sterling", "fraction", "yen", "florin", "section", "currency",
+    "quotesingle", "quotedblleft", "guillemotleft", "guilsinglleft", "guilsinglright", "fi", "fl", "endash",
+    "dagger", "daggerdbl", "periodcentered", "paragraph", "bullet", "quotesinglbase", "quotedblbase", "quotedblright",
+    "guillemotright", "ellipsis", "perthousand", "questiondown", "grave", "acute", "circumflex", "tilde",
+    "macron", "breve", "dotaccent", "dieresis", "ring", "cedilla", "hungarumlaut", "ogonek",
+    "caron", "emdash", "AE", "ordfeminine", "Lslash", "Oslash", "OE", "ordmasculine",
+    "ae", "dotlessi", "lslash", "oslash", "oe", "germandbls", "onesuperior", "logicalnot",
+    "mu", "trademark", "Eth", "onehalf", "plusminus", "Thorn", "onequarter", "divide",
+    "brokenbar", "degree", "thorn", "threequarters", "twosuperior", "registered", "minus", "eth",
+    "multiply", "threesuperior", "copyright", "Aacute", "Acircumflex", "Adieresis", "Agrave", "Aring",
+    "Atilde", "Ccedilla", "Eacute", "Ecircumflex", "Edieresis", "Egrave", "Iacute", "Icircumflex",
+    "Idieresis", "Igrave", "Ntilde", "Oacute", "Ocircumflex", "Odieresis", "Ograve", "Otilde",
+    "Scaron", "Uacute", "Ucircumflex", "Udieresis", "Ugrave", "Yacute", "Ydieresis", "Zcaron",
+    "aacute", "acircumflex", "adieresis", "agrave", "aring", "atilde", "ccedilla", "eacute",
+    "ecircumflex", "edieresis", "egrave", "iacute", "icircumflex", "idieresis", "igrave", "ntilde",
+    "oacute", "ocircumflex", "odieresis", "ograve", "otilde", "scaron", "uacute", "ucircumflex",
+    "udieresis", "ugrave", "yacute", "ydieresis", "zcaron", "exclamsmall", "Hungarumlautsmall", "dollaroldstyle",
+    "dollarsuperior", "ampersandsmall", "Acutesmall", "parenleftsuperior", "parenrightsuperior", "twodotenleader", "onedotenleader", "zerooldstyle",
+    "oneoldstyle", "twooldstyle", "threeoldstyle", "fouroldstyle", "fiveoldstyle", "sixoldstyle", "sevenoldstyle", "eightoldstyle",
+    "nineoldstyle", "commasuperior", "threequartersemdash", "periodsuperior", "questionsmall", "asuperior", "bsuperior", "centsuperior",
+    "dsuperior", "esuperior", "isuperior", "lsuperior", "msuperior", "nsuperior", "osuperior", "rsuperior",
+    "ssuperior", "tsuperior", "ff", "ffi", "ffl", "parenleftinferior", "parenrightinferior", "Circumflexsmall",
+    "hyphensuperior", "Gravesmall", "Asmall", "Bsmall", "Csmall", "Dsmall", "Esmall", "Fsmall",
+    "Gsmall", "Hsmall", "Ismall", "Jsmall", "Ksmall", "Lsmall", "Msmall", "Nsmall",
+    "Osmall", "Psmall", "Qsmall", "Rsmall", "Ssmall", "Tsmall", "Usmall", "Vsmall",
+    "Wsmall", "Xsmall", "Ysmall", "Zsmall", "colonmonetary", "onefitted", "rupiah", "Tildesmall",
+    "exclamdownsmall", "centoldstyle", "Lslashsmall", "Scaronsmall", "Zcaronsmall", "Dieresissmall", "Brevesmall", "Caronsmall",
+    "Dotaccentsmall", "Macronsmall", "figuredash", "hypheninferior", "Ogoneksmall", "Ringsmall", "Cedillasmall", "questiondownsmall",
+    "oneeighth", "threeeighths", "fiveeighths", "seveneighths", "onethird", "twothirds", "zerosuperior", "foursuperior",
+    "fivesuperior", "sixsuperior", "sevensuperior", "eightsuperior", "ninesuperior", "zeroinferior", "oneinferior", "twoinferior",
+    "threeinferior", "fourinferior", "fiveinferior", "sixinferior", "seveninferior", "eightinferior", "nineinferior", "centinferior",
+    "dollarinferior", "periodinferior", "commainferior", "Agravesmall", "Aacutesmall", "Acircumflexsmall", "Atildesmall", "Adieresissmall",
+    "Aringsmall", "AEsmall", "Ccedillasmall", "Egravesmall", "Eacutesmall", "Ecircumflexsmall", "Edieresissmall", "Igravesmall",
+    "Iacutesmall", "Icircumflexsmall", "Idieresissmall", "Ethsmall", "Ntildesmall", "Ogravesmall", "Oacutesmall", "Ocircumflexsmall",
+    "Otildesmall", "Odieresissmall", "OEsmall", "Oslashsmall", "Ugravesmall", "Uacutesmall", "Ucircumflexsmall", "Udieresissmall",
+    "Yacutesmall", "Thornsmall", "Ydieresissmall", "001.000", "001.001", "001.002", "001.003", "Black",
+    "Bold", "Book", "Light", "Medium", "Regular", "Roman", "Semibold",
+]
+
+
+fn cff_string_name(font: CffFont, sid: u16) -> Option<str> {
+    let s = sid.to_u64()
+    if s < 391u64 { return .Some(CFF_STD_STRINGS[s]) }
+    let idx = s - 391u64
+    if idx >= font.strings.len() { return .None }
+    let r = font.strings[idx]
+    .Some(std.text.from_utf8_lossy(font.data.view_of()[r.0..r.1]))
+}
+
+// Built-in Encoding (top DICT op 16) -> code -> gid. CFF encodings assign
+// glyph ids sequentially in encounter order; they do not name SIDs.
+fn cff_encoding(data: [u8], top: Vec<(u16, Vec<f64>)>, charset: Vec<u16>) -> Vec<u16> {
+    let out = Vec.filled(256u64, 0u16)
+    let .Some(off) = cff_offset(top, 16u16, 0u64) else { return out }
+    // shortcut: ExpertEncoding (1) and supplemental overlays are not decoded; upgrade if a Type1C font uses them.
+    if off <= 1u64 { return out }
+    let .Some(raw_format) = u8_at(data, off) else { return out }
+    let format = raw_format & 0x7Fu8
+    let glyphs = charset.len()
+    let gid = 1u64
+    if format == 0u8 {
+        let .Some(n) = u8_at(data, off + 1u64) else { return out }
+        for i in 0..n.to_u64() {
+            let .Some(code) = u8_at(data, off + 2u64 + i) else { break }
+            if gid < glyphs { out[code.to_u64()] = gid.to_u16() }
+            gid = gid + 1u64
+        }
+    } else if format == 1u8 {
+        let .Some(nr) = u8_at(data, off + 1u64) else { return out }
+        let p = off + 2u64
+        for r in 0..nr.to_u64() {
+            let .Some(first) = u8_at(data, p + r * 2u64) else { break }
+            let .Some(left) = u8_at(data, p + r * 2u64 + 1u64) else { break }
+            for k in 0..(left.to_u64() + 1u64) {
+                let code = first.to_u64() + k
+                if code < 256u64 && gid < glyphs { out[code] = gid.to_u16() }
+                gid = gid + 1u64
+            }
+        }
+    }
+    out
 }
 
 const CFF_MAX_DEPTH: u64 = 10u64
@@ -238,7 +338,7 @@ pub fn CffFont.parse(data: [u8]) -> Option<CffFont> {
     if major != 1u8 { return .None }
     let .Some((_, names_end)) = cff_index(data, header.to_u64()) else { return .None }
     let .Some((tops, tops_end)) = cff_index(data, names_end) else { return .None }
-    let .Some((_, strings_end)) = cff_index(data, tops_end) else { return .None }
+    let .Some((strings, strings_end)) = cff_index(data, tops_end) else { return .None }
     let .Some((gsubrs, _)) = cff_index(data, strings_end) else { return .None }
     if tops.is_empty() { return .None }
     let top = cff_dict(data, tops[0u64].0, tops[0u64].1)
@@ -249,6 +349,7 @@ pub fn CffFont.parse(data: [u8]) -> Option<CffFont> {
     let charset = cff_charset(data, cff_offset(top, 15u16, 0u64) ?? 0u64, glyphs)
 
     let cid_keyed = cff_arg(top, 1230u16, 0u64).is_some()
+    let enc_gids = if cid_keyed { Vec.new<u16>() } else { cff_encoding(data, top, charset) }
     let top_matrix = cff_matrix(top)
     let per_mille = Matrix { a: 0.001, b: 0.0, c: 0.0, d: 0.001, e: 0.0, f: 0.0 }
     let to_1000 = Matrix { a: 1000.0, b: 0.0, c: 0.0, d: 1000.0, e: 0.0, f: 0.0 }
@@ -284,6 +385,8 @@ pub fn CffFont.parse(data: [u8]) -> Option<CffFont> {
         matrices,
         fd_of,
         charset,
+        strings,
+        enc_gids,
         cid_keyed,
     })
 }

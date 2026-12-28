@@ -1,0 +1,581 @@
+namespace sumi
+
+// Type 1 font programs (PFB/PFA): eexec decryption, glyph names, the built-in
+// Encoding array and the Type 1 charstring interpreter. Outlines come out in
+// 1000 units per em (FontMatrix scaled by 1000).
+
+struct Type1Font {
+    data: Vec<u8>,
+    glyphs: Vec<(u64, u64)>,
+    subrs: Vec<Option<(u64, u64)>>,
+    enc_gids: Vec<u16>,
+    names: Vec<str>,
+    matrix: Matrix,
+}
+
+fn t1_is_ws(b: u8) -> bool {
+    b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8
+}
+
+fn t1_match(data: [u8], p: u64, word: [u8]) -> bool {
+    if p > data.len() || word.len() > data.len() - p { return false }
+    for k in 0..word.len() {
+        if data[p + k] != word[k] { return false }
+    }
+    true
+}
+
+fn t1_read_int(data: [u8], p0: u64) -> Option<(i64, u64)> {
+    let n = data.len()
+    let p = skip_ws_bytes(data, p0)
+    if p >= n { return .None }
+    let sign: i64 = if data[p] == '-' { p = p + 1u64; -1i64 } else if data[p] == '+' { p = p + 1u64; 1i64 } else { 1i64 }
+    let v: i64 = 0i64
+    let digits: u64 = 0u64
+    let end = loop (q: u64 = p) {
+        if q >= n { break q }
+        let b = data[q]
+        if b < '0' || b > '9' { break q }
+        if v < 1000000000i64 { v = v * 10i64 + (b - '0').to_i64() }
+        digits = digits + 1u64
+        continue(q + 1u64)
+    }
+    if digits == 0u64 { return .None }
+    .Some((sign * v, end))
+}
+
+fn t1_read_f32(data: [u8], p0: u64) -> Option<(f32, u64)> {
+    let n = data.len()
+    let p = skip_ws_bytes(data, p0)
+    if p >= n { return .None }
+    let neg = if data[p] == '-' { p = p + 1u64; true } else if data[p] == '+' { p = p + 1u64; false } else { false }
+    let mant: f64 = 0.0f64
+    let frac: f64 = 1.0f64
+    let in_frac = false
+    let digits: u64 = 0u64
+    let end = loop (q: u64 = p) {
+        if q >= n { break q }
+        let b = data[q]
+        if b == '.' && !in_frac {
+            in_frac = true
+            continue(q + 1u64)
+        }
+        if b < '0' || b > '9' { break q }
+        digits = digits + 1u64
+        if in_frac {
+            frac = frac * 10.0f64
+            mant = mant + (b - '0').to_f64() / frac
+        } else {
+            mant = mant * 10.0f64 + (b - '0').to_f64()
+        }
+        continue(q + 1u64)
+    }
+    if digits == 0u64 { return .None }
+    let v = if neg { 0.0f64 - mant } else { mant }
+    .Some((v.to_f32(), end))
+}
+
+fn t1_header_matrix(header: [u8]) -> Matrix {
+    let default_m = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    let .Some(pos) = find_bytes(header, 0u64, b"/FontMatrix") else { return default_m }
+    let p = skip_ws_bytes(header, pos + 11u64)
+    if p >= header.len() || header[p] != '[' { return default_m }
+    let vals = Vec.new<f32>()
+    let _ = loop (at: u64 = p + 1u64, count: u64 = 0u64) {
+        if count >= 6u64 { break 0u64 }
+        let t = skip_ws_bytes(header, at)
+        if t >= header.len() || header[t] == ']' { break 0u64 }
+        let .Some((v, next)) = t1_read_f32(header, t) else { break 0u64 }
+        vals.push(v)
+        continue(next, count + 1u64)
+    }
+    if vals.len() < 6u64 { return default_m }
+    Matrix {
+        a: vals[0u64] * 1000.0,
+        b: vals[1u64] * 1000.0,
+        c: vals[2u64] * 1000.0,
+        d: vals[3u64] * 1000.0,
+        e: vals[4u64] * 1000.0,
+        f: vals[5u64] * 1000.0,
+    }
+}
+
+fn t1_header_encoding(header: [u8]) -> Vec<(i64, str)> {
+    let out = Vec.new<(i64, str)>()
+    let .Some(start) = find_bytes(header, 0u64, b"/Encoding") else { return out }
+    let _ = loop (p: u64 = start, guard: u64 = 0u64) {
+        if p >= header.len() || guard >= 1024u64 { break 0u64 }
+        let .Some(q) = find_bytes(header, p, b"dup") else { break 0u64 }
+        let a = skip_ws_bytes(header, q + 3u64)
+        if a >= header.len() { break 0u64 }
+        let .Some((code, b)) = t1_read_int(header, a) else { continue(q + 3u64, guard + 1u64) }
+        let c = skip_ws_bytes(header, b)
+        if c >= header.len() || header[c] != '/' { continue(q + 3u64, guard + 1u64) }
+        let d = c + 1u64
+        let e = loop (k: u64 = d) {
+            if k >= header.len() || t1_is_ws(header[k]) { break k }
+            continue(k + 1u64)
+        }
+        let f = skip_ws_bytes(header, e)
+        if t1_match(header, f, b"put") {
+            let nm = std.text.from_utf8_lossy(header[d..e])
+            out.push((code, nm))
+        }
+        continue(q + 3u64, guard + 1u64)
+    }
+    out
+}
+
+fn t1_decode_hex_payload(payload: [u8]) -> Option<Vec<u8>> {
+    let out = Vec.new<u8>()
+    let hi: i64 = -1i64
+    let digits = 0u64
+    for i in 0..payload.len() {
+        let b = payload[i]
+        if t1_is_ws(b) { continue }
+        let .Some(d) = hex_digit_u32(b) else { break }
+        digits = digits + 1u64
+        if hi < 0i64 {
+            hi = d.to_i64()
+        } else {
+            out.push((hi.to_u32() * 16u32 + d).to_u8())
+            hi = -1i64
+        }
+    }
+    if digits < 32u64 || out.is_empty() { return .None }
+    .Some(out)
+}
+
+fn t1_pfa_parts(data: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let .Some(pos) = find_bytes(data, 0u64, b"eexec") else { return .None }
+    let hend = pos + 5u64
+    let header = Vec.new<u8>()
+    for i in 0..std.num.min(hend, data.len()) { header.push(data[i]) }
+    let start = if hend < data.len() && t1_is_ws(data[hend]) {
+        if data[hend] == 13u8 && hend + 1u64 < data.len() && data[hend + 1u64] == 10u8 { hend + 2u64 } else { hend + 1u64 }
+    } else {
+        hend
+    }
+    let payload = Vec.new<u8>()
+    for i in start..data.len() { payload.push(data[i]) }
+    if t1_decode_hex_payload(payload.view_of()) is .Some(decoded) {
+        return .Some((header, decoded))
+    }
+    .Some((header, payload))
+}
+
+fn t1_parts(data: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if data.len() >= 2u64 && data[0] == 0x80u8 && data[1] == 0x01u8 {
+        let ascii = Vec.new<u8>()
+        let binary = Vec.new<u8>()
+        let _ = loop (pos: u64 = 0u64, guard: u64 = 0u64) {
+            if guard >= 1024u64 || pos + 2u64 > data.len() { break 0u64 }
+            if data[pos] != 0x80u8 { break 0u64 }
+            let kind = data[pos + 1u64]
+            if kind == 3u8 { break 0u64 }
+            if pos + 6u64 > data.len() { break 0u64 }
+            let len = data[pos + 2u64].to_u64()
+                | (data[pos + 3u64].to_u64() << 8u64)
+                | (data[pos + 4u64].to_u64() << 16u64)
+                | (data[pos + 5u64].to_u64() << 24u64)
+            if pos + 6u64 + len > data.len() { break 0u64 }
+            for i in 0..len {
+                if kind == 1u8 { ascii.push(data[pos + 6u64 + i]) }
+                else if kind == 2u8 { binary.push(data[pos + 6u64 + i]) }
+            }
+            continue(pos + 6u64 + len, guard + 1u64)
+        }
+        if binary.len() > 0u64 { return .Some((ascii, binary)) }
+        return t1_pfa_parts(ascii.view_of())
+    }
+    t1_pfa_parts(data)
+}
+
+fn t1_decrypt(data: [u8], start: u64, end: u64, seed: u32, skip: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let r = seed
+    let count = 0u64
+    let stop = std.num.min(end, data.len())
+    if start >= stop { return out }
+    for i in start..stop {
+        let x = data[i].to_u32()
+        let p = (x ^ (r >> 8u32)) & 0xFFu32
+        r = ((x + r) * 52845u32 + 22719u32) & 0xFFFFu32
+        if count >= skip { out.push(p.to_u8()) }
+        count = count + 1u64
+    }
+    out
+}
+
+// /lenIV < 0 keeps charstrings in plain text; otherwise decrypt and drop lenIV prefixes.
+fn t1_char_plain(data: [u8], start: u64, end: u64, len_iv: i64) -> Vec<u8> {
+    let stop = std.num.min(end, data.len())
+    let out = Vec.new<u8>()
+    if len_iv < 0i64 {
+        if start >= stop { return out }
+        for i in start..stop { out.push(data[i]) }
+        return out
+    }
+    t1_decrypt(data, start, stop, 4330u32, len_iv.to_u64())
+}
+
+fn t1_len_iv(text: [u8]) -> i64 {
+    let .Some(pos) = find_bytes(text, 0u64, b"/lenIV") else { return 4i64 }
+    let .Some((v, _)) = t1_read_int(text, pos + 6u64) else { return 4i64 }
+    if v < -1i64 || v > 32i64 { return 4i64 }
+    v
+}
+
+fn t1_skip_one_ws(data: [u8], p: u64) -> u64 {
+    if p < data.len() && t1_is_ws(data[p]) {
+        if data[p] == 13u8 && p + 1u64 < data.len() && data[p + 1u64] == 10u8 { return p + 2u64 }
+        return p + 1u64
+    }
+    p
+}
+
+fn t1_rd_start(data: [u8], p0: u64) -> Option<(u64, u64)> {
+    let .Some((len_i, p1)) = t1_read_int(data, p0) else { return .None }
+    if len_i < 0i64 { return .None }
+    let p2 = skip_ws_bytes(data, p1)
+    let p3 = if t1_match(data, p2, b"RD") { p2 + 2u64 }
+        else if t1_match(data, p2, b"-|") { p2 + 2u64 }
+        else if t1_match(data, p2, b"|-") { p2 + 2u64 }
+        else { return .None }
+    .Some((len_i.to_u64(), t1_skip_one_ws(data, p3)))
+}
+
+fn t1_append_decoded(mut out: Vec<u8>, plain: Vec<u8>) -> (u64, u64) {
+    let st = out.len()
+    for i in 0..plain.len() { out.push(plain[i]) }
+    (st, out.len())
+}
+
+fn t1_parse_subrs(text: [u8], mut cs_data: Vec<u8>, len_iv: i64) -> Vec<Option<(u64, u64)>> {
+    let empty = Vec.new<Option<(u64, u64)>>()
+    let .Some(pos) = find_bytes(text, 0u64, b"/Subrs") else { return empty }
+    let .Some((count_i, p1)) = t1_read_int(text, skip_ws_bytes(text, pos + 6u64)) else { return empty }
+    if count_i <= 0i64 || count_i.to_u64() > 4096u64 { return empty }
+    let p2 = skip_ws_bytes(text, p1)
+    if !t1_match(text, p2, b"array") { return empty }
+    let out = Vec.filled(count_i.to_u64(), Option<(u64, u64)>.None)
+    let _ = loop (p: u64 = p2 + 5u64, guard: u64 = 0u64) {
+        if guard >= count_i.to_u64() { break 0u64 }
+        let q0 = skip_ws_bytes(text, p)
+        if !t1_match(text, q0, b"dup") { break 0u64 }
+        let .Some((which_i, q2)) = t1_read_int(text, q0 + 3u64) else { break 0u64 }
+        let .Some((len, ds)) = t1_rd_start(text, q2) else { break 0u64 }
+        if ds + len > text.len() { break 0u64 }
+        let plain = t1_char_plain(text, ds, ds + len, len_iv)
+        let st = cs_data.len()
+        for k in 0..plain.len() { cs_data.push(plain[k]) }
+        if which_i >= 0i64 && which_i.to_u64() < out.len() {
+            out[which_i.to_u64()] = .Some((st, st + plain.len()))
+        }
+        let after = ds + len
+        let q4 = skip_ws_bytes(text, after)
+        let next = if t1_match(text, q4, b"NP") || t1_match(text, q4, b"ND") { q4 + 2u64 } else { q4 }
+        continue(next, guard + 1u64)
+    }
+    out
+}
+
+fn t1_parse_charstrings(text: [u8], mut cs_data: Vec<u8>, len_iv: i64) -> Option<(Vec<(u64, u64)>, Vec<str>)> {
+    let glyphs = Vec.new<(u64, u64)>()
+    let names = Vec.new<str>()
+    let .Some(pos) = find_bytes(text, 0u64, b"/CharStrings") else { return .None }
+    let .Some((count_i, p1)) = t1_read_int(text, skip_ws_bytes(text, pos + 12u64)) else { return .None }
+    if count_i <= 0i64 || count_i.to_u64() > 65535u64 { return .None }
+    let p2 = loop (p: u64 = p1, guard: u64 = 0u64) {
+        if guard > 16u64 { return .None }
+        let q = skip_ws_bytes(text, p)
+        if q >= text.len() { return .None }
+        let e = loop (k: u64 = q) {
+            if k >= text.len() || t1_is_ws(text[k]) { break k }
+            continue(k + 1u64)
+        }
+        if e - q == 5u64 && t1_match(text, q, b"begin") { break e }
+        continue(e, guard + 1u64)
+    }
+    let _ = loop (p: u64 = p2, idx: u64 = 0u64) {
+        if idx >= count_i.to_u64() { break 0u64 }
+        let q = skip_ws_bytes(text, p)
+        if q >= text.len() || text[q] != '/' { break 0u64 }
+        let ns = q + 1u64
+        let ne = loop (k: u64 = ns) {
+            if k >= text.len() || t1_is_ws(text[k]) { break k }
+            continue(k + 1u64)
+        }
+        let nm = std.text.from_utf8_lossy(text[ns..ne])
+        let .Some((len, ds)) = t1_rd_start(text, ne) else { break 0u64 }
+        if ds + len > text.len() { break 0u64 }
+        let plain = t1_char_plain(text, ds, ds + len, len_iv)
+        let st = cs_data.len()
+        for k in 0..plain.len() { cs_data.push(plain[k]) }
+        glyphs.push((st, st + plain.len()))
+        names.push(nm)
+        let after = ds + len
+        let q4 = skip_ws_bytes(text, after)
+        let next = if t1_match(text, q4, b"ND") || t1_match(text, q4, b"NP") { q4 + 2u64 } else { q4 }
+        continue(next, idx + 1u64)
+    }
+    if glyphs.is_empty() { return .None }
+    .Some((glyphs, names))
+}
+
+pub fn Type1Font.parse(data: [u8]) -> Option<Type1Font> {
+    let .Some((header, payload)) = t1_parts(data) else { return .None }
+    let matrix = t1_header_matrix(header.view_of())
+    let enc_names = t1_header_encoding(header.view_of())
+    let dec = t1_decrypt(payload.view_of(), 0u64, payload.len(), 55665u32, 4u64)
+    let decb = dec.view_of()
+    let len_iv = t1_len_iv(decb)
+    let cs_data = Vec.new<u8>()
+    let subrs = t1_parse_subrs(decb, mut cs_data, len_iv)
+    let .Some((glyphs, names)) = t1_parse_charstrings(decb, mut cs_data, len_iv) else { return .None }
+    let ordered_glyphs = Vec.new<(u64, u64)>()
+    let ordered_names = Vec.new<str>()
+    let notdef: i64 = loop (i: u64 = 0u64) {
+        if i >= names.len() { break -1i64 }
+        if names[i] == ".notdef" { break i.to_i64() }
+        continue(i + 1u64)
+    }
+    if notdef >= 0i64 {
+        let ni = notdef.to_u64()
+        ordered_glyphs.push(glyphs[ni])
+        ordered_names.push(names[ni].clone())
+        for i in 0..names.len() {
+            if i != ni {
+                ordered_glyphs.push(glyphs[i])
+                ordered_names.push(names[i].clone())
+            }
+        }
+    } else {
+        ordered_glyphs.push((0u64, 0u64))
+        ordered_names.push(".notdef")
+        let limit = std.num.min(names.len(), 65534u64)
+        for i in 0..limit {
+            ordered_glyphs.push(glyphs[i])
+            ordered_names.push(names[i].clone())
+        }
+    }
+    let enc_gids = Vec.filled(256u64, 0u16)
+    for i in 0..enc_names.len() {
+        let pair = enc_names[i]
+        if pair.0 < 0i64 || pair.0 >= 256i64 { continue }
+        let code = pair.0.to_u64()
+        for g in 1..ordered_names.len() {
+            if ordered_names[g] == pair.1 {
+                enc_gids[code] = g.to_u16()
+                break
+            }
+        }
+    }
+    .Some(Type1Font { data: cs_data, glyphs: ordered_glyphs, subrs, enc_gids, names: ordered_names, matrix })
+}
+
+// --- Type 1 charstrings -----------------------------------------------------
+
+struct T1State {
+    stack: Vec<f32>,
+    x: f32,
+    y: f32,
+    open: bool,
+    done: bool,
+    steps: u64,
+    out: Vec<PathSeg>,
+    matrix: Matrix,
+}
+
+fn t1_arg(t: T1State, i: u64) -> f32 {
+    if i < t.stack.len() { t.stack[i] } else { 0.0 }
+}
+
+fn t1_move(mut t: T1State, dx: f32, dy: f32) {
+    if t.open { t.out.push(PathSeg.Close); t.open = false }
+    t.x = t.x + dx
+    t.y = t.y + dy
+    let p = xform_pt(Pt { x: t.x, y: t.y }, t.matrix)
+    t.out.push(PathSeg.Move(p))
+    t.open = true
+}
+
+fn t1_line(mut t: T1State, dx: f32, dy: f32) {
+    if !t.open {
+        let p0 = xform_pt(Pt { x: t.x, y: t.y }, t.matrix)
+        t.out.push(PathSeg.Move(p0))
+        t.open = true
+    }
+    t.x = t.x + dx
+    t.y = t.y + dy
+    let p = xform_pt(Pt { x: t.x, y: t.y }, t.matrix)
+    t.out.push(PathSeg.Line(p))
+}
+
+fn t1_curve(mut t: T1State, dx1: f32, dy1: f32, dx2: f32, dy2: f32, dx3: f32, dy3: f32) {
+    if !t.open {
+        let p0 = xform_pt(Pt { x: t.x, y: t.y }, t.matrix)
+        t.out.push(PathSeg.Move(p0))
+        t.open = true
+    }
+    let x1 = t.x + dx1
+    let y1 = t.y + dy1
+    let x2 = x1 + dx2
+    let y2 = y1 + dy2
+    t.x = x2 + dx3
+    t.y = y2 + dy3
+    let c1 = xform_pt(Pt { x: x1, y: y1 }, t.matrix)
+    let c2 = xform_pt(Pt { x: x2, y: y2 }, t.matrix)
+    let end = xform_pt(Pt { x: t.x, y: t.y }, t.matrix)
+    t.out.push(PathSeg.Cubic { c1, c2, end })
+}
+
+fn t1_curve_at(mut t: T1State, i: u64) {
+    t1_curve(mut t, t1_arg(t, i), t1_arg(t, i + 1u64), t1_arg(t, i + 2u64), t1_arg(t, i + 3u64), t1_arg(t, i + 4u64), t1_arg(t, i + 5u64))
+}
+
+fn t1_path_op(mut t: T1State, op: u16) -> bool {
+    let n = t.stack.len()
+    if op == 13u16 {
+        if n >= 2u64 { t.x = t1_arg(t, n - 2u64); t.y = 0.0 }
+    } else if op == 1207u16 {
+        if n >= 4u64 { t.x = t1_arg(t, n - 4u64); t.y = t1_arg(t, n - 3u64) }
+    } else if op == 21u16 {
+        if n >= 2u64 { t1_move(mut t, t1_arg(t, n - 2u64), t1_arg(t, n - 1u64)) }
+    } else if op == 22u16 {
+        if n >= 1u64 { t1_move(mut t, t1_arg(t, n - 1u64), 0.0) }
+    } else if op == 4u16 {
+        if n >= 1u64 { t1_move(mut t, 0.0, t1_arg(t, n - 1u64)) }
+    } else if op == 5u16 {
+        for i in 0..(n / 2u64) { t1_line(mut t, t1_arg(t, i * 2u64), t1_arg(t, i * 2u64 + 1u64)) }
+    } else if op == 6u16 || op == 7u16 {
+        let horizontal = op == 6u16
+        for i in 0..n {
+            let d = t1_arg(t, i)
+            if horizontal { t1_line(mut t, d, 0.0) } else { t1_line(mut t, 0.0, d) }
+            horizontal = !horizontal
+        }
+    } else if op == 8u16 {
+        for i in 0..(n / 6u64) { t1_curve_at(mut t, i * 6u64) }
+    } else if op == 9u16 {
+        if t.open { t.out.push(PathSeg.Close); t.open = false }
+    } else if op == 30u16 || op == 31u16 {
+        let horizontal = op == 31u16
+        let curves = n / 4u64
+        for i in 0..curves {
+            let at = i * 4u64
+            let a = t1_arg(t, at)
+            let b = t1_arg(t, at + 1u64)
+            let c = t1_arg(t, at + 2u64)
+            let d = t1_arg(t, at + 3u64)
+            let tail = if i + 1u64 == curves && n % 4u64 == 1u64 { t1_arg(t, n - 1u64) } else { 0.0f32 }
+            if horizontal {
+                t1_curve(mut t, a, 0.0, b, c, tail, d)
+            } else {
+                t1_curve(mut t, 0.0, a, b, c, d, tail)
+            }
+            horizontal = !horizontal
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+fn t1_run(font: Type1Font, mut t: T1State, start: u64, end: u64, depth: u64) {
+    let p = start
+    for _ in start..end {
+        if p >= end || t.done || t.steps >= CFF_MAX_STEPS || depth > CFF_MAX_DEPTH { return }
+        t.steps = t.steps + 1u64
+        let b = font.data[p]
+        p = p + 1u64
+        if b >= 32u8 || b == 28u8 {
+            let v = if b == 28u8 {
+                let .Some(raw) = i16_at(font.data.view_of(), p) else { return }
+                p = p + 2u64
+                raw.to_f32()
+            } else if b <= 246u8 {
+                b.to_f32() - 139.0
+            } else if b <= 254u8 {
+                let .Some(b1) = u8_at(font.data.view_of(), p) else { return }
+                p = p + 1u64
+                if b <= 250u8 {
+                    (b.to_f32() - 247.0) * 256.0 + b1.to_f32() + 108.0
+                } else {
+                    0.0 - (b.to_f32() - 251.0) * 256.0 - b1.to_f32() - 108.0
+                }
+            } else {
+                let .Some(raw) = u32_at(font.data.view_of(), p) else { return }
+                p = p + 4u64
+                let u = raw.to_f64()
+                (if u >= 2147483648.0f64 { u - 4294967296.0f64 } else { u }).to_f32()
+            }
+            if t.stack.len() < 96u64 { t.stack.push(v) } else { return }
+            continue
+        }
+        let op = if b == 12u8 {
+            let .Some(b1) = u8_at(font.data.view_of(), p) else { return }
+            p = p + 1u64
+            1200u16 + b1.to_u16()
+        } else {
+            b.to_u16()
+        }
+        if op == 10u16 {
+            if t.stack.is_empty() { return }
+            let top = t.stack.pop() ?? 0.0
+            let count = font.subrs.len()
+            let index = top.to_i64()
+            if index < 0i64 || index.to_u64() >= count || depth >= CFF_MAX_DEPTH { return }
+            let .Some(sub) = font.subrs[index.to_u64()] else { return }
+            t1_run(font, mut t, sub.0, sub.1, depth + 1u64)
+            continue
+        }
+        if op == 11u16 { return }
+        if op == 14u16 {
+            if t.open { t.out.push(PathSeg.Close); t.open = false }
+            t.done = true
+            return
+        }
+        if op == 1212u16 {
+            if t.stack.len() >= 2u64 {
+                let den = t.stack.pop() ?? 0.0
+                let num = t.stack.pop() ?? 0.0
+                if den != 0.0 { t.stack.push(num / den) } else { t.stack.push(0.0) }
+            } else {
+                t.stack.clear()
+            }
+            continue
+        }
+        if op == 1216u16 || op == 1217u16 || op == 1233u16 {
+            // shortcut: flex via callothersubr/pop/setcurrentpoint is ignored; LibreOffice/cairo Type1 subsets do not call it.
+            t.stack.clear()
+            continue
+        }
+        if op == 1206u16 {
+            // shortcut: seac composites are ignored.
+            t.stack.clear()
+            continue
+        }
+        let _ = t1_path_op(mut t, op)
+        t.stack.clear()
+    }
+}
+
+fn type1_outline(font: Type1Font, gid: u16) -> Vec<PathSeg> {
+    let g = gid.to_u64()
+    if g >= font.glyphs.len() { return Vec.new<PathSeg>() }
+    let t = T1State {
+        stack: Vec.new<f32>(),
+        x: 0.0,
+        y: 0.0,
+        open: false,
+        done: false,
+        steps: 0u64,
+        out: Vec.new<PathSeg>(),
+        matrix: font.matrix,
+    }
+    let cs = font.glyphs[g]
+    t1_run(font, mut t, cs.0, cs.1, 0u64)
+    if t.open { t.out.push(PathSeg.Close) }
+    std.mem.replace<Vec<PathSeg>>(mut t.out, Vec.new<PathSeg>())
+}
