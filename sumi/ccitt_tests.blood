@@ -183,10 +183,55 @@ test "ccitt respects output limit and Columns bounds" {
     assert zero
 }
 
-const JPX_AND_RECT_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 44 >>\nstream\n1 0 0 rg 0 0 5 10 re f 10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n0000\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000250 00000 n \n0000000346 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n473\n%%EOF\n"
+fn ccitt_jpx_rect_pdf() -> Vec<u8> {
+    let content = "1 0 0 rg 0 0 5 10 re f 10 0 0 10 0 0 cm /Im1 Do"
+    let img = "0000"
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_str(content)
+    out.push_str("\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Length ")
+    out.push_u64(img.len())
+    out.push_str(" /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n")
+    out.push_str(img)
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
 
 test "render skips unsupported JPXDecode image and keeps the rest of the page" {
-    let c = render_page(JPX_AND_RECT_PDF, 0u64, 1.0)?
+    let data = ccitt_jpx_rect_pdf()
+    let c = render_page(data.view_of(), 0u64, 1.0)?
     let red = rp_pixel(c, 2u64, 5u64)
     assert red.r > 200u8 && red.g < 30u8 && red.b < 30u8
     let white = rp_pixel(c, 7u64, 5u64)
