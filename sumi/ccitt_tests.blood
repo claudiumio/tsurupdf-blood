@@ -1,0 +1,194 @@
+namespace sumi
+
+const CCITT_EXPECTED_BLACK1: str = "0000003f00f02100f0210ff03f0f00000f01ffffff800001"
+const CCITT_G4_HEX: str = "972337957fe6c5c72e63a93502f281c0040040"
+const CCITT_G3_1D_HEX: str = "00150002e5376002ead4dd800bab562d800b95b980090fd0009a8170013540d0"
+const CCITT_G3_2D_HEX: str = "001a8001172337001bab5376002f362c006e56e60021d40066a05c005281c0"
+
+fn ccitt_hex_bytes(hex: str) -> Vec<u8> fails { pdf.Error } {
+    let raw = std.bytes.of_str(hex)
+    ascii_hex_decode(raw.view_of(), 100_000u64)?
+}
+
+fn ccitt_invert(data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    for i in 0..data.len() { out.push(data[i] ^ 255u8) }
+    out
+}
+
+fn ccitt_assert_eq(got: [u8], want: [u8]) {
+    assert got.len() == want.len()
+    for i in 0..got.len() { assert got[i] == want[i] }
+}
+
+fn ccitt_stream_pdf(filter: str, parms: str, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(payload.len())
+    out.push_str(" /Filter ")
+    out.push_str(filter)
+    if parms.len() > 0u64 {
+        out.push_str(" /DecodeParms ")
+        out.push_str(parms)
+    }
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(payload)
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn ccitt_decode_pdf(filter: str, parms: str, payload: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let data = ccitt_stream_pdf(filter, parms, payload)
+    let doc = pdf.parse_doc(data.view_of())?
+    let dict = pdf.get_obj(data.view_of(), mut doc, 4u32)?
+    decode_stream(data.view_of(), mut doc, dict, payload, limit)?
+}
+
+test "ccitt decodes Group 4 1D and 2D Group 3 vectors" {
+    let expected = ccitt_hex_bytes(CCITT_EXPECTED_BLACK1)?
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    let g3_1d = ccitt_hex_bytes(CCITT_G3_1D_HEX)?
+    let g3_2d = ccitt_hex_bytes(CCITT_G3_2D_HEX)?
+
+    let parms = "<< /K -1 /Columns 24 /EndOfLine true /EndOfBlock true >>"
+    let got_g4 = ccitt_decode_pdf("/CCITTFaxDecode", parms, g4.view_of(), 1000u64)?
+    ccitt_assert_eq(got_g4.view_of(), expected.view_of())
+
+    let parms_1d = "<< /K 0 /Columns 24 /EndOfLine true >>"
+    let got_1d = ccitt_decode_pdf("/CCF", parms_1d, g3_1d.view_of(), 1000u64)?
+    ccitt_assert_eq(got_1d.view_of(), expected.view_of())
+
+    let parms_2d = "<< /K 4 /Columns 24 /EndOfLine true >>"
+    let got_2d = ccitt_decode_pdf("/CCITTFaxDecode", parms_2d, g3_2d.view_of(), 1000u64)?
+    ccitt_assert_eq(got_2d.view_of(), expected.view_of())
+}
+
+test "ccitt honors BlackIs1 in both directions" {
+    let expected = ccitt_hex_bytes(CCITT_EXPECTED_BLACK1)?
+    let inverted = ccitt_invert(expected.view_of())
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    let g3_1d = ccitt_hex_bytes(CCITT_G3_1D_HEX)?
+    let g3_2d = ccitt_hex_bytes(CCITT_G3_2D_HEX)?
+
+    let white1 = "<< /K -1 /Columns 24 /BlackIs1 false >>"
+    let got_w = ccitt_decode_pdf("/CCITTFaxDecode", white1, g4.view_of(), 1000u64)?
+    ccitt_assert_eq(got_w.view_of(), inverted.view_of())
+
+    let black1 = "<< /K -1 /Columns 24 /BlackIs1 true >>"
+    let got_b = ccitt_decode_pdf("/CCITTFaxDecode", black1, g4.view_of(), 1000u64)?
+    ccitt_assert_eq(got_b.view_of(), expected.view_of())
+
+    let parms_1d = "<< /K 0 /Columns 24 /BlackIs1 true >>"
+    let got_1d = ccitt_decode_pdf("/CCITTFaxDecode", parms_1d, g3_1d.view_of(), 1000u64)?
+    ccitt_assert_eq(got_1d.view_of(), expected.view_of())
+
+    let parms_2d = "<< /K 4 /Columns 24 /BlackIs1 true >>"
+    let got_2d = ccitt_decode_pdf("/CCITTFaxDecode", parms_2d, g3_2d.view_of(), 1000u64)?
+    ccitt_assert_eq(got_2d.view_of(), expected.view_of())
+}
+
+test "ccitt honors exact Rows and EncodedByteAlign" {
+    let expected = ccitt_hex_bytes(CCITT_EXPECTED_BLACK1)?
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    let exact = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 /Rows 8 /BlackIs1 true >>",
+        g4.view_of(), 1000u64,
+    )?
+    assert exact.len() == 24u64
+    for i in 0..exact.len() { assert exact[i] == expected[i] }
+
+    // Two unaligned 1D rows padded to byte boundaries: white 24, then black 24.
+    let aligned = [0x50u8, 0x35u8, 0x02u8, 0xE0u8]
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode",
+        "<< /K 0 /Columns 24 /EncodedByteAlign true /BlackIs1 true >>",
+        aligned, 1000u64,
+    )?
+    assert out.len() == 6u64
+    assert out[0] == 0u8 && out[1] == 0u8 && out[2] == 0u8
+    assert out[3] == 255u8 && out[4] == 255u8 && out[5] == 255u8
+}
+
+test "ccitt handles truncated and random data without failing or overrunning" {
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    let short = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 /BlackIs1 true >>",
+        g4[0..6], 1000u64,
+    )?
+    assert short.len() > 0u64 && short.len() <= 27u64
+
+    let random = [0xa5u8, 0x5au8, 0x3cu8, 0xc3u8, 0x0fu8, 0xf0u8, 0x99u8, 0x66u8]
+    let out = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K -1 /Columns 24 /BlackIs1 true >>",
+        random, 1000u64,
+    )?
+    assert out.len() > 0u64 && out.len() % 3u64 == 0u64 && out.len() <= 24u64
+    let mixed = ccitt_decode_pdf(
+        "/CCITTFaxDecode", "<< /K 4 /Columns 24 /BlackIs1 true >>",
+        random, 1000u64,
+    )?
+    assert mixed.len() > 0u64 && mixed.len() % 3u64 == 0u64 && mixed.len() <= 24u64
+}
+
+test "ccitt respects output limit and Columns bounds" {
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    let capped = try {
+        ccitt_decode_pdf(
+            "/CCITTFaxDecode", "<< /K -1 /Columns 24 /BlackIs1 true >>",
+            g4.view_of(), 10u64,
+        )?
+        false
+    } catch {
+        pdf.Error.LimitExceeded { .. } => true,
+        _ => false,
+    }
+    assert capped
+    let wide = try {
+        ccitt_decode_pdf("/CCITTFaxDecode", "<< /K -1 /Columns 2000000 >>", g4.view_of(), 1000u64)?
+        false
+    } catch { _ => true }
+    assert wide
+    let zero = try {
+        ccitt_decode_pdf("/CCITTFaxDecode", "<< /K -1 /Columns 0 >>", g4.view_of(), 1000u64)?
+        false
+    } catch { _ => true }
+    assert zero
+}
+
+const JPX_AND_RECT_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 44 >>\nstream\n1 0 0 rg 0 0 5 10 re f 10 0 0 10 0 0 cm /Im1 Do\nendstream\nendobj\n5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n0000\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000250 00000 n \n0000000346 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n473\n%%EOF\n"
+
+test "render skips unsupported JPXDecode image and keeps the rest of the page" {
+    let c = render_page(JPX_AND_RECT_PDF, 0u64, 1.0)?
+    let red = rp_pixel(c, 2u64, 5u64)
+    assert red.r > 200u8 && red.g < 30u8 && red.b < 30u8
+    let white = rp_pixel(c, 7u64, 5u64)
+    assert white.r == 255u8 && white.g == 255u8 && white.b == 255u8
+}
