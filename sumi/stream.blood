@@ -397,8 +397,8 @@ fn dct_decode(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
 }
 
 fn apply_single(
-    data: [u8], mut doc: pdf.Doc, sp: pdf.ByteSpan, parms_opt: Option<pdf.ObjId>,
-    raw: [u8], limit: u64, is_last: bool,
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, sp: pdf.ByteSpan,
+    parms_opt: Option<pdf.ObjId>, raw: [u8], limit: u64, is_last: bool,
 ) -> Vec<u8> fails { pdf.Error } {
     let pool = doc.arena.pool()
     let objstm = doc.objstm_pool.view_of()
@@ -515,7 +515,7 @@ pub fn decode_stream(
     match pdf.arena_get(doc.arena, fid) {
         .Name(sp) => {
             let parms = parms_at(data, mut doc, parms_opt, 0u64)?
-            apply_single(data, mut doc, sp, parms, raw, limit, true)?
+            apply_single(data, mut doc, dict, sp, parms, raw, limit, true)?
         },
         .Array { start, len } => {
             let n = len.to_u64()
@@ -529,7 +529,7 @@ pub fn decode_stream(
                     fail .Unsupported { what: "non-name stream filter" }
                 }
                 let parms = parms_at(data, mut doc, parms_opt, i)?
-                cur = apply_single(data, mut doc, sp, parms, cur.view_of(), limit, i == n - 1u64)?
+                cur = apply_single(data, mut doc, dict, sp, parms, cur.view_of(), limit, i == n - 1u64)?
             }
             cur
         },
