@@ -199,8 +199,20 @@ pub fn recover_update_stages(install: str) -> bool needs { std.sys.Fs, std.sys.P
     }
 }
 
+/// Platform the update side effects run on; feeds the pure argument builder.
+pub fn current_update_os() -> UpdateOs {
+    match std.os.target() {
+        .Windows => UpdateOs.Windows,
+        .MacOs => UpdateOs.MacOs,
+        _ => UpdateOs.Linux,
+    }
+}
+
+/// On Windows only native binaries are accepted, so `curl` resolves to the
+/// `curl.exe` shipped with Windows; POSIX keeps accepting a script on PATH.
 fn spawn_tool(name: str, args: [str]) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let .Some(program) = std.sys.which(name, std.sys.WhichMode.AllowScripts) else { return .None }
+    let mode: std.sys.WhichMode = if std.os.target() is .Windows { std.sys.WhichMode.BinaryOnly } else { std.sys.WhichMode.AllowScripts }
+    let .Some(program) = std.sys.which(name, mode) else { return .None }
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions {
@@ -214,16 +226,8 @@ fn spawn_tool(name: str, args: [str]) -> Option<std.sys.IoChild> needs { std.sys
 }
 
 fn start_check(mut s: Screen) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.os.target() is .Windows {
-        s.fail_update("", UpdateError.Unsupported)
-        return .None
-    }
-    let child: Option<std.sys.IoChild> = if s.channel() == Channel.Stable {
-        spawn_tool("curl", ["-q", "-sS", "-I", "--max-time", "8", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_URL])
-    } else {
-        spawn_tool("curl", ["-q", "-fsSL", "--max-time", "15", RELEASES_API_URL])
-    }
-    match move child {
+    let args = check_curl_args(s.channel(), current_update_os())
+    match spawn_tool("curl", args) {
         .Some(running) => .Some(running),
         .None => {
             s.finish_update_check(tsuro.native.ReleaseReply.Failed)
