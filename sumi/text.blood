@@ -516,6 +516,16 @@ fn skip_ws_bytes(text: [u8], p0: u64) -> u64 {
     }
 }
 
+// PostScript comment starting at the '%' byte through end of line.
+fn skip_cmap_comment(text: [u8], p: u64) -> u64 {
+    let n = text.len()
+    loop (k: u64 = p + 1u64) {
+        if k >= n { break k }
+        if text[k] == 10u8 || text[k] == 13u8 { break k }
+        continue(k + 1u64)
+    }
+}
+
 // CMap text whitespace plus PostScript % comments through end of line.
 fn skip_cmap_ws(text: [u8], p0: u64) -> u64 {
     let n = text.len()
@@ -525,14 +535,7 @@ fn skip_cmap_ws(text: [u8], p0: u64) -> u64 {
         if b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 {
             continue(p + 1u64)
         }
-        if b == '%' {
-            let q = loop (k: u64 = p + 1u64) {
-                if k >= n { break k }
-                if text[k] == 10u8 || text[k] == 13u8 { break k }
-                continue(k + 1u64)
-            }
-            continue(q)
-        }
+        if b == '%' { continue(skip_cmap_comment(text, p)) }
         break p
     }
 }
@@ -777,14 +780,7 @@ fn find_cmap_bf_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
     let n = text.len()
     loop (i: u64 = from) {
         if i >= n { break .None }
-        if text[i] == '%' {
-            let q = loop (k: u64 = i + 1u64) {
-                if k >= n { break k }
-                if text[k] == 10u8 || text[k] == 13u8 { break k }
-                continue(k + 1u64)
-            }
-            continue(q)
-        }
+        if text[i] == '%' { continue(skip_cmap_comment(text, i)) }
         if i + 11u64 > n { break .None }
         if text[i] == 'b' {
             if t1_match(text, i, b"beginbfchar") { break .Some((1u8, i)) }
@@ -800,14 +796,7 @@ fn find_encoding_keyword(text: [u8], from: u64) -> Option<(u8, u64)> {
     let n = text.len()
     loop (i: u64 = from) {
         if i >= n { break .None }
-        if text[i] == '%' {
-            let q = loop (k: u64 = i + 1u64) {
-                if k >= n { break k }
-                if text[k] == 10u8 || text[k] == 13u8 { break k }
-                continue(k + 1u64)
-            }
-            continue(q)
-        }
+        if text[i] == '%' { continue(skip_cmap_comment(text, i)) }
         if i + 12u64 > n { break .None }
         if text[i] == 'b' {
             if t1_match(text, i, b"begincodespacerange") { break .Some((1u8, i)) }
