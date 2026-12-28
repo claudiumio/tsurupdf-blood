@@ -506,7 +506,10 @@ pub fn ccitt_decode(
     let mixed = if p.k > 0i64 { p.k.to_u64() } else { 1u64 }
 
     loop (pos: u64 = 0u64, eolc: u64 = 0u64, ridx: u64 = 0u64, dim: u64 = initial_dim) {
-        if p.rows > 0u64 && ridx >= p.rows { break 0u64 }
+        // With /EndOfBlock true the terminating marker ends the data and takes
+        // precedence over /Rows (ISO 32000-1 7.4.6 Table 12); /Rows only ends
+        // the image when /EndOfBlock is false.
+        if !p.end_of_block && p.rows > 0u64 && ridx >= p.rows { break 0u64 }
         if pos >= total { break 0u64 }
         let w12 = ccitt_peek(raw, pos, 12u64)
         if w12 == 1u64 {
@@ -549,7 +552,7 @@ pub fn ccitt_decode(
         ref_row = dst.view_of().to_vec()
         for i in 0..stride { dst[i] = 0u8 }
         let next_ridx = ridx + 1u64
-        if p.rows > 0u64 && next_ridx >= p.rows { break 0u64 }
+        if !p.end_of_block && p.rows > 0u64 && next_ridx >= p.rows { break 0u64 }
         if !full { break 0u64 }
         let next = after
         if p.byte_align && !p.end_of_line {
@@ -560,7 +563,11 @@ pub fn ccitt_decode(
     let blank = if p.black_is1 { 0u8 } else { 255u8 }
     // Nothing decoded: stay empty so load_image skips the image.
     if out.len() > 0u64 {
-        while out.len() < target_rows * stride { out.push(blank) }
+        let target_len = target_rows * stride
+        if out.len() < target_len {
+            let pad_from = out.len()
+            for _ in pad_from..target_len { out.push(blank) }
+        }
     }
     out
 }

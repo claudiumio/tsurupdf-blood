@@ -21,7 +21,7 @@ fn ccitt_assert_eq(got: [u8], want: [u8]) {
     for i in 0..got.len() { assert got[i] == want[i] }
 }
 
-fn ccitt_stream_pdf(filter: str, parms: str, payload: [u8]) -> Vec<u8> {
+fn ccitt_stream_pdf(filter: str, parms: str, payload: [u8], height: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_str("%PDF-1.4\n")
     let offs = Vec.new<u64>()
@@ -41,6 +41,10 @@ fn ccitt_stream_pdf(filter: str, parms: str, payload: [u8]) -> Vec<u8> {
     if parms.len() > 0u64 {
         out.push_str(" /DecodeParms ")
         out.push_str(parms)
+    }
+    if height > 0u64 {
+        out.push_str(" /Height ")
+        out.push_u64(height)
     }
     out.push_str(" >>\nstream\n")
     out.push_bytes(payload)
@@ -65,11 +69,15 @@ fn ccitt_stream_pdf(filter: str, parms: str, payload: [u8]) -> Vec<u8> {
     out.into_vec()
 }
 
-fn ccitt_decode_pdf(filter: str, parms: str, payload: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
-    let data = ccitt_stream_pdf(filter, parms, payload)
+fn ccitt_decode_pdf_height(filter: str, parms: str, payload: [u8], height: u64, limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let data = ccitt_stream_pdf(filter, parms, payload, height)
     let doc = pdf.parse_doc(data.view_of())?
     let dict = pdf.get_obj(data.view_of(), mut doc, 4u32)?
     decode_stream(data.view_of(), mut doc, dict, payload, limit)?
+}
+
+fn ccitt_decode_pdf(filter: str, parms: str, payload: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    ccitt_decode_pdf_height(filter, parms, payload, 0u64, limit)?
 }
 
 test "ccitt decodes Group 4 1D and 2D Group 3 vectors" {
@@ -137,11 +145,42 @@ test "ccitt honors exact Rows and EncodedByteAlign" {
     assert out[3] == 255u8 && out[4] == 255u8 && out[5] == 255u8
 }
 
+test "ccitt keeps encoded rows past Rows when EndOfBlock is true" {
+    let expected = ccitt_hex_bytes(CCITT_EXPECTED_BLACK1)?
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    // The G4 vector carries an EOB marker and 8 encoded rows. With EndOfBlock
+    // true (the default), the marker ends the data and takes precedence over
+    // /Rows 2, so all 8 encoded rows survive with a real /Height 8.
+    let out = ccitt_decode_pdf_height(
+        "/CCITTFaxDecode",
+        "<< /K -1 /Columns 24 /Rows 2 /BlackIs1 true >>",
+        g4.view_of(), 8u64, 1000u64,
+    )?
+    ccitt_assert_eq(out.view_of(), expected.view_of())
+}
+
+test "ccitt stops at Rows when EndOfBlock is false" {
+    let expected = ccitt_hex_bytes(CCITT_EXPECTED_BLACK1)?
+    let g4 = ccitt_hex_bytes(CCITT_G4_HEX)?
+    // With EndOfBlock false, /Rows 2 ends the data after 2 rows; the rows up
+    // to /Height 8 are padded white (0x00 with BlackIs1 true).
+    let out = ccitt_decode_pdf_height(
+        "/CCITTFaxDecode",
+        "<< /K -1 /Columns 24 /Rows 2 /EndOfBlock false /BlackIs1 true >>",
+        g4.view_of(), 8u64, 1000u64,
+    )?
+    assert out.len() == 24u64
+    for i in 0..6u64 { assert out[i] == expected[i] }
+    for i in 6..24u64 { assert out[i] == 0u8 }
+}
+
 test "ccitt reads the terminating code after a makeup run that fills the row" {
     // Three 64-pixel 1D rows: white 64+0, white 0 then black 64+0, white 64+0.
+    // The stream has no EOB marker, so /EndOfBlock false lets /Rows 3 end it.
     let raw = [0xD9u8, 0xA9u8, 0xA8u8, 0x1Eu8, 0x1Bu8, 0xECu8, 0xD4u8]
     let out = ccitt_decode_pdf(
-        "/CCITTFaxDecode", "<< /K 0 /Columns 64 /Rows 3 /BlackIs1 true >>",
+        "/CCITTFaxDecode",
+        "<< /K 0 /Columns 64 /Rows 3 /EndOfBlock false /BlackIs1 true >>",
         raw, 1000u64,
     )?
     assert out.len() == 24u64
