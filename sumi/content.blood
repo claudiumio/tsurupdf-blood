@@ -10,7 +10,8 @@ namespace sumi
 // - hex strings ignoram whitespace e completam nibble impar com zero;
 // - nomes aceitam `#xx`; `#` invalido vira byte literal;
 // - arrays/dicts/strings sem fechamento terminam no EOF;
-// - delimitadores soltos (`]`, `>>`, `)`, `>`) sao ignorados.
+// - delimitadores soltos (`]`, `>>`, `)`, `>`) sao ignorados;
+// - imagens inline BI ... ID ... EI viram Token.InlineImage (8.9.7).
 
 @derive(Eq)
 pub enum Token {
@@ -24,6 +25,7 @@ pub enum Token {
     Bool(bool)
     Null
     Op(str)
+    InlineImage(InlineImage)
 }
 
 // Converte bytes de content stream em tokens na ordem do stream.
@@ -33,6 +35,15 @@ pub fn parse_tokens(data: [u8]) -> Vec<Token> {
     loop (p: u64 = 0u64) {
         let q = skip_ws(data, p)
         if q >= n { break }
+        if inline_bi_at(data, q) {
+            let img_opt = parse_inline_image(data, q + 2u64, MAX_INLINE_IMAGE_BYTES)
+            if img_opt is .Some(img) {
+                let end = img.end
+                out.push(Token.InlineImage(img))
+                continue(end)
+            }
+            break
+        }
         let (tok, next) = value_at(data, q)
         if tok is .Some(t) { out.push(t) }
         continue(next)
