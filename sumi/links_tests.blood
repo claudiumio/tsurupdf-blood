@@ -242,3 +242,29 @@ test "skipped annotations and repeated kids count against the page visit budget"
     let links = page_links(doc.view_of(), 0u64)?
     assert links.is_empty()
 }
+
+test "failing annotation visits still spend the page budget" {
+    // One parent link whose /Kids lists a malformed object 8300 times: every
+    // failed resolve must still spend budget, so the valid link after the
+    // parent is never reached and only the parent's own link comes back.
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [10 10 60 30] /Dest [3 0 R /Fit] /Kids 5 0 R >>"))
+    let kids = std.bytes.Bytes.new()
+    kids.push_str("[")
+    for _ in 0..8300u64 { kids.push_str("6 0 R ") }
+    kids.push_str("]")
+    objs.push(kids.into_vec())
+    objs.push(lt_obj("<< /Broken ["))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [70 10 120 30] /A << /S /URI /URI (https://late.example) >> >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 1u64
+    match links[0].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    assert links[0].rect.x == 10.0 && links[0].rect.w == 50.0
+}
