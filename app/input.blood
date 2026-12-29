@@ -190,16 +190,11 @@ pub fn Screen.apply_pending_scroll(mut s: Screen, mut scene: ui.Scene<Msg>, wind
             }
         }
     }
-    let zoom_pending = s.zoom_scroll_target is .Some(_)
-    if s.view_mode is ViewMode.Continuous && layout_stable && s.scroll_page_request is .None && !zoom_pending {
+    if s.view_mode is ViewMode.Continuous && layout_stable && s.scroll_page_request is .None && s.zoom_scroll_target is .None {
         let top = ui.Scene.scroll_of(scene, stage_scroll_id())
         s.sync_continuous(top, window)
-    } else if s.view_mode is ViewMode.Single && layout_stable && !zoom_pending {
-        s.note_stage_scroll(ui.Scene.scroll_of(scene, stage_scroll_id()))
-    } else {
-        // Passes that skip the scroll sync (unstable layout, pending zoom or
-        // page jump) still cancel a pending link click when the real stage
-        // moved, so the deferred release cannot compare against a stale offset.
-        s.cancel_link_on_stage_scroll(ui.Scene.scroll_of(scene, stage_scroll_id()))
+    }
+    if s.view_mode is ViewMode.Single && layout_stable && s.zoom_scroll_target is .None {
+        s.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
     }
 }
