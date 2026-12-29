@@ -185,6 +185,33 @@ fn inline_entry_name(entries: [(Token, Token)], key: str) -> str {
     ""
 }
 
+fn inline_entry_numbers(entries: [(Token, Token)], key: str) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == key {
+                    match entries[i].1 {
+                        .Array(items) => {
+                            for j in 0..items.len() {
+                                match items[j] {
+                                    .Int(v) => out.push(v.to_f32()),
+                                    .Real(v) => out.push(v.to_f32()),
+                                    _ => {}
+                                }
+                            }
+                        },
+                        _ => {}
+                    }
+                    return out
+                }
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
 fn inline_filter_names(entries: [(Token, Token)]) -> Vec<str> {
     let out = Vec.new<str>()
     for i in 0..entries.len() {
