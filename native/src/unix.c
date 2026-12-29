@@ -664,13 +664,30 @@ int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
 #else
     const char *opener = "xdg-open";
 #endif
+    int fds[2];
+    if (pipe(fds) != 0) return -1;
+    /* Close-on-exec on the write end: a successful exec closes it and the
+       parent reads EOF; a failed exec writes its errno instead. */
+    int fd_flags = fcntl(fds[1], F_GETFD);
+    if (fd_flags >= 0) {
+        int set = fcntl(fds[1], F_SETFD, fd_flags | FD_CLOEXEC);
+        (void)set;
+    }
     pid_t pid = fork();
-    if (pid < 0) return -1;
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
     if (pid == 0) {
+        close(fds[0]);
         /* Double fork so the opener is reparented to init and reaped there,
            never left as a zombie of the app. */
         pid_t detached = fork();
-        if (detached != 0) _exit(detached < 0 ? 126 : 0);
+        if (detached != 0) {
+            close(fds[1]);
+            _exit(detached < 0 ? 126 : 0);
+        }
         setsid();
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
@@ -679,14 +696,25 @@ int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
             if (devnull > 2) close(devnull);
         }
         execlp(opener, opener, buf, (char *)NULL);
+        int exec_errno = errno;
+        ssize_t wrote = write(fds[1], &exec_errno, sizeof(exec_errno));
+        (void)wrote;
         _exit(127);
     }
+    close(fds[1]);
+    int exec_errno = 0;
+    ssize_t got = 0;
+    do {
+        got = read(fds[0], &exec_errno, sizeof(exec_errno));
+    } while (got < 0 && errno == EINTR);
+    close(fds[0]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return -1;
     }
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
-    return -1;
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) return -1;
+    if (got == (ssize_t)sizeof(exec_errno)) return -1;
+    return 0;
 }
 
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
