@@ -29,29 +29,34 @@ pub fn print_orientation_turns(orientation: PrintOrientation, width: f32, height
     }
 }
 
-fn pr_rgb(rgba: [u8], width: u64, height: u64) -> Vec<u8> {
-    let pixels = width * height
-    let out = Vec.with_capacity<u8>(pixels * 3u64)
-    for p in 0..pixels {
+// Flattens straight-alpha RGBA over white into tightly packed RGB inside the
+// same buffer: the destination index (3 bytes per pixel) never overtakes the
+// source index (4 bytes per pixel), so the extra RGB canvas is not needed.
+fn pr_flatten_rgb(move canvas: Canvas) -> Vec<u8> {
+    let pixels = canvas.width * canvas.height
+    let buf = canvas.rgba
+    let n = if pixels * 4u64 <= buf.len() { pixels } else { buf.len() / 4u64 }
+    for p in 0..n {
         let i = p * 4u64
-        if i + 3u64 >= rgba.len() { break }
-        let a = rgba[i + 3u64].to_u32()
+        let d = p * 3u64
+        let a = buf[i + 3u64].to_u32()
         if a == 255u32 {
-            out.push(rgba[i])
-            out.push(rgba[i + 1u64])
-            out.push(rgba[i + 2u64])
+            buf[d] = buf[i]
+            buf[d + 1u64] = buf[i + 1u64]
+            buf[d + 2u64] = buf[i + 2u64]
         } else if a == 0u32 {
-            out.push(255u8)
-            out.push(255u8)
-            out.push(255u8)
+            buf[d] = 255u8
+            buf[d + 1u64] = 255u8
+            buf[d + 2u64] = 255u8
         } else {
             let inv = 255u32 - a
-            out.push(((rgba[i].to_u32() * a + 255u32 * inv) / 255u32).to_u8())
-            out.push(((rgba[i + 1u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8())
-            out.push(((rgba[i + 2u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8())
+            buf[d] = ((buf[i].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
+            buf[d + 1u64] = ((buf[i + 1u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
+            buf[d + 2u64] = ((buf[i + 2u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
         }
     }
-    out
+    buf.truncate(n * 3u64)
+    buf
 }
 
 fn pr_number(mut out: std.bytes.Bytes, v: f32) {
@@ -99,6 +104,8 @@ pub fn print_pdf(
             fail .InvalidPageRange { msg: "print page out of range" }
         }
     }
+    // One document parse for every selected page's dimensions.
+    let page_dims = page_sizes(data)?
     let copy_count = print_clamp_copies(copies).to_u64()
     let unique = pages.len()
     let total = unique * copy_count
@@ -131,7 +138,9 @@ pub fn print_pdf(
     for u in 0..unique {
         let page_index = pages[u]
         let rendered = render_page_with_fonts(data, page_index, scale, fallback_regular, fallback_bold)?
-        let (pw, ph) = page_size(data, page_index, 1.0)?
+        let dims = page_dims[page_index]
+        let pw = dims.width
+        let ph = dims.height
         let turns = print_orientation_turns(orientation, pw, ph)
         let mw = if turns % 2u32 == 1u32 { ph } else { pw }
         let mh = if turns % 2u32 == 1u32 { pw } else { ph }
@@ -140,7 +149,7 @@ pub fn print_pdf(
         let oriented = rotate_canvas(move rendered, turns)
         let cw = oriented.width
         let ch = oriented.height
-        let rgb = pr_rgb(oriented.rgba.view_of(), cw, ch)
+        let rgb = pr_flatten_rgb(move oriented)
         let compressed = std.compress.deflate.deflate_zlib(rgb.view_of())
         pr_begin(mut out, mut offsets, img_first + u)
         out.push_str("<< /Type /XObject /Subtype /Image /Width ")
