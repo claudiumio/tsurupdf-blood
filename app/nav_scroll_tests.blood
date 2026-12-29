@@ -193,9 +193,30 @@ test "stage wheel anchor starts at the padded top when chrome is hidden" {
     assert tiny_full.1 >= BODY_PAD_TOP
 }
 
+test "wheel zoom anchors at the presented stage when the viewport is stale" {
+    let s = short_scroll_screen(false, 140.0)
+    let w = ui.Scene.open<Msg>(128u64, 600.0, 140.0)
+    app_step(mut w, s)
+    let stage = stage_scroll_id()
+    // The pass starts with the viewport from before the reflow: the presented
+    // stage is still 140 pt tall, so an anchor derived from the larger stale
+    // viewport lands below the stage, the wheel never reaches it, and the loop
+    // still records the zoom target as applied.
+    s.viewport = Viewport { width: 600.0, height: 300.0 }
+    let .Some(plan) = s.wheel_zoom_plan(-50.0, 300.0, 0u64) else {
+        assert false
+        return
+    }
+    assert plan.scroll > 0.5
+    assert s.apply_wheel_zoom(-50.0, 300.0, 0u64)
+    assert nav_loop_pass(mut w, mut s)
+    assert (ui.Scene.scroll_of(w, stage) - plan.scroll).abs() < 0.5
+}
+
 test "main loop applies pending scroll through the shared helper" {
     provide { std.sys.Host } {
         let main = try { std.sys.Fs.read_text("app/main.blood")? } catch { _ => "".clone() }
         assert main.contains("screen.apply_pending_scroll(mut scene, window, layout_stable)")
+        assert !main.contains("take_scroll_page_request()")
     }
 }
