@@ -228,7 +228,13 @@ test "inline image masks use one bit per pixel for data length" {
 test "inline images stop cleanly on truncated or oversized input" {
     let no_id = std.bytes.of_str("q BI /W 2 /H 1 ")
     let toks = parse_tokens(no_id.view_of())
-    assert toks.len() == 1u64 && toks[0] == Token.Op("q")
+    assert toks.len() == 6u64
+    assert toks[0] == Token.Op("q")
+    assert toks[1] == Token.Op("BI")
+    assert toks[2] == Token.Name("W")
+    assert toks[3] == Token.Int(2)
+    assert toks[4] == Token.Name("H")
+    assert toks[5] == Token.Int(1)
 
     let short = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G ID ", [0x41u8], "")
     let t2 = parse_tokens(short.view_of())
@@ -250,6 +256,18 @@ test "inline images stop cleanly on truncated or oversized input" {
         _ => assert false
     }
     assert t3[1] == Token.Op("q")
+}
+
+test "malformed inline image keeps following text and operators" {
+    let stream = std.bytes.of_str("BI /W 2 /H 1 (Hello) Tj")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 7u64
+    assert toks[0] == Token.Op("BI")
+    match toks[5] {
+        .Str(s) => assert std.text.from_utf8_lossy(s.view_of()) == "Hello",
+        _ => assert false
+    }
+    assert toks[6] == Token.Op("Tj")
 }
 
 test "inline decode rejects data over the limit and malformed filters" {
@@ -366,4 +384,15 @@ test "inline images with unsupported filters skip probing and stay skippable" {
     }
     assert toks[1] == Token.Op("EI")
     assert toks[2] == Token.Op("q")
+}
+
+test "inline image geometry clamps oversized real numbers" {
+    let stream = std.bytes.of_str("BI /W 99999999999999999999999999999999 /H 99999999999999999999999999999999 /BPC 8 /CS /G ID A EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
 }
