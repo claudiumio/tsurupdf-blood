@@ -292,9 +292,9 @@ fn lk_display_rect(m: Matrix, r: Rect) -> Rect {
     Rect.from_corners(min_x, min_y, max_x, max_y)
 }
 
-fn lk_display_links(links: Vec<PageLink>, m: Matrix) -> Vec<PageLink> {
+fn lk_display_links(move links: Vec<PageLink>, m: Matrix) -> Vec<PageLink> {
     let out = Vec.with_capacity<PageLink>(links.len())
-    for l in links {
+    for l in move links {
         out.push(PageLink { rect: lk_display_rect(m, l.rect), target: l.target })
     }
     out
@@ -317,5 +317,5 @@ pub fn page_links_display(data: [u8], page_index: u64) -> Vec<PageLink> fails { 
     let rotate = page.inh_rotate ?? 0i64
     let links = lk_page_of(data, mut doc, page.obj_num)?
     let pm = page_matrix(media, cb, rotate, 1.0)
-    lk_display_links(links, pm)
+    lk_display_links(move links, pm)
 }
