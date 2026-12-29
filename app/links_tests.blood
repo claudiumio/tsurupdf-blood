@@ -92,6 +92,33 @@ fn links_tall_text_screen() -> Screen {
     s
 }
 
+// One 300x200 page with a URI link whose /Rect extends far past the right
+// edge (user [20 150 10000 180] -> display x 20..10020, y 20..50).
+fn links_hostile_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>"))
+    objs.push(sel_obj("<< /Type /Annot /Subtype /Link /Rect [20 150 10000 180] /A << /S /URI /URI (https://example.com/doc) >> >>"))
+    sel_pdf(objs)
+}
+
+fn links_hostile_screen() -> Screen {
+    let s = bare_screen()
+    s.adopt_document("hostile.pdf", links_hostile_doc(), 1u64, PageLabels.empty())
+    s.factor = 1.0
+    s.image = ui.ImageId { raw: 1u32 }
+    s.image_w = 300.0
+    s.image_h = 200.0
+    s.image_base_w = 300.0
+    s.image_base_h = 200.0
+    s.media = MediaBox { width: 300.0, height: 200.0 }
+    s.rendered_page = .Some(PageNo.from_index(0))
+    s.rendered_scale = Scale.from_factor(1.0)
+    s.dirty = false
+    s
+}
+
 fn link_hover_id() -> ui.Id {
     ui.key("window").child("content").child("body").child("stage").child("page_area")
         .child("page_frame").child("link_hover_offset").child("link_hover_row").child("link_hover")
@@ -138,6 +165,33 @@ test "link rect maps to rotated page-image pixels" {
     assert (s3.w - 60.0).abs() < 0.001 && (s3.h - 200.0).abs() < 0.001
 }
 
+test "link rect screen clamps oversized and non-finite rects to the page" {
+    // /Rect [20 150 10000 180] on 300x200: display x 20..10020, y 20..50.
+    let r = sumi.Rect { x: 20.0, y: 20.0, w: 10000.0, h: 30.0 }
+    let c0 = link_rect_screen(r, 1.0, 0u32, 300.0, 200.0)
+    assert (c0.x - 20.0).abs() < 0.001 && (c0.y - 20.0).abs() < 0.001
+    assert (c0.w - 280.0).abs() < 0.001 && (c0.h - 30.0).abs() < 0.001
+    // 90° clockwise: the rotated page is 200x300, clamped before rotating.
+    let c1 = link_rect_screen(r, 1.0, 1u32, 300.0, 200.0)
+    assert (c1.x - 150.0).abs() < 0.001 && (c1.y - 20.0).abs() < 0.001
+    assert (c1.w - 30.0).abs() < 0.001 && (c1.h - 280.0).abs() < 0.001
+    assert c1.x >= 0.0 && c1.x + c1.w <= 200.0 + 0.001
+    assert c1.y >= 0.0 && c1.y + c1.h <= 300.0 + 0.001
+    // A rect entirely off the page becomes empty and paints no overlay.
+    let empty = link_rect_screen(sumi.Rect { x: 320.0, y: 20.0, w: 100.0, h: 30.0 }, 1.0, 0u32, 300.0, 200.0)
+    assert empty.w <= 0.0 && empty.h <= 0.0
+    // Infinite and NaN endpoints stay finite and inside the page.
+    let big: f32 = 1.0e38
+    let inf = big * 10.0
+    let cinf = link_rect_screen(sumi.Rect { x: 20.0, y: 20.0, w: inf, h: 30.0 }, 1.0, 0u32, 300.0, 200.0)
+    assert (cinf.x - 20.0).abs() < 0.001 && (cinf.w - 280.0).abs() < 0.001
+    let nan = inf - inf
+    let cnan = link_rect_screen(sumi.Rect { x: nan, y: 20.0, w: 100.0, h: 30.0 }, 1.0, 0u32, 300.0, 200.0)
+    assert std.f32.is_finite(cnan.x) && std.f32.is_finite(cnan.y)
+    assert std.f32.is_finite(cnan.w) && std.f32.is_finite(cnan.h)
+    assert cnan.x >= 0.0 && cnan.x + cnan.w <= 300.0
+}
+
 test "only navigable URI schemes are allowed" {
     assert link_uri_allowed("https://example.com/a")
     assert link_uri_allowed("http://example.com")
@@ -160,6 +214,7 @@ test "a short click on a URI link queues the URL and a drag does not" {
     assert s.link_press_active()
     s.release_link_press(0u64, 60.0, 35.0)
     assert !s.link_press_active()
+    s.finish_link_release()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
     assert s.take_link_url_request() is .None
 
@@ -167,29 +222,50 @@ test "a short click on a URI link queues the URL and a drag does not" {
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 60.0, 42.0)
     s.release_link_press(0u64, 60.0, 42.0)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
 
     // Leaving the link while pressed also cancels the activation.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 200.0, 100.0)
     s.release_link_press(0u64, 200.0, 100.0)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
 
     // A move inside the slop is still a click.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 61.0, 36.0)
     s.release_link_press(0u64, 61.0, 36.0)
+    s.finish_link_release()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 
     // Releasing where the link no longer is (a scroll moved the page under the
     // pointer between press and release) does not activate it.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.release_link_press(0u64, 60.0, 135.0)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
     // Releasing on a different page also cancels it.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.release_link_press(1u64, 70.0, 35.0)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
+}
+
+test "scrolling cancels a released link press before the click resolves" {
+    let s = link_screen()
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    s.release_link_press(0u64, 60.0, 35.0)
+    assert !s.link_press_active()
+    s.note_stage_scroll(120.0)
+    s.finish_link_release()
+    assert s.take_link_url_request() is .None
+    // Without a scroll the queued click resolves on the next pass.
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    s.release_link_press(0u64, 60.0, 35.0)
+    assert !s.link_press_active()
+    s.finish_link_release()
+    assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 }
 
 test "an internal link navigates through the reading history" {
@@ -198,6 +274,7 @@ test "an internal link navigates through the reading history" {
     // GoTo link display rect: x 20..120, y 140..170.
     s.begin_link_press(0u64, 60.0, 155.0, false)
     s.release_link_press(0u64, 60.0, 155.0)
+    s.finish_link_release()
     assert s.page.index() == 1u32
     assert s.history.len() == 2u64 && s.history_at == 1u64
     assert s.take_link_url_request() is .None
@@ -233,15 +310,18 @@ test "links hit the page under the pointer in continuous mode" {
     s.begin_link_press(0u64, 70.0, 155.0, false)
     assert s.link_hover is .Some(_)
     s.release_link_press(0u64, 70.0, 155.0)
+    s.finish_link_release()
     assert s.page.index() == 1u32
     // Page 1 has its own link at display y 20..50 back to page 0.
     s.begin_link_press(1u64, 70.0, 35.0, false)
     s.release_link_press(1u64, 70.0, 35.0)
+    s.finish_link_release()
     assert s.page.index() == 0u32
     // A drag on page 1 does not navigate.
     s.begin_link_press(1u64, 70.0, 35.0, false)
     s.move_link_pointer(1u64, 70.0, 60.0)
     s.release_link_press(1u64, 70.0, 60.0)
+    s.finish_link_release()
     assert s.page.index() == 0u32
 }
 
@@ -259,6 +339,7 @@ test "dragging a text selection clears the link hover instead of tinting it" {
     s.move_link_pointer(0u64, 60.5, 35.5)
     assert s.link_hover is .None
     s.release_link_press(0u64, 60.5, 35.5)
+    s.finish_link_release()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 
     // Dragging past the slop while selecting keeps the hover hidden and cancels the press.
@@ -271,6 +352,7 @@ test "dragging a text selection clears the link hover instead of tinting it" {
     s.move_link_pointer(0u64, 60.0, 35.0)
     assert s.link_hover is .None
     s.release_link_press(0u64, 60.0, 35.0)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
     // After the drag ends, hovering works again.
     s.select_dragging = false
@@ -312,14 +394,66 @@ test "hovering a link paints the overlay and a click activates it" {
     assert (overlay.w - 100.0).abs() < 0.01 && (overlay.h - 30.0).abs() < 0.01
     assert (overlay.x - (page.x + 20.0)).abs() < 1.01 && (overlay.y - (page.y + 20.0)).abs() < 1.01
 
-    // Click: Down and Up at the same point.
+    // Click: Down and Up at the same point; the next loop pass resolves the click.
     w.input(mut s, ui.Input.Down { x, y })
     w.input(mut s, ui.Input.Up { x, y })
+    s.finish_link_release()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 
     // Moving off the link clears the hover.
     w.input(mut s, ui.Input.Move { x: page.x + 250.0, y: page.y + 120.0 })
     assert s.link_hover is .None
+}
+
+test "hostile oversized link rect is clamped before the hover overlay" {
+    let s = links_hostile_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let x = page.x + 70.0
+    let y = page.y + 35.0
+    w.input(mut s, ui.Input.Move { x, y })
+    assert s.link_hover is .Some(_)
+    sel_step(mut w, s)
+    let .Some(overlay) = w.rect_of(link_hover_id()) else {
+        assert false
+        return
+    }
+    // Only the in-page part of /Rect [20 150 10000 180] is painted: 280x30 inside 300x200.
+    assert (overlay.w - 280.0).abs() < 0.5 && (overlay.h - 30.0).abs() < 0.5
+    assert overlay.x >= page.x - 0.01 && overlay.x + overlay.w <= page.x + page.w + 0.01
+    assert overlay.y >= page.y - 0.01 && overlay.y + overlay.h <= page.y + page.h + 0.01
+    assert page.w <= 300.5
+    // The hit-test still clicks the link inside the page.
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Up { x, y })
+    s.finish_link_release()
+    assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
+}
+
+test "rotated hostile link overlay clamps on the rotated axes" {
+    let s = links_hostile_screen()
+    s.rotation = 1u32
+    s.image_w = 200.0
+    s.image_h = 300.0
+    s.image_base_w = 300.0
+    s.image_base_h = 200.0
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    // Forward-rotate display point (70, 35) through 90°: (base_h - 35, 70) = (165, 70).
+    s.move_link_pointer(0u64, 165.0, 70.0)
+    assert s.link_hover is .Some(_)
+    sel_step(mut w, s)
+    let .Some(overlay) = w.rect_of(link_hover_id()) else {
+        assert false
+        return
+    }
+    // Clamped display rect 20..300 x 20..50 rotates to x 150..180, y 20..300 on the 200x300 page.
+    assert (overlay.x - (page.x + 150.0)).abs() < 1.01 && (overlay.y - (page.y + 20.0)).abs() < 1.01
+    assert (overlay.w - 30.0).abs() < 0.5 && (overlay.h - 280.0).abs() < 0.5
+    assert overlay.x >= page.x - 0.01 && overlay.x + overlay.w <= page.x + page.w + 0.01
+    assert overlay.y >= page.y - 0.01 && overlay.y + overlay.h <= page.y + page.h + 0.01
 }
 
 test "a drag from a link does not activate it" {
@@ -332,6 +466,7 @@ test "a drag from a link does not activate it" {
     w.input(mut s, ui.Input.Down { x, y })
     w.input(mut s, ui.Input.Move { x: x + 30.0, y: y + 20.0 })
     w.input(mut s, ui.Input.Up { x: x + 30.0, y: y + 20.0 })
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
     assert !s.link_press_active()
 }
@@ -362,6 +497,7 @@ test "a one-point drift across a character boundary in link text still opens the
     assert s.link_hover is .None
     assert s.link_press_active()
     w.input(mut s, ui.Input.Up { x: x1, y })
+    s.finish_link_release()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 }
 
@@ -392,6 +528,7 @@ test "dragging across link text selects and does not open the link" {
     w.input(mut s, ui.Input.Move { x: xb, y: yb })
     assert s.link_hover is .None
     w.input(mut s, ui.Input.Up { x: xb, y: yb })
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
     assert s.selected_text() != ""
     // After release, hovering works again.
@@ -411,6 +548,7 @@ test "releasing a link press outside the link does not open it" {
     w.input(mut s, ui.Input.Down { x, y })
     assert s.link_press_active()
     w.input(mut s, ui.Input.Up { x: page.x + 200.0, y })
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
     assert !s.link_press_active()
 }
@@ -440,6 +578,35 @@ test "scrolling between a link press and release does not open the link" {
     s.note_stage_scroll(top1)
     assert !s.link_press_active()
     w.input(mut s, ui.Input.Up { x, y })
+    s.finish_link_release()
+    assert s.take_link_url_request() is .None
+}
+
+test "a wheel and up in the same input batch do not open the stale link" {
+    let s = links_tall_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let r = ex.chars[0u64].rect
+    let x = page.x + r.x + r.w * 0.5
+    let y = page.y + r.y + r.h * 0.5
+    let scroll_id = stage_scroll_id()
+    let top0 = ui.Scene.scroll_of(w, scroll_id)
+    w.input(mut s, ui.Input.Down { x, y })
+    assert s.link_press_active()
+    w.input(mut s, ui.Input.Wheel {
+        x, y, dy: 120.0, dx: 0.0,
+        phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false,
+    })
+    // Up arrives in the same poll batch, before the main loop samples the stage scroll.
+    w.input(mut s, ui.Input.Up { x, y })
+    assert !s.link_press_active()
+    let top1 = ui.Scene.scroll_of(w, scroll_id)
+    assert top1 > top0 + 50.0
+    // Next pass: the scroll bookkeeping cancels the pending click before it resolves.
+    s.note_stage_scroll(top1)
+    s.finish_link_release()
     assert s.take_link_url_request() is .None
 }
 
@@ -458,53 +625,4 @@ test "a stage scroll cancels a pending link press" {
     // Without a press the offset is still tracked.
     s.note_stage_scroll(30.0)
     assert s.scroll_top == 30.0
-}
-
-test "a host scroll event cancels a pending link press" {
-    let s = link_screen()
-    s.begin_link_press(0u64, 60.0, 35.0, false)
-    assert s.link_press_active()
-    // Non-scroll events and empty scrolls leave the press alone.
-    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    assert s.link_press_active()
-    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    assert s.link_press_active()
-    // A wheel with a delta cancels it before the rest of the batch is routed.
-    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: -1920, t_ns: 0u64 })
-    assert !s.link_press_active()
-}
-
-test "a wheel and release in the same host batch does not open the link" {
-    provide { ui.WindowHost } {
-        let s = links_tall_text_screen()
-        let hsh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
-        let _ = w.step_host_with(s, mut hsh, { st, mut v => Screen.paint(st, mut v) })
-        let page = sel_page_rect(w)
-        let ex = sumi.extract_text(s.data.view_of(), 0u64)?
-        let r = ex.chars[0u64].rect
-        let x = page.x + r.x + r.w * 0.5
-        let y = page.y + r.y + r.h * 0.5
-        let ax = (x * 16.0).round().to_i32()
-        let ay = (y * 16.0).round().to_i32()
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ax, b: ay, t_ns: 0u64 }
-        let press: [ui.engine.HostEvent; 1] = [down]
-        assert route_host_batch(mut hsh, press, 1u64, mut w, mut s)
-        assert s.link_press_active()
-        // Let the main loop present the pending press before the next poll batch.
-        let _ = w.step_host_with(s, mut hsh, { st, mut v => Screen.paint(st, mut v) })
-        assert s.link_press_active()
-        let scroll_id = stage_scroll_id()
-        let top0 = ui.Scene.scroll_of(w, scroll_id)
-        // Wheel and Up in one polled batch: the ui routes both against the last
-        // presented frame, so the Up still carries the pre-scroll page point.
-        let wheel = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: -1920, t_ns: 0u64 }
-        let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ax, b: ay, t_ns: 0u64 }
-        let batch: [ui.engine.HostEvent; 2] = [wheel, up]
-        assert route_host_batch(mut hsh, batch, 2u64, mut w, mut s)
-        // The wheel still scrolled the stage, and the frozen Up did not open the link.
-        assert ui.Scene.scroll_of(w, scroll_id) > top0 + 50.0
-        assert s.take_link_url_request() is .None
-        assert !s.link_press_active()
-    }
 }
