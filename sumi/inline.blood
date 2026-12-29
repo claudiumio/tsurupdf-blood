@@ -1,0 +1,558 @@
+namespace sumi
+
+// Inline images (ISO 32000-1 8.9.7): BI <dict> ID <data> EI inside a content
+// stream. Keys and Filter/ColorSpace names use the abbreviations from Tables
+// 93 and 94; entries are normalised to the full names here so callers share
+// one spelling with image XObjects. Image data is kept encoded; callers run
+// inline_decode with the same limit they use for stream data.
+
+pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64;
+
+@derive(Eq)
+pub struct InlineImage {
+    pub entries: Vec<(Token, Token)>,
+    pub data: Vec<u8>,
+    pub end: u64,
+}
+
+fn inline_key(name: str) -> str {
+    if name == "BPC" { return "BitsPerComponent" }
+    if name == "CS" { return "ColorSpace" }
+    if name == "D" { return "Decode" }
+    if name == "DP" { return "DecodeParms" }
+    if name == "F" { return "Filter" }
+    if name == "H" { return "Height" }
+    if name == "IM" { return "ImageMask" }
+    if name == "I" { return "Interpolate" }
+    if name == "W" { return "Width" }
+    name
+}
+
+fn inline_filter_key(name: str) -> str {
+    if name == "AHx" { return "ASCIIHexDecode" }
+    if name == "A85" { return "ASCII85Decode" }
+    if name == "LZW" { return "LZWDecode" }
+    if name == "Fl" { return "FlateDecode" }
+    if name == "RL" { return "RunLengthDecode" }
+    if name == "CCF" { return "CCITTFaxDecode" }
+    if name == "DCT" { return "DCTDecode" }
+    name
+}
+
+fn inline_cs_key(name: str) -> str {
+    if name == "G" { return "DeviceGray" }
+    if name == "RGB" { return "DeviceRGB" }
+    if name == "CMYK" { return "DeviceCMYK" }
+    if name == "I" { return "Indexed" }
+    name
+}
+
+fn inline_word_at(data: [u8], q: u64, word: str) -> bool {
+    let n = data.len()
+    let wlen = word.len()
+    if q > n || wlen > n - q { return false }
+    for i in 0..wlen {
+        if data[q + i] != word.byte(i) { return false }
+    }
+    let after = q + wlen
+    after >= n || !is_regular(data[after])
+}
+
+fn inline_bi_at(data: [u8], q: u64) -> bool {
+    let n = data.len()
+    if q + 1u64 >= n { return false }
+    if data[q] != 'B' || data[q + 1u64] != 'I' { return false }
+    let after = q + 2u64
+    after >= n || is_ws(data[after]) || is_delim(data[after])
+}
+
+fn inline_norm_filter(tok: Token) -> Token {
+    match tok {
+        .Name(s) => Token.Name(inline_filter_key(s)),
+        .Array(items) => {
+            let out = Vec.new<Token>()
+            for item in move items {
+                match item {
+                    .Name(s) => out.push(Token.Name(inline_filter_key(s))),
+                    other => out.push(other),
+                }
+            }
+            Token.Array(out)
+        },
+        other => other,
+    }
+}
+
+fn inline_norm_colorspace(tok: Token) -> Token {
+    match tok {
+        .Name(s) => Token.Name(inline_cs_key(s)),
+        .Array(items) => {
+            let out = Vec.new<Token>()
+            let idx = 0u64
+            for item in move items {
+                if idx < 2u64 {
+                    match item {
+                        .Name(s) => out.push(Token.Name(inline_cs_key(s))),
+                        other => out.push(other),
+                    }
+                } else {
+                    out.push(item)
+                }
+                idx = idx + 1u64
+            }
+            Token.Array(out)
+        },
+        other => other,
+    }
+}
+
+fn inline_ei_at(data: [u8], i: u64) -> bool {
+    let n = data.len()
+    if i == 0u64 || i + 1u64 >= n { return false }
+    if !is_ws(data[i - 1u64]) { return false }
+    if data[i] != 'E' || data[i + 1u64] != 'I' { return false }
+    let after = i + 2u64
+    if after >= n { return true }
+    is_ws(data[after]) || is_delim(data[after])
+}
+
+fn inline_first_ei(data: [u8], from: u64) -> u64 {
+    let n = data.len()
+    if from >= n { return 0u64 }
+    let found = loop (i: u64 = from + 1u64) {
+        if i + 1u64 >= n { break 0u64 }
+        if inline_ei_at(data, i) { break i }
+        continue(i + 1u64)
+    }
+    found
+}
+
+fn inline_skip_ei(data: [u8], p: u64) -> u64 {
+    let q = skip_ws(data, p)
+    if inline_word_at(data, q, "EI") { return q + 2u64 }
+    p
+}
+
+fn inline_entry_int(entries: [(Token, Token)], key: str, def: i64) -> i64 {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == key {
+                    match entries[i].1 {
+                        .Int(v) => return v,
+                        .Real(v) => return v.floor().to_i64(),
+                        _ => return def,
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    def
+}
+
+fn inline_entry_bool(entries: [(Token, Token)], key: str, def: bool) -> bool {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == key {
+                    match entries[i].1 {
+                        .Bool(v) => return v,
+                        _ => return def,
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    def
+}
+
+fn inline_entry_name(entries: [(Token, Token)], key: str) -> str {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == key {
+                    match entries[i].1 {
+                        .Name(v) => return v,
+                        _ => return "",
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn inline_filter_names(entries: [(Token, Token)]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == "Filter" {
+                    match entries[i].1 {
+                        .Name(s) => out.push(inline_filter_key(s)),
+                        .Array(items) => {
+                            for j in 0..items.len() {
+                                match items[j] {
+                                    .Name(s) => out.push(inline_filter_key(s)),
+                                    _ => {}
+                                }
+                            }
+                        },
+                        _ => {}
+                    }
+                    return out
+                }
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+fn inline_colorspace_components(entries: [(Token, Token)]) -> Option<u64> {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == "ColorSpace" {
+                    match entries[i].1 {
+                        .Name(s) => {
+                            let n = inline_cs_key(s)
+                            if n == "DeviceGray" { return .Some(1u64) }
+                            if n == "DeviceRGB" { return .Some(3u64) }
+                            if n == "DeviceCMYK" { return .Some(4u64) }
+                            return .None
+                        },
+                        .Array(items) => {
+                            if items.len() >= 1u64 {
+                                match items[0] {
+                                    .Name(s) => {
+                                        if inline_cs_key(s) == "Indexed" { return .Some(1u64) }
+                                    },
+                                    _ => {}
+                                }
+                            }
+                            return .None
+                        },
+                        _ => return .None,
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn inline_expected_len(entries: [(Token, Token)]) -> Option<u64> {
+    let mask = inline_entry_bool(entries, "ImageMask", false)
+    let w = inline_entry_int(entries, "Width", 0i64)
+    let h = inline_entry_int(entries, "Height", 0i64)
+    if w <= 0i64 || h <= 0i64 { return .None }
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let bits = 1u64
+    let comps = 1u64
+    if !mask {
+        let bpc = inline_entry_int(entries, "BitsPerComponent", 8i64)
+        if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 {
+            return .None
+        }
+        bits = bpc.to_u64()
+        let .Some(c) = inline_colorspace_components(entries) else { return .None }
+        comps = c
+    }
+    if width > MAX_INLINE_IMAGE_BYTES || height > MAX_INLINE_IMAGE_BYTES {
+        return .Some(MAX_INLINE_IMAGE_BYTES + 1u64)
+    }
+    let row_bits = width * comps * bits
+    let row = (row_bits + 7u64) / 8u64
+    if row == 0u64 || height > (MAX_INLINE_IMAGE_BYTES + 1u64) / row {
+        return .Some(MAX_INLINE_IMAGE_BYTES + 1u64)
+    }
+    .Some(row * height)
+}
+
+// Parses the BI dictionary and locates the end of the image data. p0 points
+// just after the BI operator. Returns None when the dictionary is truncated
+// before ID; otherwise end is the first byte after EI (or the stream length
+// when a truncated image has no EI). data is empty when the image is over the
+// limit or truncated, so callers skip it instead of drawing partial bytes.
+fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
+    let n = data.len()
+    if p0 > n { return .None }
+    let entries = Vec.new<(Token, Token)>()
+    let after_id = loop (p: u64 = p0) {
+        let q = skip_ws(data, p)
+        if q >= n { break 0u64 }
+        if inline_word_at(data, q, "ID") {
+            let d0 = q + 2u64
+            let d = if d0 < n && is_ws(data[d0]) {
+                if data[d0] == '\r' && d0 + 1u64 < n && data[d0 + 1u64] == '\n' {
+                    d0 + 2u64
+                } else {
+                    d0 + 1u64
+                }
+            } else {
+                d0
+            }
+            break d
+        }
+        let (key_opt, kp) = value_at(data, q)
+        let .Some(key_tok) = key_opt else { break 0u64 }
+        let (val_opt, vp) = value_at(data, kp)
+        let .Some(val) = val_opt else { break 0u64 }
+        match key_tok {
+            .Name(name) => {
+                let k = inline_key(name)
+                let v = if k == "Filter" {
+                    inline_norm_filter(val)
+                } else if k == "ColorSpace" {
+                    inline_norm_colorspace(val)
+                } else {
+                    val
+                }
+                entries.push((Token.Name(k), v))
+            },
+            _ => {}
+        }
+        continue(vp)
+    }
+    if after_id == 0u64 { return .None }
+    if after_id >= n {
+        return .Some(InlineImage { entries, data: Vec.new(), end: n })
+    }
+    let filters = inline_filter_names(entries.view_of())
+    let expected = inline_expected_len(entries.view_of())
+
+    if filters.len() == 0u64 {
+        if expected is .Some(need) {
+            let avail = n - after_id
+            if need <= limit && need <= avail {
+                let end_data = after_id + need
+                let raw = data[after_id..end_data].to_vec()
+                let end = inline_skip_ei(data, end_data)
+                return .Some(InlineImage { entries, data: raw, end })
+            }
+            let ei = inline_first_ei(data, after_id)
+            if ei != 0u64 {
+                return .Some(InlineImage { entries, data: Vec.new(), end: ei + 2u64 })
+            }
+            return .Some(InlineImage { entries, data: Vec.new(), end: n })
+        }
+    }
+
+    // Filtered data, or unfiltered data whose sample length cannot be derived:
+    // try each EI delimiter and accept the first where the filters decode to
+    // at least the expected samples. A whitespace-EI pair inside the data
+    // therefore does not end the image.
+    let first = 0u64
+    let accepted = 0u64
+    let accepted_trim = 0u64
+    let _ = loop (i: u64 = after_id + 1u64) {
+        if i + 1u64 >= n { break 0u64 }
+        if inline_ei_at(data, i) {
+            if first == 0u64 { first = i }
+            let r0 = i - 1u64
+            let r = loop (r: u64 = r0) {
+                if r > after_id && is_ws(data[r - 1u64]) { continue(r - 1u64) }
+                break r
+            }
+            let ok = try {
+                let decoded = inline_decode(entries.view_of(), data[after_id..r], limit)?
+                match expected {
+                    .Some(need) => decoded.len() >= need,
+                    .None => true,
+                }
+            } catch {
+                _ => false
+            }
+            if ok {
+                accepted = i
+                accepted_trim = r
+                break 1u64
+            }
+        }
+        continue(i + 1u64)
+    }
+    if accepted != 0u64 {
+        let raw_len = accepted_trim - after_id
+        let raw = if raw_len <= limit {
+            data[after_id..accepted_trim].to_vec()
+        } else {
+            Vec.new()
+        }
+        return .Some(InlineImage { entries, data: raw, end: accepted + 2u64 })
+    }
+    if first != 0u64 {
+        let r = loop (r: u64 = first - 1u64) {
+            if r > after_id && is_ws(data[r - 1u64]) { continue(r - 1u64) }
+            break r
+        }
+        let raw_len = r - after_id
+        let raw = if raw_len <= limit {
+            data[after_id..r].to_vec()
+        } else {
+            Vec.new()
+        }
+        return .Some(InlineImage { entries, data: raw, end: first + 2u64 })
+    }
+    .Some(InlineImage { entries, data: Vec.new(), end: n })
+}
+
+fn inline_parm_token_int(dp: Token, idx: u64, key: str, def: i64) -> i64 {
+    match dp {
+        .Dict(pairs) => return inline_entry_int(pairs.view_of(), key, def),
+        .Array(items) => {
+            if idx < items.len() {
+                match items[idx] {
+                    .Dict(pairs) => return inline_entry_int(pairs.view_of(), key, def),
+                    _ => return def,
+                }
+            }
+        },
+        _ => {}
+    }
+    def
+}
+
+fn inline_parm_token_bool(dp: Token, idx: u64, key: str, def: bool) -> bool {
+    match dp {
+        .Dict(pairs) => return inline_entry_bool(pairs.view_of(), key, def),
+        .Array(items) => {
+            if idx < items.len() {
+                match items[idx] {
+                    .Dict(pairs) => return inline_entry_bool(pairs.view_of(), key, def),
+                    _ => return def,
+                }
+            }
+        },
+        _ => {}
+    }
+    def
+}
+
+fn inline_parm_int(entries: [(Token, Token)], idx: u64, key: str, def: i64) -> i64 {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == "DecodeParms" {
+                    return inline_parm_token_int(entries[i].1, idx, key, def)
+                }
+            },
+            _ => {}
+        }
+    }
+    def
+}
+
+fn inline_parm_bool(entries: [(Token, Token)], idx: u64, key: str, def: bool) -> bool {
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == "DecodeParms" {
+                    return inline_parm_token_bool(entries[i].1, idx, key, def)
+                }
+            },
+            _ => {}
+        }
+    }
+    def
+}
+
+fn inline_apply_predictor(
+    entries: [(Token, Token)], idx: u64, data: [u8], limit: u64,
+) -> Vec<u8> fails { pdf.Error } {
+    let pred = inline_parm_int(entries, idx, "Predictor", 1i64)
+    if pred == 1i64 { return data.to_vec() }
+    let colors = inline_parm_int(entries, idx, "Colors", 1i64)
+    let bpc = inline_parm_int(entries, idx, "BitsPerComponent", 8i64)
+    let columns = inline_parm_int(entries, idx, "Columns", 1i64)
+    if pred < 0i64 || colors < 0i64 || bpc < 0i64 || columns < 0i64 {
+        fail .BadDecompress { msg: "invalid predictor integer" }
+    }
+    predictor_decode(
+        data, pred.to_u64(), colors.to_u64(), bpc.to_u64(), columns.to_u64(), limit,
+    )
+}
+
+fn inline_apply_filter(
+    entries: [(Token, Token)], idx: u64, name: str, raw: [u8], limit: u64, is_last: bool,
+) -> Vec<u8> fails { pdf.Error } {
+    if name == "FlateDecode" || name == "Fl" {
+        let opts = std.compress.deflate.Options { max_out: limit, max_blocks: FLATE_MAX_BLOCKS }
+        let inflated = std.compress.deflate.inflate_zlib(raw, opts) catch {
+            e => fail .BadDecompress { msg: "FlateDecode: $e" }
+        }
+        return inline_apply_predictor(entries, idx, inflated.view_of(), limit)
+    }
+    if name == "ASCII85Decode" || name == "A85" {
+        return ascii85_decode(raw, limit)
+    }
+    if name == "ASCIIHexDecode" || name == "AHx" {
+        return ascii_hex_decode(raw, limit)
+    }
+    if name == "RunLengthDecode" || name == "RL" {
+        return run_length_decode(raw, limit)
+    }
+    if name == "LZWDecode" || name == "LZW" {
+        let early = inline_parm_int(entries, idx, "EarlyChange", 1i64)
+        if early != 0i64 && early != 1i64 { fail .BadDecompress { msg: "LZW: invalid EarlyChange" } }
+        let decoded = lzw_decode(raw, early.to_u64(), limit)?
+        return inline_apply_predictor(entries, idx, decoded.view_of(), limit)
+    }
+    if name == "DCTDecode" || name == "DCT" {
+        let t = inline_parm_int(entries, idx, "ColorTransform", -1i64)
+        let decoded = dct_decode(raw, limit)?
+        if t != -1i64 {
+            if t != 0i64 && t != 1i64 { fail .BadDecompress { msg: "DCTDecode: invalid /ColorTransform" } }
+            validate_dct_color_transform(raw, t.to_u8())?
+        }
+        return decoded
+    }
+    if name == "CCITTFaxDecode" || name == "CCF" {
+        let k = inline_parm_int(entries, idx, "K", 0i64)
+        let columns = inline_parm_int(entries, idx, "Columns", 1728i64)
+        let rows = inline_parm_int(entries, idx, "Rows", 0i64)
+        let p = CcittParams {
+            k,
+            columns: if columns > 0i64 { columns.to_u64() } else { 0u64 },
+            rows: if rows > 0i64 { rows.to_u64() } else { 0u64 },
+            black_is1: inline_parm_bool(entries, idx, "BlackIs1", false),
+            byte_align: inline_parm_bool(entries, idx, "EncodedByteAlign", false),
+            end_of_line: inline_parm_bool(entries, idx, "EndOfLine", false),
+            end_of_block: inline_parm_bool(entries, idx, "EndOfBlock", true),
+        }
+        let height = if is_last { inline_entry_int(entries, "Height", 0i64) } else { 0i64 }
+        return ccitt_decode_params(p, height, raw, limit)
+    }
+    if name == "JBIG2Decode" || name == "JPXDecode" {
+        return Vec.new<u8>()
+    }
+    fail .Unsupported { what: "stream filter /$name" }
+}
+
+// Decodes the inline image data through its /Filter chain with the same
+// filters, predictors and limits used for PDF streams.
+fn inline_decode(entries: [(Token, Token)], raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
+    let filters = inline_filter_names(entries)
+    let count = filters.len()
+    if count == 0u64 { return copy_raw(raw, limit)? }
+    if count > FILTER_MAX_CHAIN { fail .LimitExceeded { what: "filter chain length" } }
+    let cur = copy_raw(raw, limit)?
+    let idx = 0u64
+    for name in move filters {
+        cur = inline_apply_filter(entries, idx, name, cur.view_of(), limit, idx + 1u64 == count)?
+        idx = idx + 1u64
+    }
+    cur
+}
+
+fn inline_uses_dct(entries: [(Token, Token)]) -> bool {
+    for name in inline_filter_names(entries) {
+        if name == "DCTDecode" || name == "DCT" { return true }
+    }
+    false
+}
