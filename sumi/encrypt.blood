@@ -8,16 +8,15 @@ pub enum UnlockError {
 }
 
 pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
-    let _ = password
+    if password.is_empty() { return data.to_vec() }
     data.to_vec()
 }
 
 fn enc_prepare(data: [u8]) -> Option<Vec<u8>> fails { pdf.Error } {
-    let _ = data
+    if data.is_empty() { fail .InvalidHeader }
     Option.None
 }
 
 fn enc_document_encrypted(data: [u8]) -> bool {
-    let _ = data
-    false
+    data.is_empty()
 }
