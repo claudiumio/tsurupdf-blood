@@ -12,28 +12,30 @@ fn sr_mark(page: u32, text: str) -> Mark {
 }
 
 test "restoring session tabs keeps recovery marks from every tab" {
-    let path_a = "samples/guia-folio.pdf"
-    let path_b = "samples/sumario-folio.pdf"
-    let marks_a = Vec.new<Mark>()
-    marks_a.push(sr_mark(0u32, "A".clone()))
-    let marks_b = Vec.new<Mark>()
-    marks_b.push(sr_mark(0u32, "B".clone()))
-    let s = bare_screen()
-    s.recovery_raw = "${recovery_text(path_a, marks_a)}\n${recovery_text(path_b, marks_b)}"
-    let paths = Vec.new<str>()
-    paths.push(path_a.clone())
-    paths.push(path_b.clone())
-    let session = session_text(paths, 1u64)
-    assert restore_session_tabs(mut s, session)
-    assert s.path == path_b
-    assert s.marks.len() == 1u64 && s.marks[0u64].text == "B"
-    assert s.tabs[0u64].marks.len() == 1u64 && s.tabs[0u64].marks[0u64].text == "A"
-    assert s.recovery_raw.is_empty()
-    match s.take_recovery_request() {
-        .Some(text) => {
-            assert parse_recovery(text, path_a).len() == 1u64
-            assert parse_recovery(text, path_b).len() == 1u64
-        },
-        .None => assert false,
+    provide { std.sys.Host } {
+        let path_a = "samples/guia-folio.pdf"
+        let path_b = "samples/sumario-folio.pdf"
+        let marks_a = Vec.new<Mark>()
+        marks_a.push(sr_mark(0u32, "A".clone()))
+        let marks_b = Vec.new<Mark>()
+        marks_b.push(sr_mark(0u32, "B".clone()))
+        let s = bare_screen()
+        s.recovery_raw = "${recovery_text(path_a, marks_a)}\n${recovery_text(path_b, marks_b)}"
+        let paths = Vec.new<str>()
+        paths.push(path_a.clone())
+        paths.push(path_b.clone())
+        let session = session_text(paths, 1u64)
+        assert restore_session_tabs(mut s, session)
+        assert s.path == path_b
+        assert s.marks.len() == 1u64 && s.marks[0u64].text == "B"
+        assert s.tabs[0u64].marks.len() == 1u64 && s.tabs[0u64].marks[0u64].text == "A"
+        assert s.recovery_raw.is_empty()
+        match s.take_recovery_request() {
+            .Some(text) => {
+                assert parse_recovery(text, path_a).len() == 1u64
+                assert parse_recovery(text, path_b).len() == 1u64
+            },
+            .None => assert false,
+        }
     }
 }
