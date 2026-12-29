@@ -2,6 +2,8 @@
 
 Source of truth for agent instructions in this repository. Update this file instead of duplicating rules elsewhere.
 
+New to Blood or to this codebase? Read [`docs/team-guide.md`](docs/team-guide.md) first: how a page gets from file to screen, Blood 0.0.22 basics and the traps that matter here.
+
 ## Mission gate
 
 TsuruPDF is a fast, lean PDF reader: **read, annotate, mark, print. Nothing else.**
