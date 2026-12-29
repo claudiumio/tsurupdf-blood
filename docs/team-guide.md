@@ -1,6 +1,6 @@
 # Team guide: Blood, sumi and the app
 
-How the pieces of TsuruPDF fit together and what usually goes wrong. Rules live in the root `AGENTS.md`; per-file details live in `sumi/AGENTS.md` and `app/AGENTS.md`. If this guide disagrees with them or with the code, the code wins: fix the guide.
+How the pieces of TsuruPDF fit together and what usually goes wrong. Rules live in the root `AGENTS.md`; per-package details live in `sumi/AGENTS.md` and `app/AGENTS.md` (`native/` and `probe/` have no guide of their own yet, so the root `AGENTS.md` applies there). If this guide disagrees with them or with the code, the code wins: fix the guide.
 
 ## The four packages
 
@@ -50,9 +50,9 @@ add_all(mut out, extra.view_of())                // `mut` is repeated at the cal
 
 ## Changing something
 
-1. Find the owner in the table above and read that package's `AGENTS.md`.
+1. Find the owner in the table above and read that package's `AGENTS.md`, if it has one; otherwise follow the root `AGENTS.md`.
 2. Write the failing test next to the code, in `<module>_tests.blood`. Assert observable results: exact bytes from a decoder, or pixels from `render_page`.
 3. For parsers and decoders, also test truncated input, invalid input and the size limit. See `sumi/stream_tests.blood`.
 4. Make the smallest change that passes. Do not touch `samples/`, `.blood/` or `package.lock`.
-5. Update the package's `AGENTS.md` when supported behavior changes.
+5. Update that package's `AGENTS.md` when supported behavior changes; if the package has no guide of its own, the root `AGENTS.md` still governs it.
 6. Open the PR in English with a Conventional Commits title, and say where each test ran.
