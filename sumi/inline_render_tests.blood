@@ -1,43 +1,5 @@
 namespace sumi
 
-fn il_test_pdf(content: [u8]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    out.push_str("%PDF-1.4\n")
-    let offs = Vec.new<u64>()
-    offs.push(0u64)
-
-    offs.push(out.len())
-    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-    offs.push(out.len())
-    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
-    offs.push(out.len())
-    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n")
-    offs.push(out.len())
-    out.push_str("4 0 obj\n<< /Length ")
-    out.push_u64(content.len())
-    out.push_str(" >>\nstream\n")
-    out.push_bytes(content)
-    out.push_str("\nendstream\nendobj\n")
-
-    let xref = out.len()
-    out.push_str("xref\n0 ")
-    out.push_u64(offs.len())
-    out.push_str("\n0000000000 65535 f \n")
-    for i in 1..offs.len() {
-        let s = "${offs[i]}"
-        let pad = 10u64 - s.len()
-        for _ in 0..pad { out.push_byte('0') }
-        out.push_str(s)
-        out.push_str(" 00000 n \n")
-    }
-    out.push_str("trailer\n<< /Size ")
-    out.push_u64(offs.len())
-    out.push_str(" /Root 1 0 R >>\nstartxref\n")
-    out.push_u64(xref)
-    out.push_str("\n%%EOF\n")
-    out.into_vec()
-}
-
 test "render draws an unfiltered inline image" {
     let content = il_stream(
         "10 0 0 10 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /RGB ID ",
