@@ -168,7 +168,7 @@ pub fn Screen.take_navigation_scroll(mut s: Screen) -> Option<u64> {
 /// is false while the chrome or window is reflowing. The jump supersedes any
 /// earlier wheel-zoom anchor, and this step is shared with the headless scene
 /// tests so the main loop caller is covered.
-pub fn Screen.apply_pending_scroll(mut scene: ui.Scene<Msg>, mut s: Screen, window: Viewport, layout_stable: bool) {
+pub fn Screen.apply_pending_scroll(mut s: Screen, mut scene: ui.Scene<Msg>, window: Viewport, layout_stable: bool) {
     if s.page_count() == 0u64 { return }
     if layout_stable {
         if s.take_navigation_scroll() is .Some(page) {
