@@ -32,6 +32,66 @@ fn link_screen() -> Screen {
     s
 }
 
+// One page with "Hello World" text inside a URI link covering display
+// 10..90 x 30..50, so pointer moves cross real character boundaries.
+fn links_text_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Annots [6 0 R] /Contents 5 0 R >>"))
+    objs.push(sel_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    let content = "BT /F1 12 Tf 14 TL 10 160 Td [(Hello) -400 (World)] TJ T* (Second Line) Tj ET"
+    objs.push(sel_stream(std.bytes.of_str(content).view_of()))
+    objs.push(sel_obj("<< /Type /Annot /Subtype /Link /Rect [10 150 90 170] /A << /S /URI /URI (https://example.com/doc) >> >>"))
+    sel_pdf(objs)
+}
+
+fn links_text_screen() -> Screen {
+    let s = bare_screen()
+    s.adopt_document("links-text.pdf", links_text_doc(), 1u64, PageLabels.empty())
+    s.factor = 1.0
+    s.image = ui.ImageId { raw: 1u32 }
+    s.image_w = 300.0
+    s.image_h = 200.0
+    s.image_base_w = 300.0
+    s.image_base_h = 200.0
+    s.media = MediaBox { width: 300.0, height: 200.0 }
+    s.rendered_page = .Some(PageNo.from_index(0))
+    s.rendered_scale = Scale.from_factor(1.0)
+    s.dirty = false
+    s
+}
+
+// A 300x700 page with the same linked "Hello World" near the top, tall
+// enough to scroll in the single view.
+fn links_tall_text_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 700] /Resources << /Font << /F1 4 0 R >> >> /Annots [6 0 R] /Contents 5 0 R >>"))
+    objs.push(sel_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    let content = "BT /F1 12 Tf 14 TL 10 660 Td [(Hello) -400 (World)] TJ ET"
+    objs.push(sel_stream(std.bytes.of_str(content).view_of()))
+    objs.push(sel_obj("<< /Type /Annot /Subtype /Link /Rect [10 650 90 670] /A << /S /URI /URI (https://example.com/doc) >> >>"))
+    sel_pdf(objs)
+}
+
+fn links_tall_text_screen() -> Screen {
+    let s = bare_screen()
+    s.adopt_document("links-tall.pdf", links_tall_text_doc(), 1u64, PageLabels.empty())
+    s.factor = 1.0
+    s.image = ui.ImageId { raw: 1u32 }
+    s.image_w = 300.0
+    s.image_h = 700.0
+    s.image_base_w = 300.0
+    s.image_base_h = 700.0
+    s.media = MediaBox { width: 300.0, height: 700.0 }
+    s.rendered_page = .Some(PageNo.from_index(0))
+    s.rendered_scale = Scale.from_factor(1.0)
+    s.dirty = false
+    s
+}
+
 fn link_hover_id() -> ui.Id {
     ui.key("window").child("content").child("body").child("stage").child("page_area")
         .child("page_frame").child("link_hover_offset").child("link_hover_row").child("link_hover")
@@ -272,6 +332,106 @@ test "a drag from a link does not activate it" {
     w.input(mut s, ui.Input.Down { x, y })
     w.input(mut s, ui.Input.Move { x: x + 30.0, y: y + 20.0 })
     w.input(mut s, ui.Input.Up { x: x + 30.0, y: y + 20.0 })
+    assert s.take_link_url_request() is .None
+    assert !s.link_press_active()
+}
+
+test "a one-point drift across a character boundary in link text still opens the link" {
+    let s = links_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let a = chars[0u64].rect
+    let b = chars[1u64].rect
+    // Midpoint between the two glyph boxes: one point of travel puts the
+    // pointer on the other side of the nearest-character boundary.
+    let boundary = (a.x + a.w + b.x) * 0.5
+    let y = page.y + a.y + a.h * 0.5
+    let x0 = page.x + boundary - 0.5
+    let x1 = page.x + boundary + 0.5
+    w.input(mut s, ui.Input.Down { x: x0, y })
+    w.input(mut s, ui.Input.Move { x: x1, y })
+    // The selection drag crossed into the next character: hover is hidden,
+    // but the press is still inside the four-point slop on the same link.
+    match s.selection {
+        .Some(sel) => assert sel.anchor != sel.focus,
+        .None => assert false,
+    }
+    assert s.link_hover is .None
+    assert s.link_press_active()
+    w.input(mut s, ui.Input.Up { x: x1, y })
+    assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
+}
+
+test "dragging across link text selects and does not open the link" {
+    let s = links_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let first = chars[0u64].rect
+    let last = chars[9u64].rect
+    let x0 = page.x + first.x + first.w * 0.5
+    let y0 = page.y + first.y + first.h * 0.5
+    let x1 = page.x + last.x + last.w * 0.5
+    let y1 = page.y + last.y + last.h * 0.5
+    w.input(mut s, ui.Input.Down { x: x0, y: y0 })
+    w.input(mut s, ui.Input.Move { x: x1, y: y1 })
+    assert s.link_hover is .None
+    match s.selection {
+        .Some(sel) => assert sel.anchor != sel.focus,
+        .None => assert false,
+    }
+    // Returning over the link while the drag is still active does not re-light it.
+    w.input(mut s, ui.Input.Move { x: x0, y: y0 })
+    assert s.link_hover is .None
+    w.input(mut s, ui.Input.Up { x: x0, y: y0 })
+    assert s.take_link_url_request() is .None
+    assert s.selected_text() != ""
+    // After release, hovering works again.
+    w.input(mut s, ui.Input.Move { x: x1, y: y1 })
+    assert s.link_hover is .Some(_)
+}
+
+test "releasing a link press outside the link does not open it" {
+    let s = links_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let r = ex.chars[0u64].rect
+    let x = page.x + r.x + r.w * 0.5
+    let y = page.y + r.y + r.h * 0.5
+    w.input(mut s, ui.Input.Down { x, y })
+    assert s.link_press_active()
+    w.input(mut s, ui.Input.Up { x: page.x + 200.0, y })
+    assert s.take_link_url_request() is .None
+    assert !s.link_press_active()
+}
+
+test "scrolling between a link press and release does not open the link" {
+    let s = links_tall_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let r = ex.chars[0u64].rect
+    let x = page.x + r.x + r.w * 0.5
+    let y = page.y + r.y + r.h * 0.5
+    let scroll_id = stage_scroll_id()
+    let top0 = ui.Scene.scroll_of(w, scroll_id)
+    w.input(mut s, ui.Input.Down { x, y })
+    assert s.link_press_active()
+    w.input(mut s, ui.Input.Wheel {
+        x, y, dy: 120.0, dx: 0.0,
+        phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false,
+    })
+    let top1 = ui.Scene.scroll_of(w, scroll_id)
+    assert top1 > top0 + 50.0
+    w.input(mut s, ui.Input.Up { x, y })
     assert s.take_link_url_request() is .None
     assert !s.link_press_active()
 }
