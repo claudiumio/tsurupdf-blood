@@ -1,0 +1,149 @@
+namespace tsuro
+
+// Ctrl+wheel zoom (Cmd/Ctrl on macOS) and the geometry that keeps the document
+// point under the pointer while zooming. Pinch and drag-and-drop are not wired:
+// Blood 0.0.22 delivers no magnify input and only reserves file-drop.
+
+/// Share of the zoom range per wheel point; one 40 pt detent changes the factor
+/// by about 24 percent and trackpad deltas scale smoothly.
+pub const WHEEL_ZOOM_RATE: f32 = 0.006
+const WHEEL_ZOOM_MAX_STEP: f32 = 100.0
+
+/// True when the wheel event carries the zoom modifier. Blood folds Ctrl into
+/// the primary `cmd` bit on Linux and Windows, while on macOS Ctrl and Cmd are
+/// separate bits, so `cmd || ctrl` accepts Ctrl everywhere and Cmd on macOS.
+pub fn wheel_zoom_mod(mods: ui.Mods) -> bool {
+    mods.cmd || mods.ctrl
+}
+
+/// Zoom factor after a wheel delta: `dy < 0` (wheel up) zooms in, `dy > 0`
+/// zooms out, clamped to the manual zoom range. Large notches are capped so a
+/// single event cannot jump the whole range.
+pub fn wheel_zoom_factor(current: f32, dy: f32) -> ZoomFactor {
+    let base = if current > 0.0 { current } else { 1.0 }
+    let step = if dy > WHEEL_ZOOM_MAX_STEP {
+        WHEEL_ZOOM_MAX_STEP
+    } else if dy < 0.0 - WHEEL_ZOOM_MAX_STEP {
+        0.0 - WHEEL_ZOOM_MAX_STEP
+    } else { dy }
+    ZoomFactor.new(base * (1.0 - step * WHEEL_ZOOM_RATE))
+}
+
+/// Zoom message for a wheel event over a page, or `.None` when the event should
+/// keep scrolling. `y` is the pointer offset inside the page display at the
+/// current scale and `page` is the 0-based page under it.
+pub fn wheel_zoom_message(mods: ui.Mods, dy: f32, y: f32, page: u64) -> Option<Msg> {
+    if !wheel_zoom_mod(mods) || dy == 0.0 { return .None }
+    .Some(Msg.WheelZoom { dy, y, page })
+}
+
+/// Wheel handler for a page frame of the continuous view: only Ctrl/Cmd+wheel
+/// zooms, every other event keeps the existing scroll/selection path.
+pub fn continuous_frame_input(e: ui.InputEvent, page: u64) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dy, .. } => match wheel_zoom_message(e.mods, dy, e.y, page) {
+            .Some(msg) => .Send(msg),
+            .None => .Pass,
+        },
+        _ => .Pass,
+    }
+}
+
+/// New scroll offset (in scroll-content points) that keeps the document point
+/// under the pointer in place while the page grows from `old_factor` to
+/// `new_factor`. `old_page_top`/`new_page_top` are the page's top offsets in
+/// the scroll content and `offset_in_page` is the pointer offset inside the page
+/// display at the old scale.
+pub fn anchored_scroll(
+    old_scroll: f32,
+    old_page_top: f32,
+    new_page_top: f32,
+    offset_in_page: f32,
+    old_factor: f32,
+    new_factor: f32,
+    max_scroll: f32,
+) -> f32 {
+    let of = if old_factor > 0.0 { old_factor } else { 1.0 }
+    let raw = old_scroll + new_page_top - old_page_top - offset_in_page + offset_in_page * (new_factor / of)
+    let lo = if raw < 0.0 { 0.0 } else { raw }
+    let cap = if max_scroll < 0.0 { 0.0 } else { max_scroll }
+    if lo > cap { cap } else { lo }
+}
+
+/// Zoom mode and scroll offset chosen by one wheel notch.
+pub struct WheelZoomPlan {
+    pub zoom: Zoom
+    pub scroll: f32
+    pub factor: f32
+}
+
+/// Computes the next manual zoom and scroll target for a wheel event anchored
+/// at `y` inside the page display. Returns `.None` when the zoom cannot change
+/// (already at a bound) or the page has no size yet.
+pub fn Screen.wheel_zoom_plan(s: Screen, dy: f32, y: f32, page: u64) -> Option<WheelZoomPlan> {
+    let stage_h = stage_size_with(s.viewport, s.sidebar_visible(), s.chrome_visible()).height
+    if s.view_mode is ViewMode.Continuous {
+        let layouts = s.page_layouts()
+        if layouts.len() == 0u64 { return .None }
+        let p = std.num.min(page, layouts.len() - 1u64)
+        let old_factor = layouts[p].factor
+        let next = wheel_zoom_factor(old_factor, dy)
+        if (next.get() - old_factor).abs() < 0.0001 { return .None }
+        let new_zoom = Zoom.Manual(next)
+        let next_layouts = continuous_layout_with(
+            s.page_sizes,
+            new_zoom,
+            s.viewport,
+            s.rotation,
+            s.sidebar_visible(),
+            s.chrome_visible(),
+        )
+        if p >= next_layouts.len() { return .None }
+        let total = continuous_total_height(next_layouts)
+        let max_scroll = (total - stage_h).max(0.0)
+        let scroll = anchored_scroll(
+            s.scroll_top,
+            layouts[p].top,
+            next_layouts[p].top,
+            y,
+            old_factor,
+            next.get(),
+            max_scroll,
+        )
+        return .Some(WheelZoomPlan { zoom: new_zoom, scroll, factor: next.get() })
+    }
+    let rotated = rotated_media(s.media, s.rotation)
+    if rotated.width <= 0.0 || rotated.height <= 0.0 { return .None }
+    let old_factor = viewer_factor_with(s.zoom, s.viewport, rotated, s.sidebar_visible(), s.chrome_visible())
+    if old_factor <= 0.0 { return .None }
+    let next = wheel_zoom_factor(old_factor, dy)
+    if (next.get() - old_factor).abs() < 0.0001 { return .None }
+    let old_h = rotated.height * old_factor
+    let new_h = rotated.height * next.get()
+    let old_top = page_pad_y(stage_h, old_h)
+    let new_top = page_pad_y(stage_h, new_h)
+    let max_scroll = (stage_h.max(new_h + 2.0 * STAGE_PAD) - stage_h).max(0.0)
+    let scroll = anchored_scroll(s.scroll_top, old_top, new_top, y, old_factor, next.get(), max_scroll)
+    .Some(WheelZoomPlan { zoom: Zoom.Manual(next), scroll, factor: next.get() })
+}
+
+/// Applies one wheel notch: switches to manual zoom at the new factor, anchors
+/// the scroll at the pointer inside the page and asks the main loop to scroll
+/// the stage once the new layout is painted.
+pub fn Screen.apply_wheel_zoom(mut s: Screen, dy: f32, y: f32, page: u64) -> bool {
+    let .Some(plan) = s.wheel_zoom_plan(dy, y, page) else { return false }
+    s.zoom = plan.zoom
+    s.scroll_top = plan.scroll
+    s.zoom_scroll_target = .Some(plan.scroll)
+    s.dirty = true
+    s.invalidate_render()
+    s.remember_position()
+    true
+}
+
+/// Consumes the scroll offset requested by the last wheel zoom, if any.
+pub fn Screen.take_zoom_scroll(mut s: Screen) -> Option<f32> {
+    let out = s.zoom_scroll_target
+    s.zoom_scroll_target = .None
+    out
+}

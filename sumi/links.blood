@@ -1,13 +1,15 @@
 namespace sumi
 
 // Link annotations (/Subtype /Link, ISO 32000-1 12.5.6.5) per page. The
-// rectangle is normalised in PDF user space, like Annotation.rect. Internal
-// destinations (/Dest or /A /GoTo /D) resolve direct arrays and names through
-// the same /Dests and /Names tree as the outline. /GoToR, /Launch, /Named,
-// JavaScript and other actions are ignored, and a malformed rectangle or
-// target only drops that annotation. URI targets keep only the http, https,
-// mailto and tel schemes so the app never opens an attacker-chosen scheme.
-// A page-wide visit budget bounds the work on hostile /Kids graphs.
+// rectangle is normalised in PDF user space, like Annotation.rect; the
+// display variant maps it through page_matrix to the same top-left, y-down
+// space as extract_text char rects. Internal destinations (/Dest or /A /GoTo
+// /D) resolve direct arrays and names through the same /Dests and /Names tree
+// as the outline. /GoToR, /Launch, /Named, JavaScript and other actions are
+// ignored, and a malformed rectangle or target only drops that annotation.
+// URI targets keep only the http, https, mailto and tel schemes so the app
+// never opens an attacker-chosen scheme. A page-wide visit budget bounds the
+// work on hostile /Kids graphs.
 
 @derive(Eq)
 pub enum LinkTarget {
@@ -223,10 +225,9 @@ fn lk_walk(
     left
 }
 
-fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
+fn lk_page_of(data: [u8], mut doc: pdf.Doc, page_obj_num: u32) -> Vec<PageLink> fails { pdf.Error } {
     let out = Vec.new<PageLink>()
-    let page = an_find_page(data, mut doc, page_index)?
-    let page_id = pdf.get_obj(data, mut doc, page.obj_num)?
+    let page_id = pdf.get_obj(data, mut doc, page_obj_num)?
     let annots_raw = an_find_annots(data, mut doc, page_id)?
     let .Some(annots_id) = annots_raw else { return out }
     let rid = pdf.resolve_obj(data, mut doc, annots_id)?
@@ -272,7 +273,49 @@ fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails
     out
 }
 
+fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
+    let page = an_find_page(data, mut doc, page_index)?
+    lk_page_of(data, mut doc, page.obj_num)?
+}
+
+// Maps a user-space rect through the page matrix by transforming its four
+// corners and taking their union, normalised in display space.
+fn lk_display_rect(m: Matrix, r: Rect) -> Rect {
+    let c0 = m.apply(Point { x: r.x, y: r.y })
+    let c1 = m.apply(Point { x: r.x + r.w, y: r.y })
+    let c2 = m.apply(Point { x: r.x + r.w, y: r.y + r.h })
+    let c3 = m.apply(Point { x: r.x, y: r.y + r.h })
+    let min_x = c0.x.min(c1.x).min(c2.x).min(c3.x)
+    let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y)
+    let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x)
+    let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y)
+    Rect.from_corners(min_x, min_y, max_x, max_y)
+}
+
+fn lk_display_links(move links: Vec<PageLink>, m: Matrix) -> Vec<PageLink> {
+    let out = Vec.with_capacity<PageLink>(links.len())
+    for l in move links {
+        out.push(PageLink { rect: lk_display_rect(m, l.rect), target: l.target })
+    }
+    out
+}
+
 pub fn page_links(data: [u8], page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     lk_page(data, mut doc, page_index)?
+}
+
+// Same links, targets, limits and page budget as page_links, with rect in
+// display space (top-left origin, y down, zoom 1) through page_matrix using
+// the page's MediaBox, CropBox and inherited /Rotate.
+pub fn page_links_display(data: [u8], page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let page = find_page(data, mut doc, page_index)?
+    let mb = rect_of(data, mut doc, page.inh_mediabox)?
+    let media = mb ?? PDF_LETTER
+    let cb = rect_of(data, mut doc, page.inh_cropbox)?
+    let rotate = page.inh_rotate ?? 0i64
+    let links = lk_page_of(data, mut doc, page.obj_num)?
+    let pm = page_matrix(media, cb, rotate, 1.0)
+    lk_display_links(move links, pm)
 }
