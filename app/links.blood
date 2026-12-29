@@ -164,12 +164,25 @@ pub fn Screen.begin_link_press(mut s: Screen, page: u64, x: f32, y: f32, extend:
     }
 }
 
+/// True while a text selection drag (anchor != focus) is in progress; a plain
+/// press still has anchor == focus and must keep tracking the link.
+fn Screen.link_selection_dragging(s: Screen) -> bool {
+    if !s.select_dragging { return false }
+    match s.selection {
+        .Some(sel) => sel.anchor != sel.focus,
+        .None => false,
+    }
+}
+
 /// Pointer movement over a page: tracks the hovered link and turns the press
-/// into a drag once the pointer leaves the slop or the pressed link.
+/// into a drag once the pointer leaves the slop or the pressed link. While a
+/// text selection drag is underway the link hover is cleared and the press is
+/// marked as moved, so dragging across a link keeps the selection tint only.
 pub fn Screen.move_link_pointer(mut s: Screen, page: u64, x: f32, y: f32) {
     if s.pages == 0u64 || page >= s.pages { return }
     s.ensure_links_page(page)
-    let hit = s.link_index_at(page, x, y)
+    let drag_sel = s.link_selection_dragging()
+    let hit: Option<u64> = if drag_sel { .None } else { s.link_index_at(page, x, y) }
     match s.link_press {
         .Some(p) => {
             if p.page == page && !p.moved {
