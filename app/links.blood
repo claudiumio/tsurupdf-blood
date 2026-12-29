@@ -19,6 +19,10 @@ pub struct LinkPress {
     pub x: f32
     pub y: f32
     pub moved: bool
+    pub released: bool
+    pub release_x: f32
+    pub release_y: f32
+    pub release_scroll: f32
 }
 
 /// Pointer travel (points) that turns a press on a link into a drag (selection).
@@ -59,14 +63,45 @@ pub fn link_at_point(links: Vec<sumi.PageLink>, p: sumi.Point) -> Option<u64> {
     .None
 }
 
+/// Clamps a coordinate to `[0, hi]`; NaN and negative values become 0 and +inf becomes `hi`.
+fn lk_clamp_coord(v: f32, hi: f32) -> f32 {
+    if !(v >= 0.0) { return 0.0 }
+    if v > hi { return hi }
+    v
+}
+
 /// Screen rectangle, in pixels of the rotated page image, for a display-space
-/// link rect: scaled by `factor` and rotated by `turns` around the page.
-/// `base_w`/`base_h` are the unrotated page dimensions at `factor`.
+/// link rect: scaled by `factor`, clamped to the page bounds and rotated by
+/// `turns` around the page. `base_w`/`base_h` are the unrotated page
+/// dimensions at `factor`. Oversized or hostile `/Rect` values never escape
+/// the page, so the hover overlay cannot inflate the page layout.
 pub fn link_rect_screen(r: sumi.Rect, factor: f32, turns: u32, base_w: f32, base_h: f32) -> sumi.Rect {
-    let x0 = r.x * factor
-    let y0 = r.y * factor
-    let x1 = (r.x + r.w) * factor
-    let y1 = (r.y + r.h) * factor
+    if !std.f32.is_finite(factor) || !std.f32.is_finite(base_w) || !std.f32.is_finite(base_h) {
+        return sumi.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    if !(factor > 0.0) || !(base_w > 0.0) || !(base_h > 0.0) {
+        return sumi.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let page_dw = base_w / factor
+    let page_dh = base_h / factor
+    if !std.f32.is_finite(page_dw) || !std.f32.is_finite(page_dh) {
+        return sumi.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let xa = lk_clamp_coord(r.x, page_dw)
+    let ya = lk_clamp_coord(r.y, page_dh)
+    let xb = lk_clamp_coord(r.x + r.w, page_dw)
+    let yb = lk_clamp_coord(r.y + r.h, page_dh)
+    let min_dx = std.num.min(xa, xb)
+    let max_dx = std.num.max(xa, xb)
+    let min_dy = std.num.min(ya, yb)
+    let max_dy = std.num.max(ya, yb)
+    if max_dx <= min_dx || max_dy <= min_dy {
+        return sumi.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let x0 = min_dx * factor
+    let y0 = min_dy * factor
+    let x1 = max_dx * factor
+    let y1 = max_dy * factor
     let (ax, ay) = rotate_point(x0, y0, turns, base_w, base_h)
     let (bx, by) = rotate_point(x1, y1, turns, base_w, base_h)
     let lx = std.num.min(ax, bx)
@@ -98,10 +133,13 @@ pub fn link_press_moved(p: LinkPress, x: f32, y: f32) -> bool {
 
 /// True while a press on a link waits for release.
 pub fn Screen.link_press_active(s: Screen) -> bool {
-    s.link_press is .Some(_)
+    match s.link_press {
+        .Some(p) => !p.released,
+        .None => false,
+    }
 }
 
-/// Drops hover and pending press; repaints only when something was shown.
+/// Drops hover and pending press/release; repaints only when something was shown.
 pub fn Screen.clear_link_state(mut s: Screen) {
     let had = (s.link_hover is .Some(_)) || (s.link_press is .Some(_))
     s.link_hover = .None
@@ -154,7 +192,7 @@ pub fn Screen.begin_link_press(mut s: Screen, page: u64, x: f32, y: f32, extend:
     s.ensure_links_page(page)
     match s.link_index_at(page, x, y) {
         .Some(index) => {
-            s.link_press = .Some(LinkPress { page, index, x, y, moved: false })
+            s.link_press = .Some(LinkPress { page, index, x, y, moved: false, released: false, release_x: 0.0, release_y: 0.0, release_scroll: 0.0 })
             s.set_link_hover(.Some(LinkHover { page, index }))
         },
         .None => {
@@ -185,13 +223,13 @@ pub fn Screen.move_link_pointer(mut s: Screen, page: u64, x: f32, y: f32) {
     let raw = s.link_index_at(page, x, y)
     match s.link_press {
         .Some(p) => {
-            if p.page == page && !p.moved {
+            if p.page == page && !p.moved && !p.released {
                 let left = match raw {
                     .Some(i) => i != p.index,
                     .None => true,
                 }
                 if left || link_press_moved(p, x, y) {
-                    s.link_press = .Some(LinkPress { page: p.page, index: p.index, x: p.x, y: p.y, moved: true })
+                    s.link_press = .Some(LinkPress { page: p.page, index: p.index, x: p.x, y: p.y, moved: true, released: false, release_x: p.release_x, release_y: p.release_y, release_scroll: p.release_scroll })
                 }
             }
         },
@@ -208,24 +246,53 @@ pub fn Screen.move_link_pointer(mut s: Screen, page: u64, x: f32, y: f32) {
 pub fn Screen.leave_page_links(mut s: Screen, page: u64) {
     match s.link_hover {
         .Some(h) => {
-            if h.page == page && s.link_press is .None { s.set_link_hover(.None) }
+            if h.page == page && !s.link_press_active() { s.set_link_hover(.None) }
         },
         .None => (),
     }
 }
 
-/// Pointer release on `page` at `(x, y)`: a press that did not drag activates
-/// its link only when the release point still hits the same link (a scroll or
-/// a page move between press and release cancels it). Internal destinations
-/// navigate through the reading history; URIs are queued for the system opener
-/// after rechecking the allowed schemes.
+/// Pointer release on `page` at `(x, y)`: a press that did not drag queues a
+/// link activation only when the release point still hits the same link (a
+/// scroll or a page move between press and release cancels it). The click is
+/// resolved by `finish_link_release` after the next pass samples the stage
+/// scroll, so a Wheel and Up in the same input batch cannot open the stale
+/// link. Internal destinations navigate through the reading history; URIs are
+/// queued for the system opener after rechecking the allowed schemes.
 pub fn Screen.release_link_press(mut s: Screen, page: u64, x: f32, y: f32) {
     let .Some(p) = s.link_press else { return }
+    if p.released { return }
     s.link_press = .None
     if p.moved || p.page != page { return }
     s.ensure_links_page(p.page)
     if p.index >= s.link_cache.len() { return }
     let still = match s.link_index_at(page, x, y) {
+        .Some(i) => i == p.index,
+        .None => false,
+    }
+    if !still { return }
+    s.link_press = .Some(LinkPress { page: p.page, index: p.index, x: p.x, y: p.y, moved: false, released: true, release_x: x, release_y: y, release_scroll: s.scroll_top })
+}
+
+/// Activates a queued link release once the pass's scroll sample confirms the
+/// page did not move between press and release. Runs from the main loop's
+/// per-pass list follow after the stage scroll bookkeeping; a scroll change
+/// already dropped the pending press in `note_stage_scroll` or
+/// `sync_continuous`.
+pub fn Screen.finish_link_release(mut s: Screen) {
+    let .Some(p) = s.link_press else { return }
+    if !p.released { return }
+    s.link_press = .None
+    if (s.scroll_top - p.release_scroll).abs() > 0.5 { return }
+    if s.pages == 0u64 || p.page >= s.pages { return }
+    match s.link_cache_page {
+        .Some(cached) => {
+            if cached.index().to_u64() != p.page { return }
+        },
+        .None => return,
+    }
+    if p.index >= s.link_cache.len() { return }
+    let still = match s.link_index_at(p.page, p.release_x, p.release_y) {
         .Some(i) => i == p.index,
         .None => false,
     }
@@ -245,25 +312,15 @@ pub fn Screen.release_link_press(mut s: Screen, page: u64, x: f32, y: f32) {
 }
 
 /// Records the stage scroll offset seen by the main loop. When the content
-/// scrolled while a link press is pending (wheel or trackpad between press and
-/// release), the press is cancelled: the ui moves a scroll container at paint
-/// time, so the pointer coordinates of a later Up still refer to the old page
-/// position and cannot be trusted to re-check the link.
+/// scrolled while a link press or release is pending (wheel or trackpad
+/// between press and release), the press is cancelled: the ui moves a scroll
+/// container at paint time, so the pointer coordinates of a later Up still
+/// refer to the old page position and cannot be trusted to re-check the link.
 pub fn Screen.note_stage_scroll(mut s: Screen, top: f32) {
     if (top - s.scroll_top).abs() > 0.5 && s.link_press is .Some(_) {
         s.link_press = .None
     }
     s.scroll_top = top
-}
-
-/// Cancels a pending link press when a wheel/scroll host event is about to be
-/// routed. A polled batch is routed against the last presented frame (pointer
-/// hit-test frozen until the next normal step), so a wheel followed by an Up
-/// in the same batch would otherwise still release on the pre-scroll link.
-pub fn Screen.note_host_scroll(mut s: Screen, ev: ui.engine.HostEvent) {
-    if ev.kind == ui.engine.EV_SCROLL && (ev.a != 0 || ev.b != 0) && s.link_press is .Some(_) {
-        s.link_press = .None
-    }
 }
 
 /// Consumes the URI queued by the last activated link, if any.
