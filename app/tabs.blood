@@ -459,6 +459,7 @@ pub fn Screen.activate_tab(mut s: Screen, pos: u64) {
     let next = std.mem.replace(mut s.tabs[pos], empty_tab())
     s.load_tab(move next)
     s.remember_recovery()
+    s.remember_session()
 }
 
 /// Opens a fresh blank tab at the end of the strip and mirrors it as active.
@@ -469,6 +470,7 @@ pub fn Screen.add_tab(mut s: Screen) {
     s.active_at = s.tabs.len() - 1u64
     s.load_tab(empty_tab())
     s.remember_recovery()
+    s.remember_session()
 }
 
 /// Runs Cmd/Ctrl+T: reuses a blank tab or adds one, then opens the picker.
@@ -490,6 +492,7 @@ pub fn Screen.close_tab(mut s: Screen) {
     if s.tabs.len() <= 1u64 {
         s.load_tab(empty_tab())
         s.remember_recovery()
+        s.remember_session()
         return
     }
     let at = s.active_at
@@ -500,6 +503,7 @@ pub fn Screen.close_tab(mut s: Screen) {
     let next = std.mem.replace(mut s.tabs[next_at], empty_tab())
     s.load_tab(move next)
     s.remember_recovery()
+    s.remember_session()
 }
 
 pub fn Screen.next_tab(mut s: Screen) {
