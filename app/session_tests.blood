@@ -1,0 +1,88 @@
+namespace tsuro
+
+fn session_entry(path: str) -> str { path.clone() }
+
+test "session parse and serialize keep paths and the active tab" {
+    assert session_text(Vec.new<str>(), 0u64) == ""
+    let paths = Vec.new<str>()
+    paths.push(session_entry("/docs/guia folio.pdf"))
+    paths.push(session_entry("/docs/a\tb\nc\\d.pdf"))
+    paths.push(session_entry("/docs/outro.pdf"))
+    let text = session_text(paths, 2u64)
+    assert text == "active=2\ntab=/docs/guia folio.pdf\ntab=/docs/a\\tb\\nc\\\\d.pdf\ntab=/docs/outro.pdf\n"
+    let st = parse_session(text)
+    assert st.paths.len() == 3u64 && st.active == 2u64
+    assert st.paths[0u64] == "/docs/guia folio.pdf"
+    assert st.paths[1u64] == "/docs/a\tb\nc\\d.pdf"
+    assert st.paths[2u64] == "/docs/outro.pdf"
+}
+
+test "session parse skips malformed lines, duplicates and cap; active clamps" {
+    let empty = parse_session("")
+    assert empty.paths.len() == 0u64 && empty.active == 0u64
+    let st = parse_session("junk\n\ntab=\ntab=/a.pdf\nactive=nope\ntab=/a.pdf\ntab=/b.pdf\nactive=9\n")
+    assert st.paths.len() == 2u64 && st.paths[0u64] == "/a.pdf" && st.paths[1u64] == "/b.pdf"
+    assert st.active == 1u64
+    let missing_active = parse_session("tab=/a.pdf\ntab=/b.pdf\n")
+    assert missing_active.active == 0u64
+    let raw = "tab=/a.pdf\n"
+    for i in 0..SESSION_CAP + 5u64 {
+        raw = "${raw}tab=/docs/doc${i}.pdf\n"
+    }
+    assert parse_session(raw).paths.len() == SESSION_CAP
+}
+
+test "session active target follows the nearest tab that still loaded" {
+    let loaded = Vec.new<bool>()
+    loaded.push(false)
+    loaded.push(true)
+    loaded.push(true)
+    loaded.push(false)
+    match session_active_after(loaded.view_of(), 2u64) {
+        .Some(pos) => assert pos == 1u64,
+        .None => assert false,
+    }
+    // Active tab missing: prefer the nearest loaded tab before it.
+    match session_active_after(loaded.view_of(), 3u64) {
+        .Some(pos) => assert pos == 1u64,
+        .None => assert false,
+    }
+    // Missing before every loaded tab: take the first loaded one.
+    match session_active_after(loaded.view_of(), 0u64) {
+        .Some(pos) => assert pos == 0u64,
+        .None => assert false,
+    }
+    let none = Vec.new<bool>()
+    none.push(false)
+    none.push(false)
+    assert session_active_after(none.view_of(), 0u64) is .None
+}
+
+test "screen session body stores paths only, skips blank tabs and remembers changes" {
+    let s = sel_screen()
+    s.filename = "a.pdf".clone()
+    s.path = "/docs/a.pdf".clone()
+    s.pages = 1u64
+    assert s.session_body() == "active=0\ntab=/docs/a.pdf\n"
+    s.add_tab()
+    s.filename = "b.pdf".clone()
+    s.path = "/docs/b.pdf".clone()
+    s.pages = 2u64
+    assert s.session_body() == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n"
+    match s.take_session_request() {
+        .Some(text) => assert text == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n",
+        .None => assert false,
+    }
+    s.activate_tab(0u64)
+    assert s.session_body() == "active=0\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n"
+    s.add_tab()
+    assert s.session_body() == "active=0\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n"
+    s.close_tab()
+    s.close_tab()
+    s.close_tab()
+    assert s.session_body() == ""
+    match s.take_session_request() {
+        .Some(text) => assert text == "",
+        .None => assert false,
+    }
+}
