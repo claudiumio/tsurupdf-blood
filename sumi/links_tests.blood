@@ -268,3 +268,128 @@ test "failing annotation visits still spend the page budget" {
     }
     assert links[0].rect.x == 10.0 && links[0].rect.w == 50.0
 }
+
+test "page_links_display maps rects from a shifted CropBox to display space" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /CropBox [20 30 320 230] /Annots [5 0 R 6 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [50 40 90 60] /A << /S /URI /URI (https://crop.example) >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [100 80 160 120] /Dest [4 0 R /Fit] >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links_display(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 30.0 && links[0].rect.y == 170.0
+    assert links[0].rect.w == 40.0 && links[0].rect.h == 20.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://crop.example",
+        _ => assert false
+    }
+    assert links[1].rect.x == 80.0 && links[1].rect.y == 110.0
+    assert links[1].rect.w == 60.0 && links[1].rect.h == 40.0
+    match links[1].target {
+        .Page(p) => assert p == 1u64,
+        _ => assert false
+    }
+    let user = page_links(doc.view_of(), 0u64)?
+    assert user.len() == 2u64
+    assert user[0].rect.x == 50.0 && user[0].rect.y == 40.0
+    assert user[0].rect.w == 40.0 && user[0].rect.h == 20.0
+    assert user[1].rect.x == 100.0 && user[1].rect.y == 80.0
+    assert user[1].rect.w == 60.0 && user[1].rect.h == 40.0
+}
+
+/// One page (MediaBox 300x200) rotated by `rotate`, with a URI link and a GoTo.
+fn lt_rotated_doc(rotate: i64) -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Rotate ${rotate} /Annots [4 0 R 5 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [50 40 90 60] /A << /S /URI /URI (https://rotate.example) >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [10 100 60 140] /Dest [3 0 R /Fit] >>"))
+    lt_pdf(objs)
+}
+
+test "page_links_display rotates link rects by 90 degrees clockwise" {
+    let doc = lt_rotated_doc(90i64)
+    let links = page_links_display(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 40.0 && links[0].rect.y == 50.0
+    assert links[0].rect.w == 20.0 && links[0].rect.h == 40.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://rotate.example",
+        _ => assert false
+    }
+    assert links[1].rect.x == 100.0 && links[1].rect.y == 10.0
+    assert links[1].rect.w == 40.0 && links[1].rect.h == 50.0
+    match links[1].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    let user = page_links(doc.view_of(), 0u64)?
+    assert user[0].rect.x == 50.0 && user[0].rect.y == 40.0
+    assert user[0].rect.w == 40.0 && user[0].rect.h == 20.0
+    assert user[1].rect.x == 10.0 && user[1].rect.y == 100.0
+    assert user[1].rect.w == 50.0 && user[1].rect.h == 40.0
+}
+
+test "page_links_display rotates link rects by 180 degrees" {
+    let doc = lt_rotated_doc(180i64)
+    let links = page_links_display(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 210.0 && links[0].rect.y == 40.0
+    assert links[0].rect.w == 40.0 && links[0].rect.h == 20.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://rotate.example",
+        _ => assert false
+    }
+    assert links[1].rect.x == 240.0 && links[1].rect.y == 100.0
+    assert links[1].rect.w == 50.0 && links[1].rect.h == 40.0
+    match links[1].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+}
+
+test "page_links_display rotates link rects by 270 degrees" {
+    let doc = lt_rotated_doc(270i64)
+    let links = page_links_display(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 140.0 && links[0].rect.y == 210.0
+    assert links[0].rect.w == 20.0 && links[0].rect.h == 40.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://rotate.example",
+        _ => assert false
+    }
+    assert links[1].rect.x == 60.0 && links[1].rect.y == 240.0
+    assert links[1].rect.w == 40.0 && links[1].rect.h == 50.0
+    match links[1].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+}
+
+test "page_links_display honors inherited Rotate and CropBox" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] /CropBox [20 30 320 230] /Rotate 90 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [50 40 90 60] /A << /S /URI /URI (https://inherited.example) >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [100 80 160 120] /Dest [3 0 R /Fit] >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links_display(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 10.0 && links[0].rect.y == 30.0
+    assert links[0].rect.w == 20.0 && links[0].rect.h == 40.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://inherited.example",
+        _ => assert false
+    }
+    assert links[1].rect.x == 50.0 && links[1].rect.y == 80.0
+    assert links[1].rect.w == 40.0 && links[1].rect.h == 60.0
+    match links[1].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+}
