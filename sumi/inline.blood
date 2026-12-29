@@ -67,13 +67,6 @@ fn inline_filter_supported(name: str) -> bool {
     false
 }
 
-fn inline_filters_supported(filters: [str]) -> bool {
-    for i in 0..filters.len() {
-        if !inline_filter_supported(filters[i]) { return false }
-    }
-    true
-}
-
 fn inline_word_at(data: [u8], q: u64, word: str) -> bool {
     let n = data.len()
     let wlen = word.len()
@@ -213,9 +206,9 @@ fn inline_entry_int(entries: [(Token, Token)], key: str, def: i64) -> i64 {
                         .Int(v) => return v,
                         .Real(v) => {
                             let f = v.floor()
-                            if !(f >= -1.0e15 && f <= 1.0e15) {
-                                if f > 0.0 { return 1_000_000_000_000_000i64 }
-                                if f < 0.0 { return -1_000_000_000_000_000i64 }
+                            if !(f >= -1000000000000000.0 && f <= 1000000000000000.0) {
+                                if f > 0.0 { return 1000000000000000i64 }
+                                if f < 0.0 { return -1000000000000000i64 }
                                 return def
                             }
                             return f.to_i64()
@@ -480,7 +473,10 @@ fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
         }
     }
 
-    let filters_ok = inline_filters_supported(filters.view_of())
+    let filters_ok = true
+    for i in 0..filters.len() {
+        if !inline_filter_supported(filters[i].clone()) { filters_ok = false }
+    }
     let can_match = match expected {
         .Some(need) => need <= limit,
         .None => true,
@@ -493,8 +489,8 @@ fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
     // Self-delimiting filters and DCT expose the end of their encoded data, so
     // probe only the EI that follows their terminator.
     if filters.len() > 0u64 {
-        let fname = filters[0]
-        let term = inline_filter_terminator_end(data, after_id, fname)
+        let fname = filters[0].clone()
+        let term = inline_filter_terminator_end(data, after_id, fname.clone())
         let _ = loop (pos: u64 = term, tries: u64 = 0u64) {
             if pos == 0u64 || tries >= MAX_INLINE_TERMINATOR_TRIES { break 0u64 }
             let ei = inline_ei_after_data(data, pos)
@@ -513,7 +509,7 @@ fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
                     return .Some(InlineImage { entries, data: raw, end: ei + 2u64 })
                 }
             }
-            let next = inline_filter_terminator_end(data, pos, fname)
+            let next = inline_filter_terminator_end(data, pos, fname.clone())
             continue(next, tries + 1u64)
         }
     }
@@ -716,8 +712,8 @@ fn inline_decode(entries: [(Token, Token)], raw: [u8], limit: u64) -> Vec<u8> fa
     if count == 0u64 { return copy_raw(raw, limit)? }
     if count > FILTER_MAX_CHAIN { fail .LimitExceeded { what: "filter chain length" } }
     for i in 0..count {
-        if !inline_filter_supported(filters[i]) {
-            let fname = filters[i]
+        let fname = filters[i].clone()
+        if !inline_filter_supported(fname.clone()) {
             fail .Unsupported { what: "stream filter /$fname" }
         }
     }
