@@ -98,7 +98,7 @@ test "a short click on a URI link queues the URL and a drag does not" {
     // Display rect of the URI link: x 20..120, y 20..50.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     assert s.link_press_active()
-    s.release_link_press()
+    s.release_link_press(0u64, 60.0, 35.0)
     assert !s.link_press_active()
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
     assert s.take_link_url_request() is .None
@@ -106,20 +106,30 @@ test "a short click on a URI link queues the URL and a drag does not" {
     // Dragging past the slop turns the press into a selection drag: no activation.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 60.0, 42.0)
-    s.release_link_press()
+    s.release_link_press(0u64, 60.0, 42.0)
     assert s.take_link_url_request() is .None
 
     // Leaving the link while pressed also cancels the activation.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 200.0, 100.0)
-    s.release_link_press()
+    s.release_link_press(0u64, 200.0, 100.0)
     assert s.take_link_url_request() is .None
 
     // A move inside the slop is still a click.
     s.begin_link_press(0u64, 60.0, 35.0, false)
     s.move_link_pointer(0u64, 61.0, 36.0)
-    s.release_link_press()
+    s.release_link_press(0u64, 61.0, 36.0)
     assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
+
+    // Releasing where the link no longer is (a scroll moved the page under the
+    // pointer between press and release) does not activate it.
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    s.release_link_press(0u64, 60.0, 135.0)
+    assert s.take_link_url_request() is .None
+    // Releasing on a different page also cancels it.
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    s.release_link_press(1u64, 70.0, 35.0)
+    assert s.take_link_url_request() is .None
 }
 
 test "an internal link navigates through the reading history" {
@@ -127,7 +137,7 @@ test "an internal link navigates through the reading history" {
     s.push_history()
     // GoTo link display rect: x 20..120, y 140..170.
     s.begin_link_press(0u64, 60.0, 155.0, false)
-    s.release_link_press()
+    s.release_link_press(0u64, 60.0, 155.0)
     assert s.page.index() == 1u32
     assert s.history.len() == 2u64 && s.history_at == 1u64
     assert s.take_link_url_request() is .None
@@ -162,16 +172,16 @@ test "links hit the page under the pointer in continuous mode" {
     // Page 0 GoTo link (display y 140..170) moves to page 1.
     s.begin_link_press(0u64, 70.0, 155.0, false)
     assert s.link_hover is .Some(_)
-    s.release_link_press()
+    s.release_link_press(0u64, 70.0, 155.0)
     assert s.page.index() == 1u32
     // Page 1 has its own link at display y 20..50 back to page 0.
     s.begin_link_press(1u64, 70.0, 35.0, false)
-    s.release_link_press()
+    s.release_link_press(1u64, 70.0, 35.0)
     assert s.page.index() == 0u32
     // A drag on page 1 does not navigate.
     s.begin_link_press(1u64, 70.0, 35.0, false)
     s.move_link_pointer(1u64, 70.0, 60.0)
-    s.release_link_press()
+    s.release_link_press(1u64, 70.0, 60.0)
     assert s.page.index() == 0u32
 }
 

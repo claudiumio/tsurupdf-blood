@@ -200,15 +200,22 @@ pub fn Screen.leave_page_links(mut s: Screen, page: u64) {
     }
 }
 
-/// Pointer release: a press that did not drag activates its link. Internal
-/// destinations navigate through the reading history; URIs are queued for the
-/// system opener after rechecking the allowed schemes.
-pub fn Screen.release_link_press(mut s: Screen) {
+/// Pointer release on `page` at `(x, y)`: a press that did not drag activates
+/// its link only when the release point still hits the same link (a scroll or
+/// a page move between press and release cancels it). Internal destinations
+/// navigate through the reading history; URIs are queued for the system opener
+/// after rechecking the allowed schemes.
+pub fn Screen.release_link_press(mut s: Screen, page: u64, x: f32, y: f32) {
     let .Some(p) = s.link_press else { return }
     s.link_press = .None
-    if p.moved { return }
+    if p.moved || p.page != page { return }
     s.ensure_links_page(p.page)
     if p.index >= s.link_cache.len() { return }
+    let still = match s.link_index_at(page, x, y) {
+        .Some(i) => i == p.index,
+        .None => false,
+    }
+    if !still { return }
     match s.link_cache[p.index].target {
         .Page(n) => {
             s.set_link_hover(.None)
