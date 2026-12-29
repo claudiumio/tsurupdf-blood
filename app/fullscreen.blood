@@ -10,6 +10,7 @@ pub fn Screen.chrome_visible(s: Screen) -> bool {
 
 pub fn Screen.toggle_fullscreen(mut s: Screen) {
     s.fullscreen = !s.fullscreen
+    s.clear_link_state()
     // Both directions change the chrome height: re-anchor after the new layout is ready.
     if s.pages > 0u64 && s.view_mode is ViewMode.Continuous {
         s.scroll_page_request = .Some(s.page.index().to_u64())

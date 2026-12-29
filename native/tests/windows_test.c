@@ -341,6 +341,21 @@ static void test_print_to_file(void) {
     print_to_file((const unsigned char *)landscape, landscape_len, 1, 1);
 }
 
+static void test_open_url_scheme(void) {
+    CHECK(url_scheme_allowed("https://example.com", strlen("https://example.com")) == 1);
+    CHECK(url_scheme_allowed("HTTP://example.com", strlen("HTTP://example.com")) == 1);
+    CHECK(url_scheme_allowed("mailto:a@b.c", strlen("mailto:a@b.c")) == 1);
+    CHECK(url_scheme_allowed("tel:+5511", strlen("tel:+5511")) == 1);
+    CHECK(url_scheme_allowed("javascript:alert(1)", strlen("javascript:alert(1)")) == 0);
+    CHECK(url_scheme_allowed("file:///c:/x.pdf", strlen("file:///c:/x.pdf")) == 0);
+    CHECK(url_scheme_allowed("data:text/html,x", strlen("data:text/html,x")) == 0);
+    CHECK(url_scheme_allowed("https:", strlen("https:")) == 0);
+    CHECK(url_scheme_allowed("", 0) == 0);
+    CHECK(tsuro_native_open_url((const unsigned char *)"javascript:alert(1)", strlen("javascript:alert(1)")) == -1);
+    CHECK(tsuro_native_open_url((const unsigned char *)"file:///c:/x.pdf", strlen("file:///c:/x.pdf")) == -1);
+    CHECK(tsuro_native_open_url((const unsigned char *)"", 0) == -1);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_verify_rejects_bad_input();
@@ -350,6 +365,7 @@ int main(void) {
     test_printer_listing();
     test_spool_errors();
     test_sha256();
+    test_open_url_scheme();
     test_render_page();
     test_print_to_file();
     printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);

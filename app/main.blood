@@ -63,6 +63,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
+        service_open_link(mut screen)
         service_open_requests(mut screen)
         service_save(mut screen)
         service_print(mut screen)
@@ -277,6 +278,14 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
 fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     let .Some(title) = s.take_title_request() else { return }
     let _ = sh.set_title(title)
+}
+
+/// Hands a clicked link URI to the system opener; the scheme is rechecked in native.
+fn service_open_link(mut s: Screen) needs { tsuro.native.Native } {
+    let .Some(url) = s.take_link_url_request() else { return }
+    if !tsuro.native.open_url(url) {
+        s.note_status(s.lang.pick("Não foi possível abrir o link.", "Could not open the link."))
+    }
 }
 
 /// Applies a pending theme to the native window and persists the preference.

@@ -379,6 +379,11 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     s.find_open = false
     s.find_current = 0u64
     s.select_dragging = false
+    s.link_hover = .None
+    s.link_press = .None
+    s.link_cache_page = .None
+    s.link_cache = Vec.new<sumi.PageLink>()
+    s.link_url_request = .None
     s.note_open = false
     s.note_page = 0u32
     s.note_color = sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 230u8 }
@@ -424,6 +429,11 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.select_dragging = t.select_dragging
     s.select_chars = t.select_chars
     s.select_page = t.select_page
+    s.link_hover = .None
+    s.link_press = .None
+    s.link_cache_page = .None
+    s.link_cache = Vec.new<sumi.PageLink>()
+    s.link_url_request = .None
     s.marks = t.marks
     s.note_open = t.note_open
     s.note_field = t.note_field

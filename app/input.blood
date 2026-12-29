@@ -37,18 +37,6 @@ pub fn wheel_zoom_message(mods: ui.Mods, dy: f32, y: f32, page: u64) -> Option<M
     .Some(Msg.WheelZoom { dy, y, page })
 }
 
-/// Wheel handler for a page frame of the continuous view: only Ctrl/Cmd+wheel
-/// zooms, every other event keeps the existing scroll/selection path.
-pub fn continuous_frame_input(e: ui.InputEvent, page: u64) -> ui.Reply<Msg> {
-    match e.kind {
-        .Wheel { dy, .. } => match wheel_zoom_message(e.mods, dy, e.y, page) {
-            .Some(msg) => .Send(msg),
-            .None => .Pass,
-        },
-        _ => .Pass,
-    }
-}
-
 /// New scroll offset (in scroll-content points) that keeps the document point
 /// under the pointer in place while the page grows from `old_factor` to
 /// `new_factor`. `old_page_top`/`new_page_top` are the page's top offsets in
@@ -135,6 +123,7 @@ pub fn Screen.apply_wheel_zoom(mut s: Screen, dy: f32, y: f32, page: u64) -> boo
     s.zoom = plan.zoom
     s.scroll_top = plan.scroll
     s.zoom_scroll_target = .Some(plan.scroll)
+    s.clear_link_state()
     s.dirty = true
     s.invalidate_render()
     s.remember_position()
@@ -201,11 +190,16 @@ pub fn Screen.apply_pending_scroll(mut s: Screen, mut scene: ui.Scene<Msg>, wind
             }
         }
     }
-    if s.view_mode is ViewMode.Continuous && layout_stable && s.scroll_page_request is .None && s.zoom_scroll_target is .None {
+    let zoom_pending = s.zoom_scroll_target is .Some(_)
+    if s.view_mode is ViewMode.Continuous && layout_stable && s.scroll_page_request is .None && !zoom_pending {
         let top = ui.Scene.scroll_of(scene, stage_scroll_id())
         s.sync_continuous(top, window)
-    }
-    if s.view_mode is ViewMode.Single && layout_stable && s.zoom_scroll_target is .None {
-        s.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
+    } else if s.view_mode is ViewMode.Single && layout_stable && !zoom_pending {
+        s.note_stage_scroll(ui.Scene.scroll_of(scene, stage_scroll_id()))
+    } else {
+        // Passes that skip the scroll sync (unstable layout, pending zoom or
+        // page jump) still cancel a pending link click when the real stage
+        // moved, so the deferred release cannot compare against a stale offset.
+        s.cancel_link_on_stage_scroll(ui.Scene.scroll_of(scene, stage_scroll_id()))
     }
 }
