@@ -1145,7 +1145,7 @@ fn enc_load_xstream(
                         entries[idx] = EncXE { kind: 2u8, off: f2, field: g.to_u32() }
                     } else if f1 == 2u64 {
                         if f2 > 0xFFFF_FFFFu64 { fail .InvalidXref { at: off } }
-                        let g = if f3 > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { f3 }
+                        let g = if f3 > 65535u64 { 65535u64 } else { f3 }
                         entries[idx] = EncXE { kind: 3u8, off: f2, field: g.to_u32() }
                     } else {
                         entries[idx] = EncXE { kind: 1u8, off: 0u64, field: 0u32 }
