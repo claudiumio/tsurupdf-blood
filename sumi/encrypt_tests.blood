@@ -69,7 +69,7 @@ fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 32] {
     let enc: Vec<u8> = if info.r >= 3u64 {
         enc_u_rounds(okey.view_of(), base.view_of(), 1u64)
     } else {
-        base
+        base.to_vec()
     }
     let o: [u8; 32] = [0; 32]
     for i in 0..32u64 { o[i] = enc[i] }
