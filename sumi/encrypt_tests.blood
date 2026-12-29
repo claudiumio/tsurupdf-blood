@@ -65,15 +65,11 @@ fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 32] {
     let n = info.key_len
     let okey = Vec.with_capacity<u8>(n)
     for i in 0..n { okey.push(cur[i]) }
-    let enc = enc_rc4(okey.view_of(), upad[0..32u64])
-    if info.r >= 3u64 {
-        let _ = loop (k: u64 = 1u64) {
-            if k > 19u64 { break k }
-            let xk = enc_xor_key(okey.view_of(), k.to_u8())
-            let nxt = enc_rc4(xk.view_of(), enc.view_of())
-            enc = nxt
-            continue(k + 1u64)
-        }
+    let base = enc_rc4(okey.view_of(), upad[0..32u64])
+    let enc: Vec<u8> = if info.r >= 3u64 {
+        enc_u_rounds(okey.view_of(), base.view_of(), 1u64)
+    } else {
+        base
     }
     let o: [u8; 32] = [0; 32]
     for i in 0..32u64 { o[i] = enc[i] }
@@ -90,14 +86,7 @@ fn enc_t_u(info: EncInfo, fk: [u8], id0: [u8; 16]) -> [u8; 32] {
         buf.push_bytes(ENC_PAD[0..32u64])
         buf.push_bytes(id0[0..16u64])
         let d = std.crypto.md5(buf.view_of())
-        let res = enc_rc4(fk, d[0..16u64])
-        let _ = loop (k: u64 = 1u64) {
-            if k > 19u64 { break k }
-            let xk = enc_xor_key(fk, k.to_u8())
-            let nxt = enc_rc4(xk.view_of(), res.view_of())
-            res = nxt
-            continue(k + 1u64)
-        }
+        let res = enc_u_rounds(fk, d[0..16u64], 1u64)
         for i in 0..16u64 { u[i] = res[i] }
         for i in 0..16u64 { u[16u64 + i] = ENC_PAD[i] }
     }
