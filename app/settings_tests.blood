@@ -315,6 +315,26 @@ test "settings update row requests a check once and shows the outcome" {
     assert s.update_status is .Some(.Checking)
 }
 
+test "settings fullscreen shortcut row is painted after scrolling" {
+    let s = sel_screen()
+    let w = sel_scene(s)
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    w.invalidate()
+    sel_step(mut w, s)
+    let panel = ui.key("window")
+        .child("settings_overlay")
+        .child("settings_center")
+        .child("settings_panel")
+    let body = panel.child("settings_body")
+    let .Some(area) = w.rect_of(body) else {
+        assert false
+        return
+    }
+    w.input(mut s, ui.Input.Wheel { x: area.x + area.w * 0.5, y: area.y + area.h * 0.5, dy: 260.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    sel_step(mut w, s)
+    assert w.rect_of(body.child("settings_shortcuts").child("shortcut_fullscreen")) is .Some(_)
+}
+
 test "app version matches the package manifest" {
     provide { std.sys.Host } {
         let manifest = try { std.sys.Fs.read_text("app/package.blood")? } catch { _ => "".clone() }
