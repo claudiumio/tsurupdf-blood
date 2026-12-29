@@ -349,7 +349,6 @@ fn enc_bytes_eq(a: [u8], b: [u8]) -> bool {
     true
 }
 
-@derive(Copy)
 pub struct EncObjKey { pub key: [u8; 16], pub len: u64 }
 
 fn enc_obj_key(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncObjKey {
@@ -375,15 +374,14 @@ fn enc_obj_key(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncObj
     EncObjKey { key: out, len: klen }
 }
 
-@derive(Copy)
 struct EncDec { active: bool, method: u8, key: [u8; 16], key_len: u64 }
 
 fn enc_dec_for(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncDec {
     if method == 0u8 {
         return EncDec { active: true, method: 0u8, key: [0; 16], key_len: 0u64 }
     }
-    let k = enc_obj_key(file_key, n, num, gen, method)
-    EncDec { active: true, method: method, key: k.key, key_len: k.len }
+    let EncObjKey { key: kk, len: kl } = enc_obj_key(file_key, n, num, gen, method)
+    EncDec { active: true, method: method, key: kk, key_len: kl }
 }
 
 fn enc_decrypt_bytes(dec: EncDec, raw: [u8]) -> Vec<u8> fails { pdf.Error } {
@@ -1243,7 +1241,6 @@ fn enc_scan(data: [u8]) -> EncScanOut fails { pdf.Error } {
 
 // ---- Encryption dictionary parsing -------------------------------------
 
-@derive(Copy)
 pub struct EncInfo {
     pub v: u64,
     pub r: u64,
@@ -1426,7 +1423,6 @@ struct EncStmBody {
     slots: Vec<(u32, u64)>,
 }
 
-@derive(Copy)
 struct EncCtx {
     info: EncInfo,
     encrypt_obj_num: u32,
@@ -1715,7 +1711,7 @@ fn enc_filter_has_crypt(a: EncArena, dict: u32) -> bool {
                 let n = ln.to_u64()
                 let total = a.items.len().to_u64()
                 if s > total || n > total - s { return false }
-                let found = loop (i: u64 = 0u64) {
+                loop (i: u64 = 0u64) {
                     if i >= n { break false }
                     match enc_obj(a, a.items[s + i]) {
                         .Name { st: ist, ln: iln } => if enc_span_eq(a, ist, iln, "Crypt") { break true },
@@ -1723,7 +1719,6 @@ fn enc_filter_has_crypt(a: EncArena, dict: u32) -> bool {
                     }
                     continue(i + 1u64)
                 }
-                found
             },
             _ => false,
         },
