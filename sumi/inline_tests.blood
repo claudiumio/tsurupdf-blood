@@ -222,7 +222,9 @@ test "inline image masks use one bit per pixel for data length" {
 test "inline images stop cleanly on truncated or oversized input" {
     let no_id = std.bytes.of_str("q BI /W 2 /H 1 ")
     let toks = parse_tokens(no_id.view_of())
-    assert toks.len() == 1u64 && toks[0] == Token.Op("q")
+    assert toks.len() == 6u64
+    assert toks[0] == Token.Op("q")
+    assert toks[1] == Token.Op("BI")
 
     let short = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G ID ", [0x41u8], "")
     let t2 = parse_tokens(short.view_of())
@@ -277,4 +279,109 @@ test "inline decode rejects data over the limit and malformed filters" {
         }
         _ => assert false
     }
+}
+
+test "malformed BI keeps the rest of the stream including text" {
+    let content = std.bytes.of_str("BT BI /W 2 /H 1 ET (ok) Tj")
+    let toks = parse_tokens(content.view_of())
+    assert toks.len() == 9u64
+    assert toks[0] == Token.Op("BT")
+    assert toks[1] == Token.Op("BI")
+    assert toks[6] == Token.Op("ET")
+    assert toks[7] == Token.Str(std.bytes.of_str("ok"))
+    assert toks[8] == Token.Op("Tj")
+}
+
+test "inline short raw image recovers at EI and keeps following commands" {
+    let stream = std.bytes.of_str("BI /W 13 /H 1 /BPC 8 /CS /G ID A EI 1 0 0 rg 0 0 10 10 re f")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 11u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert toks[1] == Token.Int(1)
+    assert toks[4] == Token.Op("rg")
+    assert toks[9] == Token.Op("re")
+    assert toks[10] == Token.Op("f")
+}
+
+test "inline image EI probing is capped on repeated markers" {
+    let payload = std.bytes.Bytes.new()
+    payload.push_byte(47u8)
+    for _ in 0..12u64 { payload.push_str(" EI ") }
+    payload.push_byte(30u8)
+    for _ in 0..31u64 { payload.push_byte('A') }
+    payload.push_byte(128u8)
+    let encoded = payload.into_vec()
+    let stream = il_stream("BI /W 79 /H 1 /BPC 8 /CS /G /F /RL ID ", encoded, " EI q")
+    let toks = parse_tokens(stream.view_of())
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 1u64,
+        _ => assert false
+    }
+}
+
+test "unsupported inline filter is rejected before copying data" {
+    let entries = Vec.new<(Token, Token)>()
+    entries.push((Token.Name("Filter"), Token.Name("FooDecode")))
+    let raw = [0x41u8, 0x42u8]
+    let unsupported = try {
+        let _ = inline_decode(entries.view_of(), raw, 1u64)?
+        false
+    } catch {
+        e => match e { .Unsupported { .. } => true, _ => false }
+    }
+    assert unsupported
+
+    let stream = il_stream("BI /W 1 /H 1 /BPC 8 /CS /G /F /Foo ID ", [0x00u8, 0x11u8], " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+test "inline LZW payload keeps a trailing whitespace byte before EI" {
+    // LZW clear(256), 'A'(65), EOD(257) -> 0x80 0x10 0x60 0x20; the final 0x20 is data.
+    let encoded = [0x80u8, 0x10u8, 0x60u8, 0x20u8]
+    let stream = il_stream("BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID ", encoded, " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 4u64
+            assert img.data[3] == 0x20u8
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 1u64 && samples[0] == 65u8
+        }
+        _ => assert false
+    }
+}
+
+test "inline Indexed image defaults BitsPerComponent to 1" {
+    let stream = il_stream("BI /W 2 /H 1 /CS [/I /RGB 1 <FF000000FF00>] ID ", [0x40u8], " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 1u64 && img.data[0] == 0x40u8,
+        _ => assert false
+    }
+}
+
+test "inline image integer entries clamp huge reals" {
+    let stream = il_stream("BI /W 999999999999999999999.0 /H 1 /BPC 8 /CS /G ID ", [0x00u8], " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+test "inline image byte cap matches the pdf stream decode cap" {
+    assert MAX_INLINE_IMAGE_BYTES == pdf.MAX_STREAM_DECODE
 }

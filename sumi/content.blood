@@ -42,7 +42,8 @@ pub fn parse_tokens(data: [u8]) -> Vec<Token> {
                 out.push(Token.InlineImage(img))
                 continue(end)
             }
-            break
+            out.push(Token.Op("BI"))
+            continue(q + 2u64)
         }
         let (tok, next) = value_at(data, q)
         if tok is .Some(t) { out.push(t) }

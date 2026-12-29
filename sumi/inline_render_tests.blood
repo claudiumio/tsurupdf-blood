@@ -1,5 +1,43 @@
 namespace sumi
 
+fn il_test_pdf(content: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(content)
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
 test "render draws an unfiltered inline image" {
     let content = il_stream(
         "10 0 0 10 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /RGB ID ",
@@ -65,4 +103,26 @@ test "render draws a RunLength inline image with an internal EI and following co
     assert left.b >= 65u8 && left.b <= 85u8
     let below = rp_pixel(c, 5u64, 7u64)
     assert below.b > 200u8 && below.r < 30u8 && below.g < 30u8
+}
+
+test "render keeps following commands after a short raw inline image" {
+    let content = std.bytes.of_str("q 10 0 0 10 0 0 cm BI /W 13 /H 1 /BPC 8 /CS /G ID A EI 1 0 0 rg 0 0 10 10 re f Q")
+    let pdf = il_test_pdf(content.view_of())
+    let c = render_page(pdf.view_of(), 0u64, 1.0)?
+    let px = rp_pixel(c, 5u64, 5u64)
+    assert px.r > 200u8 && px.g < 30u8 && px.b < 30u8
+}
+
+test "render draws an Indexed inline image without BPC using 1-bit default" {
+    let content = il_stream(
+        "q 10 0 0 10 0 0 cm BI /W 2 /H 1 /CS [/I /RGB 1 <FF000000FF00>] ID ",
+        [0x40u8],
+        " EI Q",
+    )
+    let pdf = il_test_pdf(content.view_of())
+    let c = render_page(pdf.view_of(), 0u64, 1.0)?
+    let left = rp_pixel(c, 2u64, 5u64)
+    assert left.r > 200u8 && left.g < 30u8 && left.b < 30u8
+    let right = rp_pixel(c, 7u64, 5u64)
+    assert right.g > 200u8 && right.r < 30u8 && right.b < 30u8
 }
