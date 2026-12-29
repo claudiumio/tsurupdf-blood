@@ -475,7 +475,7 @@ fn inline_apply_predictor(
     }
     predictor_decode(
         data, pred.to_u64(), colors.to_u64(), bpc.to_u64(), columns.to_u64(), limit,
-    )
+    )?
 }
 
 fn inline_apply_filter(
@@ -486,22 +486,22 @@ fn inline_apply_filter(
         let inflated = std.compress.deflate.inflate_zlib(raw, opts) catch {
             e => fail .BadDecompress { msg: "FlateDecode: $e" }
         }
-        return inline_apply_predictor(entries, idx, inflated.view_of(), limit)
+        return inline_apply_predictor(entries, idx, inflated.view_of(), limit)?
     }
     if name == "ASCII85Decode" || name == "A85" {
-        return ascii85_decode(raw, limit)
+        return ascii85_decode(raw, limit)?
     }
     if name == "ASCIIHexDecode" || name == "AHx" {
-        return ascii_hex_decode(raw, limit)
+        return ascii_hex_decode(raw, limit)?
     }
     if name == "RunLengthDecode" || name == "RL" {
-        return run_length_decode(raw, limit)
+        return run_length_decode(raw, limit)?
     }
     if name == "LZWDecode" || name == "LZW" {
         let early = inline_parm_int(entries, idx, "EarlyChange", 1i64)
         if early != 0i64 && early != 1i64 { fail .BadDecompress { msg: "LZW: invalid EarlyChange" } }
         let decoded = lzw_decode(raw, early.to_u64(), limit)?
-        return inline_apply_predictor(entries, idx, decoded.view_of(), limit)
+        return inline_apply_predictor(entries, idx, decoded.view_of(), limit)?
     }
     if name == "DCTDecode" || name == "DCT" {
         let t = inline_parm_int(entries, idx, "ColorTransform", -1i64)
@@ -526,7 +526,7 @@ fn inline_apply_filter(
             end_of_block: inline_parm_bool(entries, idx, "EndOfBlock", true),
         }
         let height = if is_last { inline_entry_int(entries, "Height", 0i64) } else { 0i64 }
-        return ccitt_decode_params(p, height, raw, limit)
+        return ccitt_decode_params(p, height, raw, limit)?
     }
     if name == "JBIG2Decode" || name == "JPXDecode" {
         return Vec.new<u8>()
