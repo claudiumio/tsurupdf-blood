@@ -1,0 +1,113 @@
+namespace tsuro
+
+fn ws_scene(s: Screen) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    w
+}
+
+fn ws_body_height(w: ui.Scene<Msg>, content: ui.Id) -> f32 {
+    match w.rect_of(content.child("body")) {
+        .Some(r) => r.h,
+        .None => 0.0,
+    }
+}
+
+fn ws_continuous_screen() -> Screen {
+    let s = bare_screen()
+    s.pages = 9u64
+    for _ in 0..9u64 { s.page_sizes.push(sumi.PageSize { width: 300.0, height: 700.0 }) }
+    s.view_mode = ViewMode.Continuous
+    s.zoom = Zoom.Page
+    s.pages_open = false
+    s.path = "/docs/guia.pdf".clone()
+    s.viewport = Viewport { width: 1000.0, height: 700.0 }
+    s.scroll_page_request = .None
+    s.page = PageNo.from_index(5)
+    s
+}
+
+test "f11 and cmd-ctrl-f toggle fullscreen and esc leaves it" {
+    let s = bare_screen()
+    s.pages = 1u64
+    let w = ws_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    assert s.fullscreen && !s.chrome_visible()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    assert !s.fullscreen && s.chrome_visible()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true, ctrl: true } })
+    assert s.fullscreen
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.fullscreen
+}
+
+test "fullscreen hides the topbar, command row and sidebar and grows the body" {
+    let s = bare_screen()
+    s.filename = "doc.pdf".clone()
+    s.pages = 2u64
+    let w = ws_scene(s)
+    let content = ui.key("window").child("content")
+    assert w.rect_of(content.child("topbar")) is .Some(_)
+    assert w.rect_of(content.child("command")) is .Some(_)
+    assert w.rect_of(content.child("body").child("sidebar")) is .Some(_)
+    let h_before = ws_body_height(w, content)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    app_step(mut w, s)
+    assert w.rect_of(content.child("topbar")) is .None
+    assert w.rect_of(content.child("command")) is .None
+    assert w.rect_of(content.child("body").child("sidebar")) is .None
+    let h_after = ws_body_height(w, content)
+    assert h_after > h_before + 100.0
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    app_step(mut w, s)
+    assert w.rect_of(content.child("topbar")) is .Some(_)
+    assert w.rect_of(content.child("body").child("sidebar")) is .Some(_)
+    assert !s.fullscreen
+}
+
+test "continuous fullscreen toggles re-anchor the reading page after the layout changes" {
+    let s = ws_continuous_screen()
+    let vp = s.viewport
+    let before = continuous_scroll_target(s.page_layouts(), 5u64)
+    s.sync_continuous(before, vp)
+    assert s.page.index() == 5u32
+
+    s.toggle_fullscreen()
+    assert s.fullscreen
+    match s.take_scroll_page_request() {
+        .Some(page) => assert page == 5u64,
+        .None => assert false,
+    }
+    let in_full = continuous_scroll_target(s.page_layouts(), 5u64)
+    s.sync_continuous(in_full, vp)
+    assert s.page.index() == 5u32
+
+    s.toggle_fullscreen()
+    assert !s.fullscreen
+    match s.take_scroll_page_request() {
+        .Some(page) => assert page == 5u64,
+        .None => assert false,
+    }
+    let out_target = continuous_scroll_target(s.page_layouts(), 5u64)
+    assert out_target < in_full
+    let out_layouts = s.page_layouts()
+    let out_area = stage_size_with(vp, s.sidebar_visible(), s.chrome_visible())
+    assert continuous_page_at(out_layouts, in_full, out_area.height) != 5u64
+    s.sync_continuous(out_target, vp)
+    assert s.page.index() == 5u32
+}
+
+test "find in fullscreen leaves fullscreen and shows the search field" {
+    let s = bare_screen()
+    s.filename = "doc.pdf".clone()
+    s.pages = 1u64
+    let w = ws_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    app_step(mut w, s)
+    assert s.fullscreen && !s.chrome_visible()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    app_step(mut w, s)
+    assert !s.fullscreen && s.chrome_visible() && s.find_open
+    let find_input = ui.key("window").child("content").child("topbar").child("search_pill").child("find_input")
+    assert w.rect_of(find_input) is .Some(_)
+}

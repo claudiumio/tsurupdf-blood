@@ -1,0 +1,96 @@
+namespace tsuro
+
+fn bounds_area() -> ui.Rect { ui.Rect.new(0.0, 0.0, 1920.0, 1080.0) }
+
+fn bounds_make(w: f32, h: f32, x: f32, y: f32) -> WindowBounds {
+    WindowBounds { w, h, x, y, positioned: true }
+}
+
+test "window bounds parse sizes with optional position and skip malformed lines" {
+    assert parse_window_bounds("") is .None
+    assert parse_window_bounds("theme=dark\nlang=pt\n") is .None
+    assert parse_window_bounds("window=0,800\n") is .None
+    assert parse_window_bounds("window=1200\n") is .None
+    assert parse_window_bounds("window=1200,800,10\n") is .None
+    assert parse_window_bounds("window=1200,800,10,20,30\n") is .None
+    assert parse_window_bounds("window=abc,800\n") is .None
+    match parse_window_bounds("theme=dark\n  window=1200,800  \n") {
+        .Some(b) => {
+            assert b.w == 1200.0 && b.h == 800.0 && !b.positioned
+        },
+        .None => assert false,
+    }
+    match parse_window_bounds("window=1200,800,-100,-40\n") {
+        .Some(b) => {
+            assert b.w == 1200.0 && b.h == 800.0 && b.x == -100.0 && b.y == -40.0 && b.positioned
+        },
+        .None => assert false,
+    }
+}
+
+test "window bounds serialize roundtrip and replace old window lines in prefs" {
+    let b = bounds_make(1200.4, 799.6, 120.0, -40.0)
+    assert window_bounds_line(b) == "window=1200,800,120,-40\n"
+    match parse_window_bounds(window_bounds_line(b)) {
+        .Some(p) => assert p.w == 1200.0 && p.h == 800.0 && p.x == 120.0 && p.y == -40.0 && p.positioned,
+        .None => assert false,
+    }
+    let sized = WindowBounds { w: 900.0, h: 600.0, x: 0.0, y: 0.0, positioned: false }
+    assert window_bounds_line(sized) == "window=900,600\n"
+    let prefs = prefs_with_window("theme=dark\nlang=pt\nwindow=1,1\nannot_color=blue\n", sized)
+    assert prefs == "theme=dark\nlang=pt\nannot_color=blue\nwindow=900,600\n"
+}
+
+test "window bounds fall back to the default centered window when invalid or off screen" {
+    let area = bounds_area()
+    let b = resolve_window_bounds(.None, area)
+    assert b.positioned && b.w == WINDOW_W && b.h == WINDOW_H
+    assert (b.x - 400.0).abs() < 0.001 && (b.y - 180.0).abs() < 0.001
+
+    // Monitor disconnected: the stored window sits on a screen that is gone.
+    let gone = resolve_window_bounds(.Some(bounds_make(1200.0, 800.0, 2500.0, 100.0)), area)
+    assert gone.w == WINDOW_W && gone.h == WINDOW_H
+    assert (gone.x - 400.0).abs() < 0.01 && (gone.y - 180.0).abs() < 0.01
+
+    // Too little of the window is visible (< 32 pt in either axis).
+    let sliver = resolve_window_bounds(.Some(bounds_make(1120.0, 720.0, 1900.0, 100.0)), area)
+    assert sliver.w == WINDOW_W && (sliver.x - 400.0).abs() < 0.01
+
+    let bad = resolve_window_bounds(.Some(WindowBounds { w: -10.0, h: 0.0, x: 0.0, y: 0.0, positioned: true }), area)
+    assert bad.w == WINDOW_W && bad.h == WINDOW_H
+}
+
+test "window bounds clamp partially visible and oversized windows into the display" {
+    let area = bounds_area()
+    let right = resolve_window_bounds(.Some(bounds_make(1120.0, 720.0, 1850.0, 300.0)), area)
+    assert right.positioned && right.w == 1120.0 && right.h == 720.0
+    assert (right.x - 800.0).abs() < 0.001 && (right.y - 300.0).abs() < 0.001
+
+    let big = resolve_window_bounds(.Some(bounds_make(3000.0, 2000.0, 10.0, 10.0)), area)
+    assert big.w == 1920.0 && big.h == 1080.0 && big.positioned
+    assert big.x == 0.0 && big.y == 0.0
+
+    let tiny = resolve_window_bounds(.Some(bounds_make(10.0, 10.0, 100.0, 100.0)), area)
+    assert tiny.w == WINDOW_MIN_W && tiny.h == WINDOW_MIN_H && tiny.x == 100.0 && tiny.y == 100.0
+
+    // Negative coordinates are valid on a monitor left of the primary one.
+    let left_area = ui.Rect.new(-1920.0, 0.0, 1920.0, 1080.0)
+    let left = resolve_window_bounds(.Some(bounds_make(1000.0, 700.0, -1800.0, -20.0)), left_area)
+    assert left.positioned && (left.x + 1800.0).abs() < 0.001 && left.y == 0.0
+
+    // A stored size without a position is centered at that size.
+    let sized = resolve_window_bounds(.Some(WindowBounds { w: 1000.0, h: 700.0, x: 0.0, y: 0.0, positioned: false }), area)
+    assert sized.positioned && sized.w == 1000.0
+    assert (sized.x - 460.0).abs() < 0.001 && (sized.y - 190.0).abs() < 0.001
+}
+
+test "window bounds reject an invalid display and clamp open size" {
+    let none = resolve_window_bounds(.Some(bounds_make(800.0, 600.0, 5.0, 5.0)), ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+    assert !none.positioned && none.w == WINDOW_W && none.h == WINDOW_H
+    let (dw, dh) = initial_window_size(.None)
+    assert dw == WINDOW_W && dh == WINDOW_H
+    let (w, h) = initial_window_size(.Some(bounds_make(40.0, 90000.0, 0.0, 0.0)))
+    assert w == WINDOW_MIN_W && h == WINDOW_MAX
+    assert same_window_bounds(bounds_make(1200.0, 800.0, 10.0, 20.0), bounds_make(1200.2, 800.0, 10.0, 20.0))
+    assert !same_window_bounds(bounds_make(1200.0, 800.0, 10.0, 20.0), bounds_make(1200.0, 800.0, 11.0, 20.0))
+}

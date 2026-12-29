@@ -27,12 +27,23 @@ pub fn continuous_layout(
     turns: u32,
     sidebar: bool,
 ) -> Vec<PageLayout> {
+    continuous_layout_with(sizes, zoom, window, turns, sidebar, true)
+}
+
+pub fn continuous_layout_with(
+    sizes: Vec<sumi.PageSize>,
+    zoom: Zoom,
+    window: Viewport,
+    turns: u32,
+    sidebar: bool,
+    chrome: bool,
+) -> Vec<PageLayout> {
     let out = Vec.new<PageLayout>()
     let top = STAGE_PAD
     for i in 0..sizes.len() {
         let media = MediaBox { width: sizes[i].width, height: sizes[i].height }
         let rotated = rotated_media(media, turns)
-        let factor = viewer_factor(zoom, window, rotated, sidebar)
+        let factor = viewer_factor_with(zoom, window, rotated, sidebar, chrome)
         let width = rotated.width * factor
         let height = rotated.height * factor
         out.push(PageLayout { width, height, factor, top })

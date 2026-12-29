@@ -1,0 +1,122 @@
+namespace tsuro
+
+// Last-session tabs: document paths and the active tab, never PDF bytes.
+// Serialized as `active=<ordinal>` plus `tab=<escaped path>` lines; the session
+// file is read and written in main.blood.
+
+pub const SESSION_CAP: u64 = 32u64
+
+pub struct SessionState {
+    pub paths: Vec<str>
+    pub active: u64
+}
+
+fn parse_session_u64(raw: str) -> Option<u64> {
+    let v = try { std.num.parse_u64(raw.trim())? } catch { _ => return .None }
+    .Some(v)
+}
+
+/// Parses the session file; malformed lines are skipped and duplicate paths or
+/// entries beyond `SESSION_CAP` are ignored.
+pub fn parse_session(text: str) -> SessionState {
+    let paths = Vec.new<str>()
+    let active = 0u64
+    let has_active = false
+    for line in text.lines() {
+        let item = line.trim()
+        if item.starts_with("active=") {
+            match parse_session_u64(item[7u64..item.len()]) {
+                .Some(v) => {
+                    active = v
+                    has_active = true
+                },
+                .None => (),
+            }
+        } else if item.starts_with("tab=") {
+            let path = unescape_field(item[4u64..item.len()])
+            if path.is_empty() || paths.len() >= SESSION_CAP || paths.contains(path.clone()) { continue }
+            paths.push(path)
+        }
+    }
+    let n = paths.len()
+    if n == 0u64 { return SessionState { paths, active: 0u64 } }
+    let picked = if has_active { std.num.min(active, n - 1u64) } else { 0u64 }
+    SessionState { paths, active: picked }
+}
+
+pub fn session_text(paths: Vec<str>, active: u64) -> str {
+    if paths.is_empty() { return "".clone() }
+    let n = std.num.min(paths.len(), SESSION_CAP)
+    let at = std.num.min(active, n - 1u64)
+    let out = "active=${at}\n"
+    for i in 0..n {
+        out.push("tab=${escape_field(paths[i])}\n")
+    }
+    out
+}
+
+/// Maps the saved active tab to its position among the tabs that loaded: the
+/// same tab when present, else the nearest loaded one before it, else the first
+/// loaded one after it. `None` when nothing loaded.
+pub fn session_active_after(loaded: [bool], active: u64) -> Option<u64> {
+    let ord = 0u64
+    let before: Option<u64> = .None
+    let after: Option<u64> = .None
+    for i in 0..loaded.len() {
+        if !loaded[i] { continue }
+        if i == active { return .Some(ord) }
+        if i < active { before = .Some(ord) }
+        if i > active && after is .None { after = .Some(ord) }
+        ord = ord + 1u64
+    }
+    match before {
+        .Some(v) => return .Some(v),
+        .None => (),
+    }
+    after
+}
+
+fn tab_session_path(s: Screen, i: u64) -> str {
+    if i == s.active_at {
+        if s.pages > 0u64 && !s.path.is_empty() { s.path.clone() } else { "".clone() }
+    } else if i < s.tabs.len() {
+        let t = s.tabs[i]
+        if t.pages > 0u64 && !t.path.is_empty() { t.path.clone() } else { "".clone() }
+    } else { "".clone() }
+}
+
+fn session_path_position(paths: Vec<str>, path: str) -> Option<u64> {
+    for i in 0..paths.len() {
+        if paths[i] == path { return .Some(i) }
+    }
+    .None
+}
+
+/// Session file body for the current tabs: paths only, blank tabs and
+/// duplicates skipped, active tab counted among the stored entries.
+pub fn Screen.session_body(s: Screen) -> str {
+    let paths = Vec.new<str>()
+    let active = 0u64
+    for i in 0..s.tabs.len() {
+        let path = tab_session_path(s, i)
+        if path.is_empty() { continue }
+        match session_path_position(paths, path.clone()) {
+            .Some(pos) => {
+                if i == s.active_at { active = pos }
+                continue
+            },
+            .None => (),
+        }
+        if i == s.active_at { active = paths.len() }
+        if paths.len() < SESSION_CAP { paths.push(path) }
+    }
+    session_text(paths, active)
+}
+
+pub fn Screen.remember_session(mut s: Screen) {
+    s.session_request = .Some(s.session_body())
+}
+
+pub fn Screen.take_session_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.session_request, .None)
+}

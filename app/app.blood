@@ -154,6 +154,7 @@ pub enum Msg {
     FitWidth
     Rotate
     ToggleViewMode
+    ToggleFullscreen
     TogglePages
     SideTab { tab: u64 }
     OpenPage { index: u64 }
@@ -333,6 +334,8 @@ pub struct Screen {
     positions_request: Option<str>
     bookmarks: Vec<BookmarkEntry>
     bookmarks_request: Option<str>
+    fullscreen: bool
+    session_request: Option<str>
     history: Vec<NavSpot>
     history_at: u64
     tabs: Vec<Tab>
@@ -471,6 +474,8 @@ pub fn Screen.new(
         positions_request: .None,
         bookmarks: Vec.new<BookmarkEntry>(),
         bookmarks_request: .None,
+        fullscreen: false,
+        session_request: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
         tabs: start_tabs(),
@@ -480,7 +485,7 @@ pub fn Screen.new(
 }
 
 pub fn Screen.sidebar_visible(s: Screen) -> bool {
-    s.pages_open && s.pages > 0u64
+    s.pages_open && s.pages > 0u64 && s.chrome_visible()
 }
 
 pub fn Screen.page_count(s: Screen) -> u64 { s.pages }
@@ -539,20 +544,20 @@ pub fn Screen.page_factor(s: Screen, page: u64) -> f32 {
         let size = s.page_sizes[page]
         let media = MediaBox { width: size.width, height: size.height }
         let rotated = rotated_media(media, s.rotation)
-        return viewer_factor(s.zoom, s.viewport, rotated, s.sidebar_visible())
+        return viewer_factor_with(s.zoom, s.viewport, rotated, s.sidebar_visible(), s.chrome_visible())
     }
     s.factor
 }
 
 pub fn Screen.page_layouts(s: Screen) -> Vec<PageLayout> {
     if s.page_sizes.len() == s.pages && s.pages > 0u64 {
-        return continuous_layout(s.page_sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible())
+        return continuous_layout_with(s.page_sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible(), s.chrome_visible())
     }
     let sizes = Vec.new<sumi.PageSize>()
     for _ in 0..s.pages {
         sizes.push(sumi.PageSize { width: s.media.width, height: s.media.height })
     }
-    continuous_layout(sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible())
+    continuous_layout_with(sizes, s.zoom, s.viewport, s.rotation, s.sidebar_visible(), s.chrome_visible())
 }
 
 /// Switches between single-page and continuous scroll, re-anchoring the page.
@@ -582,7 +587,7 @@ pub fn Screen.sync_continuous(mut s: Screen, scroll_top: f32, viewport: Viewport
     s.viewport = viewport
     let layouts = s.page_layouts()
     if layouts.len() == 0u64 { return }
-    let area = stage_size(viewport, s.sidebar_visible())
+    let area = stage_size_with(viewport, s.sidebar_visible(), s.chrome_visible())
     let top = scroll_top.max(0.0)
     let page = continuous_page_at(layouts, top, area.height)
     let current = s.page.index().to_u64()
@@ -757,6 +762,7 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FitWidth => s.go_zoom(Zoom.Width),
         .Rotate => s.rotate_page(),
         .ToggleViewMode => s.toggle_view_mode(),
+        .ToggleFullscreen => s.toggle_fullscreen(),
         .TogglePages => {
             s.pages_open = !s.pages_open
             if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
@@ -795,7 +801,14 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.find_field.apply_change(change)
             s.refresh_find()
         }
-        .ClearSelection => s.clear_selection(),
+        .ClearSelection => {
+            if s.fullscreen {
+                s.clear_selection()
+                s.toggle_fullscreen()
+            } else {
+                s.clear_selection()
+            }
+        },
         .CopySelection => s.request_copy(),
         .CopyParagraph => s.request_copy_paragraph(),
         .SelectAll => s.select_all(),
@@ -1624,6 +1637,7 @@ pub fn Screen.remove_mark(mut s: Screen, index: u64) {
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open { return }
+    if s.fullscreen { s.toggle_fullscreen() }
     s.find_open = true
     s.find_field.select_all()
     s.reveal_active_tab()
@@ -1757,20 +1771,24 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
             bind_keys(mut v, s.find_open, modal_open)
-            topbar(mut v, s)
-            command_row(mut v, s)
-            v.rect("rule", ui.Box {
-                style: v.style(ui.Style { bg: .Some(t.line) }),
-                w: .Fill,
-                h: .Fixed(RULE_H),
-            })
+            if s.chrome_visible() {
+                topbar(mut v, s)
+                command_row(mut v, s)
+                v.rect("rule", ui.Box {
+                    style: v.style(ui.Style { bg: .Some(t.line) }),
+                    w: .Fill,
+                    h: .Fixed(RULE_H),
+                })
+            }
             body(mut v, s)
-            v.rect("status_rule", ui.Box {
-                style: v.style(ui.Style { bg: .Some(t.line) }),
-                w: .Fill,
-                h: .Fixed(RULE_H),
-            })
-            status_bar(mut v, s)
+            if s.chrome_visible() {
+                v.rect("status_rule", ui.Box {
+                    style: v.style(ui.Style { bg: .Some(t.line) }),
+                    w: .Fill,
+                    h: .Fixed(RULE_H),
+                })
+                status_bar(mut v, s)
+            }
         }
         if s.open_dialog { open_modal(mut v, s) }
         if confirm_open { confirm_modal(mut v, s) }
@@ -1789,6 +1807,8 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     let ctrl = ui.Mods { ctrl: true }
     let shift = ui.Mods { shift: true }
     let opt = ui.Mods { opt: true }
+    v.key(ui.KeyIn.F { n: 11u8 }, plain, Msg.ToggleFullscreen)
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { ctrl: true, cmd: true }, Msg.ToggleFullscreen)
     v.key(ui.KeyIn.Char { ch: 111u32 }, cmd, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 111u32 }, ctrl, Msg.Open)
     v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.Find)
@@ -3695,7 +3715,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
         continuous_stage(mut v, s, window)
         return
     }
-    let area = stage_size(window, s.sidebar_visible())
+    let area = stage_size_with(window, s.sidebar_visible(), s.chrome_visible())
     let content_w = page_content_w(area.width, s.image_w)
     let pad_y = page_pad_y(area.height, s.image_h)
     v.scroll("stage", ui.Box {
@@ -3736,7 +3756,7 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
 
 fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
     let t = s.tokens
-    let area = stage_size(window, s.sidebar_visible())
+    let area = stage_size_with(window, s.sidebar_visible(), s.chrome_visible())
     let layouts = s.page_layouts()
     if layouts.len() == 0u64 {
         v.text("pending", t.lang.pick("Renderizando…", "Rendering…"), v.style(ui.Style {

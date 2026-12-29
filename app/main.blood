@@ -13,9 +13,13 @@ fn empty_event() -> ui.engine.HostEvent {
 }
 
 fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, tsuro.native.Native } {
-    let sh = ui.Window.open(WINDOW_W, WINDOW_H, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let prefs_raw = read_prefs()
+    let saved_bounds = parse_window_bounds(prefs_raw)
+    let (open_w, open_h) = initial_window_size(saved_bounds)
+    let sh = ui.Window.open(open_w, open_h, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
+    let initial_bounds = apply_window_bounds(mut sh, saved_bounds)
     register_fonts(mut sh)
     let roles = Roles.dark()
     let light_roles = Roles.light()
@@ -24,14 +28,12 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
     let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
     let args = std.os.args()
-    let path = startup_path(args.view_of())
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
     screen.positions = parse_positions(read_positions())
     screen.bookmarks = parse_bookmarks(read_bookmarks())
     screen.recovery_raw = read_recovery()
-    let prefs_raw = read_prefs()
     let pref = parse_prefs(prefs_raw)
     screen.lang = parse_lang_pref(prefs_raw) ?? locale_lang()
     screen.os_dark = tsuro.native.os_prefers_dark()
@@ -44,10 +46,20 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     screen.app_version = installed_version(screen.install_dir)
     screen.request_startup_update_check()
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
-    if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
-    let scene = ui.Scene.new<Msg>(WINDOW_W, WINDOW_H)
+    let session_raw = read_session()
+    let arg_path = startup_arg(args.view_of())
+    if arg_path is .Some(path) {
+        if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
+        screen.remember_session()
+    } else if !restore_session_tabs(mut screen, session_raw) {
+        if load_doc(mut screen, DEFAULT_DOC) is .Some(message) { screen.error = .Some(message) }
+        screen.remember_session()
+    }
+    let scene_w = initial_bounds.w.round()
+    let scene_h = initial_bounds.h.round()
+    let scene = ui.Scene.new<Msg>(scene_w, scene_h)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
-    let _ = loop (last_w: f32 = WINDOW_W, last_h: f32 = WINDOW_H, update_job: Option<std.sys.IoChild> = .None) {
+    let _ = loop (last_w: f32 = scene_w, last_h: f32 = scene_h, update_job: Option<std.sys.IoChild> = .None, bounds: WindowBounds = initial_bounds, applied_fullscreen: bool = false) {
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
@@ -60,7 +72,8 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         service_positions(mut screen)
         service_bookmarks(mut screen)
         service_recovery(mut screen)
-        service_theme(mut sh, mut screen)
+        service_session(mut screen)
+        service_theme(mut sh, mut screen, bounds)
         service_default_reader(mut screen)
         let job = service_update(mut screen, move update_job)
         if screen.update_restart_due() && apply_update(mut screen, true) {
@@ -74,27 +87,37 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let window = Viewport { width: vp.w, height: vp.h }
         let resized = vp.w != last_w || vp.h != last_h
         screen.set_viewport(window)
+        let next_fullscreen = screen.fullscreen
+        let toggled = screen.fullscreen != applied_fullscreen
+        if toggled {
+            let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
+        }
+        let next_bounds = if toggled { bounds } else { track_window_geometry(mut sh, mut screen, bounds, window) }
+        // Wait for the new chrome and window size to be laid out before re-anchoring.
+        let layout_stable = !toggled && !resized
         if screen.page_count() > 0u64 {
-            if screen.take_scroll_page_request() is .Some(page) {
-                let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
-                if screen.view_mode is ViewMode.Continuous && !ready {
-                    screen.scroll_page_request = .Some(page)
-                } else {
-                    let target = if screen.view_mode is ViewMode.Continuous {
-                        continuous_scroll_target(screen.page_layouts(), page)
-                    } else { 0.0 }
-                    let current = ui.Scene.scroll_of(scene, stage_scroll_id())
-                    let delta = target - current
-                    if delta.abs() > 0.5 {
-                        let area = stage_size(window, screen.sidebar_visible())
-                        let side = if screen.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
-                        let x = BODY_PAD_X + side + area.width * 0.5
-                        let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
-                        scene.input(mut screen, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+            if layout_stable {
+                if screen.take_scroll_page_request() is .Some(page) {
+                    let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
+                    if screen.view_mode is ViewMode.Continuous && !ready {
+                        screen.scroll_page_request = .Some(page)
+                    } else {
+                        let target = if screen.view_mode is ViewMode.Continuous {
+                            continuous_scroll_target(screen.page_layouts(), page)
+                        } else { 0.0 }
+                        let current = ui.Scene.scroll_of(scene, stage_scroll_id())
+                        let delta = target - current
+                        if delta.abs() > 0.5 {
+                            let area = stage_size_with(window, screen.sidebar_visible(), screen.chrome_visible())
+                            let side = if screen.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
+                            let x = BODY_PAD_X + side + area.width * 0.5
+                            let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
+                            scene.input(mut screen, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+                        }
                     }
                 }
             }
-            if screen.view_mode is ViewMode.Continuous {
+            if screen.view_mode is ViewMode.Continuous && layout_stable && screen.scroll_page_request is .None {
                 let top = ui.Scene.scroll_of(scene, stage_scroll_id())
                 screen.sync_continuous(top, window)
             }
@@ -119,7 +142,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
             close_update(mut screen, move job)
             break 0u8
         }
-        continue(vp.w, vp.h, move job)
+        continue(vp.w, vp.h, move job, next_bounds, next_fullscreen)
     };
     0u8
 }
@@ -221,10 +244,10 @@ fn decode_file_uri(raw: str) -> str {
 
 /// Picks the first document path from launcher arguments, skipping OS flags
 /// and decoding `file://` URLs passed by desktop shells.
-fn startup_path(args: [str]) -> str {
+fn startup_arg(args: [str]) -> Option<str> {
     let take_next = false
     for arg in args {
-        if take_next { return arg.clone() }
+        if take_next { return .Some(arg.clone()) }
         if arg == "--" {
             take_next = true
             continue
@@ -232,12 +255,16 @@ fn startup_path(args: [str]) -> str {
         if arg.is_empty() || arg.starts_with("-") { continue }
         if arg.starts_with("file://") {
             let rest = arg[7..]
-            if rest.starts_with("localhost/") { return decode_file_uri(rest[9..]) }
-            return decode_file_uri(rest)
+            if rest.starts_with("localhost/") { return .Some(decode_file_uri(rest[9..])) }
+            return .Some(decode_file_uri(rest))
         }
-        return arg.clone()
+        return .Some(arg.clone())
     }
-    DEFAULT_DOC.clone()
+    .None
+}
+
+fn startup_path(args: [str]) -> str {
+    startup_arg(args) ?? DEFAULT_DOC.clone()
 }
 
 /// Interface language from LC_ALL/LANG/LANGUAGE when prefs has no `lang=`.
@@ -276,15 +303,16 @@ fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
 }
 
 /// Applies a pending theme to the native window and persists the preference.
-fn service_theme(mut sh: ui.Window, mut s: Screen) needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
+fn service_theme(mut sh: ui.Window, mut s: Screen, bounds: WindowBounds) needs { std.sys.Fs, std.sys.Env, ui.WindowHost } {
     if s.take_theme_request() is .Some(light) {
         let _ = sh.set_theme(if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     }
     let .Some(text) = s.take_prefs_request() else { return }
+    let body = prefs_with_window(text, bounds)
     let path = prefs_path()
     let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
-    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, body)? } catch { _ => () }
 }
 
 /// `$TSURO_RECENTS`, else `~/.local/share/tsurupdf/recents.txt`.
@@ -402,6 +430,28 @@ fn service_recovery(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
     let written = try { std.sys.write_text(path, text)?
         true } catch { _ => false }
     s.recovery_write_ok = written
+}
+
+fn session_path() -> str needs { std.sys.Env } {
+    let override = try { std.os.env("TSURO_SESSION")? } catch { _ => "".clone() }
+    if !override.is_empty() { return override }
+    let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+    if home.is_empty() { return "session.txt".clone() }
+    std.path.join(home, ".local/share/tsurupdf/session.txt")
+}
+
+fn read_session() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = session_path()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+    text
+}
+
+fn service_session(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(text) = s.take_session_request() else { return }
+    let path = session_path()
+    let dir = try { std.path.parent(path)? } catch { _ => ".".clone() }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    let _ = try { std.sys.write_text(path, text)? } catch { _ => () }
 }
 
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
@@ -624,6 +674,7 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     s.restore_reading(path)
     s.restore_recovery(path)
     s.note_recent(path)
+    s.remember_session()
     .None
 }
 
@@ -660,7 +711,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
         return
     } }
     s.media = MediaBox { width: size.0, height: size.1 }
-    let scale = viewer_scale(s.zoom, window, rotated_media(s.media, s.rotation), s.sidebar_visible())
+    let scale = viewer_scale_with(s.zoom, window, rotated_media(s.media, s.rotation), s.sidebar_visible(), s.chrome_visible())
     s.factor = scale.factor()
     let unchanged = match s.rendered_page {
         .Some(p) => p == s.page && s.rendered_scale == scale && !s.image.is_none(),
@@ -701,7 +752,7 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
     s.set_viewport(window)
     let layouts = s.page_layouts()
     if layouts.len() == 0u64 { return }
-    let area = stage_size(window, s.sidebar_visible())
+    let area = stage_size_with(window, s.sidebar_visible(), s.chrome_visible())
     let range = continuous_visible_range(layouts, s.scroll_top, area.height)
     let current = std.num.min(s.page.index().to_u64(), layouts.len() - 1u64)
     s.factor = layouts[current].factor
@@ -755,6 +806,91 @@ fn present(mut sh: ui.Window, mut scene: ui.Scene<Msg>, screen: Screen) needs { 
         let active = scene.wants_frame()
         let _ = sh.present(mut scene, kind, active)
     }
+}
+
+fn window_display_area(sh: ui.Window) -> Option<ui.Rect> needs { ui.WindowHost } {
+    let handle = sh.host_handle()
+    if handle == 0u64 { return .None }
+    let slot: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(handle, mut slot) != 1u64 { return .None }
+    let dm = slot[0u64]
+    let vis = dm.visible_rect()
+    if vis.w > 0.0 && vis.h > 0.0 { return .Some(vis) }
+    let frame = dm.frame_rect()
+    if frame.w > 0.0 && frame.h > 0.0 { .Some(frame) } else { .None }
+}
+
+fn apply_window_bounds(mut sh: ui.Window, saved: Option<WindowBounds>) -> WindowBounds needs { ui.WindowHost } {
+    match window_display_area(sh) {
+        .Some(area) => {
+            let target = resolve_window_bounds(saved, area)
+            let handle = sh.host_handle()
+            if handle != 0u64 {
+                sh.set_logical_size(target.w.round().to_u32(), target.h.round().to_u32())
+                if target.positioned {
+                    let _ = ui.WindowHost.set_panel_origin(handle, target.x, target.y)
+                }
+            }
+            target
+        },
+        .None => {
+            let (w, h) = initial_window_size(saved)
+            WindowBounds { w, h, x: 0.0, y: 0.0, positioned: false }
+        },
+    }
+}
+
+fn window_origin(sh: ui.Window) -> Option<(f32, f32)> needs { ui.WindowHost } {
+    let handle = sh.host_handle()
+    if handle == 0u64 { return .None }
+    let xy: [f32; 2] = [0.0, 0.0]
+    if ui.WindowHost.panel_origin(handle, mut xy) == 1u64 {
+        return .Some((xy[0u64], xy[1u64]))
+    }
+    .None
+}
+
+fn track_window_geometry(mut sh: ui.Window, mut s: Screen, previous: WindowBounds, window: Viewport) -> WindowBounds needs { ui.WindowHost } {
+    if !s.chrome_visible() { return previous }
+    let next = match window_origin(sh) {
+        .Some(pt) => WindowBounds { w: window.width, h: window.height, x: pt.0, y: pt.1, positioned: true },
+        .None => WindowBounds { w: window.width, h: window.height, x: previous.x, y: previous.y, positioned: false },
+    }
+    if !same_window_bounds(previous, next) {
+        s.persist_prefs()
+        next
+    } else {
+        previous
+    }
+}
+
+fn restore_session_tabs(mut s: Screen, raw: str) -> bool needs { std.sys.Fs } {
+    let state = parse_session(raw)
+    if state.paths.len() == 0u64 { return false }
+    let saved_recovery = s.recovery_raw.clone()
+    let loaded = Vec.new<bool>()
+    for _ in 0..state.paths.len() { loaded.push(false) }
+    let count = 0u64
+    for i in 0..state.paths.len() {
+        let path = state.paths[i].clone()
+        if count > 0u64 { s.add_tab() }
+        if load_doc(mut s, path) is .None {
+            s.recovery_raw = saved_recovery.clone()
+            loaded[i] = true
+            count = count + 1u64
+        } else if count > 0u64 {
+            s.close_tab()
+        }
+    }
+    if count == 0u64 { return false }
+    match session_active_after(loaded.view_of(), state.active) {
+        .Some(pos) => s.activate_tab(pos),
+        .None => (),
+    }
+    s.recovery_raw = "".clone()
+    s.remember_recovery()
+    s.remember_session()
+    true
 }
 
 test "page no is zero based" {
