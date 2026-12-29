@@ -278,24 +278,11 @@ fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails
     lk_page_of(data, mut doc, page.obj_num)?
 }
 
-// Maps a user-space rect through the page matrix by transforming its four
-// corners and taking their union, normalised in display space.
-fn lk_display_rect(m: Matrix, r: Rect) -> Rect {
-    let c0 = m.apply(Point { x: r.x, y: r.y })
-    let c1 = m.apply(Point { x: r.x + r.w, y: r.y })
-    let c2 = m.apply(Point { x: r.x + r.w, y: r.y + r.h })
-    let c3 = m.apply(Point { x: r.x, y: r.y + r.h })
-    let min_x = c0.x.min(c1.x).min(c2.x).min(c3.x)
-    let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y)
-    let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x)
-    let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y)
-    Rect.from_corners(min_x, min_y, max_x, max_y)
-}
-
+// Maps user-space link rects to display space through the page matrix.
 fn lk_display_links(move links: Vec<PageLink>, m: Matrix) -> Vec<PageLink> {
     let out = Vec.with_capacity<PageLink>(links.len())
     for l in move links {
-        out.push(PageLink { rect: lk_display_rect(m, l.rect), target: l.target })
+        out.push(PageLink { rect: m.transform_rect(l.rect), target: l.target })
     }
     out
 }

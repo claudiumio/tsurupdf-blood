@@ -152,3 +152,20 @@ test "page matrix honors crop box and normalizes rotation" {
     assert g_near_point(fallback.apply(g_point(0.0, 300.0)), 0.0, 0.0)
     assert g_near_point(fallback.apply(g_point(200.0, 0.0)), 200.0, 300.0)
 }
+
+test "matrix transform rect keeps bounding box through shift rotation and inverse" {
+    let r = g_rect(10.0, 20.0, 30.0, 40.0)
+    let shifted = Matrix.translate(5.0, -3.0).transform_rect(r)
+    assert g_near(shifted.x, 15.0) && g_near(shifted.y, 17.0)
+    assert g_near(shifted.w, 30.0) && g_near(shifted.h, 40.0)
+    let media = g_rect(0.0, 0.0, 300.0, 200.0)
+    let crop = g_rect(20.0, 30.0, 260.0, 140.0)
+    let pm = page_matrix(media, .Some(crop), 90, 1.0)
+    let rotated = pm.transform_rect(r)
+    assert g_near(rotated.x, -10.0) && g_near(rotated.y, -10.0)
+    assert g_near(rotated.w, 40.0) && g_near(rotated.h, 30.0)
+    let inv = pm.inverse() ?? Matrix.identity()
+    let restored = inv.transform_rect(rotated)
+    assert g_near(restored.x, 10.0) && g_near(restored.y, 20.0)
+    assert g_near(restored.w, 30.0) && g_near(restored.h, 40.0)
+}

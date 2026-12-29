@@ -154,3 +154,28 @@ test "saving marks keeps existing pages and rejects broken files" {
     } catch { _ => false }
     assert !ok
 }
+
+test "saving marks on a rotated shifted page maps display rects back to user space" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sv_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sv_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sv_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [20 30 280 170] /Rotate 90 /Contents 4 0 R /Resources << >> >>"))
+    objs.push(sv_obj("<< /Length 0 >>\nstream\n\nendstream"))
+    let doc = sv_pdf(objs)
+    let marks = Vec.new<SaveMark>()
+    marks.push(SaveMark {
+        page: 0u64,
+        kind: SaveKind.Underline,
+        color: Rgba { r: 127u8, g: 178u8, b: 255u8, a: 230u8 },
+        contents: "".clone(),
+        rects: sv_rect(20.0, 40.0, 80.0, 12.0),
+    })
+    let saved = save_marks(doc.view_of(), marks)?
+    let page0 = page_annotations(saved.view_of(), 0u64)?
+    assert page0.len() == 1u64
+    let r = page0[0u64].rect
+    assert (r.x - 60.0).abs() < 0.2
+    assert (r.y - 50.0).abs() < 0.2
+    assert (r.w - 12.0).abs() < 0.2
+    assert (r.h - 80.0).abs() < 0.2
+}
