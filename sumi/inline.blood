@@ -6,15 +6,10 @@ namespace sumi
 // one spelling with image XObjects. Image data is kept encoded; callers run
 // inline_decode with the same limit they use for stream data.
 
-// Same value as pdf.MAX_STREAM_DECODE; tokenization and loading share this cap.
 pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64;
-
-// Bounds on the EI-candidate search for filtered or length-less inline images:
-// at most 8 probe decodes of 16 MiB each, for 128 MiB total worst-case work.
-const MAX_INLINE_EI_ATTEMPTS: u64 = 8u64;
-const MAX_INLINE_EI_PROBE_BYTES: u64 = 16_777_216u64;
-const MAX_INLINE_EI_SCAN_BYTES: u64 = 134_217_728u64;
-const MAX_INLINE_TERMINATOR_TRIES: u64 = 4u64;
+// Bound on EI candidates probed when the data length is not fixed; each probe
+// can cost up to the decode limit, so a hostile stream cannot multiply work.
+const INLINE_MAX_EI_PROBES: u64 = 16u64;
 
 @derive(Eq)
 pub struct InlineImage {
@@ -53,18 +48,6 @@ fn inline_cs_key(name: str) -> str {
     if name == "CMYK" { return "DeviceCMYK" }
     if name == "I" { return "Indexed" }
     name.clone()
-}
-
-fn inline_filter_supported(name: str) -> bool {
-    if name == "FlateDecode" || name == "Fl" { return true }
-    if name == "ASCII85Decode" || name == "A85" { return true }
-    if name == "ASCIIHexDecode" || name == "AHx" { return true }
-    if name == "RunLengthDecode" || name == "RL" { return true }
-    if name == "LZWDecode" || name == "LZW" { return true }
-    if name == "DCTDecode" || name == "DCT" { return true }
-    if name == "CCITTFaxDecode" || name == "CCF" { return true }
-    if name == "JBIG2Decode" || name == "JPXDecode" { return true }
-    false
 }
 
 fn inline_word_at(data: [u8], q: u64, word: str) -> bool {
@@ -136,19 +119,6 @@ fn inline_ei_at(data: [u8], i: u64) -> bool {
     is_ws(data[after]) || is_delim(data[after])
 }
 
-// EI immediately after pos with at most one whitespace separator byte.
-// Returns the index of EI, or 0 when there is no valid terminator there.
-fn inline_ei_after_data(data: [u8], pos: u64) -> u64 {
-    let n = data.len()
-    if pos >= n || !is_ws(data[pos]) { return 0u64 }
-    let i = pos + 1u64
-    if i + 1u64 >= n { return 0u64 }
-    if data[i] != 'E' || data[i + 1u64] != 'I' { return 0u64 }
-    let after = i + 2u64
-    if after < n && is_regular(data[after]) { return 0u64 }
-    i
-}
-
 fn inline_first_ei(data: [u8], from: u64) -> u64 {
     let n = data.len()
     if from >= n { return 0u64 }
@@ -160,41 +130,10 @@ fn inline_first_ei(data: [u8], from: u64) -> u64 {
     found
 }
 
-fn inline_end_at_first_ei(data: [u8], from: u64) -> u64 {
-    let ei = inline_first_ei(data, from)
-    if ei != 0u64 { return ei + 2u64 }
-    data.len()
-}
-
-// Returns the byte just past the self-delimiting end of the first filter
-// (ASCIIHex '>', ASCII85 '~>', DCT FF D9), or 0 when it has none.
-fn inline_filter_terminator_end(data: [u8], from: u64, name: str) -> u64 {
-    let n = data.len()
-    if name == "ASCIIHexDecode" || name == "AHx" {
-        let end = loop (i: u64 = from) {
-            if i >= n { break 0u64 }
-            if data[i] == '>' { break i + 1u64 }
-            continue(i + 1u64)
-        }
-        return end
-    }
-    if name == "ASCII85Decode" || name == "A85" {
-        let end = loop (i: u64 = from) {
-            if i + 1u64 >= n { break 0u64 }
-            if data[i] == '~' && data[i + 1u64] == '>' { break i + 2u64 }
-            continue(i + 1u64)
-        }
-        return end
-    }
-    if name == "DCTDecode" || name == "DCT" {
-        let end = loop (i: u64 = from) {
-            if i + 1u64 >= n { break 0u64 }
-            if data[i] == 0xFFu8 && data[i + 1u64] == 0xD9u8 { break i + 2u64 }
-            continue(i + 1u64)
-        }
-        return end
-    }
-    0u64
+fn inline_skip_ei(data: [u8], p: u64) -> u64 {
+    let q = skip_ws(data, p)
+    if inline_word_at(data, q, "EI") { return q + 2u64 }
+    p
 }
 
 fn inline_entry_int(entries: [(Token, Token)], key: str, def: i64) -> i64 {
@@ -204,15 +143,7 @@ fn inline_entry_int(entries: [(Token, Token)], key: str, def: i64) -> i64 {
                 if k == key {
                     match entries[i].1 {
                         .Int(v) => return v,
-                        .Real(v) => {
-                            let f = v.floor()
-                            if !(f >= -1000000000000000.0 && f <= 1000000000000000.0) {
-                                if f > 0.0 { return 1000000000000000i64 }
-                                if f < 0.0 { return -1000000000000000i64 }
-                                return def
-                            }
-                            return f.to_i64()
-                        },
+                        .Real(v) => return v.floor().to_i64(),
                         _ => return def,
                     }
                 }
@@ -311,6 +242,26 @@ fn inline_filter_names(entries: [(Token, Token)]) -> Vec<str> {
     out
 }
 
+fn inline_filter_supported(name: str) -> bool {
+    if name == "FlateDecode" || name == "Fl" { return true }
+    if name == "ASCII85Decode" || name == "A85" { return true }
+    if name == "ASCIIHexDecode" || name == "AHx" { return true }
+    if name == "RunLengthDecode" || name == "RL" { return true }
+    if name == "LZWDecode" || name == "LZW" { return true }
+    if name == "DCTDecode" || name == "DCT" { return true }
+    if name == "CCITTFaxDecode" || name == "CCF" { return true }
+    if name == "JBIG2Decode" || name == "JPXDecode" { return true }
+    false
+}
+
+fn inline_filters_supported(entries: [(Token, Token)]) -> bool {
+    let names = inline_filter_names(entries)
+    for i in 0..names.len() {
+        if !inline_filter_supported(names[i].clone()) { return false }
+    }
+    true
+}
+
 fn inline_colorspace_components(entries: [(Token, Token)]) -> Option<u64> {
     for i in 0..entries.len() {
         match entries[i].0 {
@@ -345,32 +296,6 @@ fn inline_colorspace_components(entries: [(Token, Token)]) -> Option<u64> {
     .None
 }
 
-fn inline_colorspace_is_indexed(entries: [(Token, Token)]) -> bool {
-    for i in 0..entries.len() {
-        match entries[i].0 {
-            .Name(k) => {
-                if k == "ColorSpace" {
-                    match entries[i].1 {
-                        .Name(s) => return inline_cs_key(s) == "Indexed",
-                        .Array(items) => {
-                            if items.len() >= 1u64 {
-                                match items[0] {
-                                    .Name(s) => return inline_cs_key(s) == "Indexed",
-                                    _ => return false,
-                                }
-                            }
-                            return false
-                        },
-                        _ => return false,
-                    }
-                }
-            },
-            _ => {}
-        }
-    }
-    false
-}
-
 fn inline_expected_len(entries: [(Token, Token)]) -> Option<u64> {
     let mask = inline_entry_bool(entries, "ImageMask", false)
     let w = inline_entry_int(entries, "Width", 0i64)
@@ -381,8 +306,7 @@ fn inline_expected_len(entries: [(Token, Token)]) -> Option<u64> {
     let bits = 1u64
     let comps = 1u64
     if !mask {
-        let default_bpc = if inline_colorspace_is_indexed(entries) { 1i64 } else { 8i64 }
-        let bpc = inline_entry_int(entries, "BitsPerComponent", default_bpc)
+        let bpc = inline_entry_int(entries, "BitsPerComponent", 8i64)
         if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 {
             return .None
         }
@@ -399,6 +323,59 @@ fn inline_expected_len(entries: [(Token, Token)]) -> Option<u64> {
         return .Some(MAX_INLINE_IMAGE_BYTES + 1u64)
     }
     .Some(row * height)
+}
+
+// Size cap for one EI candidate probe: when the expected sample count is
+// known, a payload that expands far beyond it cannot be the image anyway.
+fn inline_probe_limit(expected: Option<u64>, limit: u64) -> u64 {
+    match expected {
+        .Some(need) => {
+            if need > limit || need > limit / 2u64 { return limit }
+            let cap = need * 2u64 + 4096u64
+            if cap < limit { cap } else { limit }
+        },
+        .None => limit,
+    }
+}
+
+fn inline_candidate_ok(
+    entries: [(Token, Token)], raw: [u8], expected: Option<u64>, limit: u64,
+) -> bool {
+    let probe = inline_probe_limit(expected, limit)
+    let ok = try {
+        let decoded = inline_decode(entries, raw, probe)?
+        match expected {
+            .Some(need) => decoded.len() >= need,
+            .None => true,
+        }
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+// Tries one whitespace-EI candidate. The byte just before EI is the separator,
+// not payload: drop exactly one whitespace first so binary data that ends in
+// a whitespace byte is kept intact; only if that fails, try trimming the whole
+// trailing whitespace run.
+fn inline_ei_candidate(
+    entries: [(Token, Token)], data: [u8], after_id: u64, i: u64,
+    expected: Option<u64>, limit: u64,
+) -> Option<u64> {
+    if i == 0u64 || i <= after_id { return .None }
+    let r_one = i - 1u64
+    if r_one > after_id && inline_candidate_ok(entries, data[after_id..r_one], expected, limit) {
+        return .Some(r_one)
+    }
+    let r_all = loop (r: u64 = r_one) {
+        if r > after_id && is_ws(data[r - 1u64]) { continue(r - 1u64) }
+        break r
+    }
+    if r_all != r_one && r_all > after_id
+        && inline_candidate_ok(entries, data[after_id..r_all], expected, limit) {
+        return .Some(r_all)
+    }
+    .None
 }
 
 // Parses the BI dictionary and locates the end of the image data. p0 points
@@ -458,118 +435,70 @@ fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
             let avail = n - after_id
             if need <= limit && need <= avail {
                 let end_data = after_id + need
-                let ei = inline_ei_after_data(data, end_data)
-                if ei != 0u64 {
+                let end = inline_skip_ei(data, end_data)
+                if end > end_data {
                     let raw = data[after_id..end_data].to_vec()
-                    return .Some(InlineImage { entries, data: raw, end: ei + 2u64 })
+                    return .Some(InlineImage { entries, data: raw, end })
                 }
-                // The bytes after the expected length are not an EI: recover at
-                // the image's EI and skip it instead of swallowing commands.
-                let end = inline_end_at_first_ei(data, after_id)
-                return .Some(InlineImage { entries, data: Vec.new(), end })
             }
-            let end = inline_end_at_first_ei(data, after_id)
-            return .Some(InlineImage { entries, data: Vec.new(), end })
+            // Without a real EI at the expected sample end the payload is
+            // damaged: skip the image and resume after its first EI so later
+            // colour and path operators still run.
+            let ei = inline_first_ei(data, after_id)
+            if ei != 0u64 {
+                return .Some(InlineImage { entries, data: Vec.new(), end: ei + 2u64 })
+            }
+            return .Some(InlineImage { entries, data: Vec.new(), end: n })
         }
     }
 
-    let filters_ok = true
-    for i in 0..filters.len() {
-        if !inline_filter_supported(filters[i].clone()) { filters_ok = false }
+    // Filtered data, or unfiltered data whose sample length cannot be derived:
+    // probe whitespace-EI candidates and accept the first whose payload decodes
+    // to at least the expected samples, so a whitespace-EI pair inside the
+    // data does not end the image. Probing is skipped when a filter is
+    // unsupported and capped at INLINE_MAX_EI_PROBES candidates.
+    let first = inline_first_ei(data, after_id)
+    if first == 0u64 {
+        return .Some(InlineImage { entries, data: Vec.new(), end: n })
     }
-    let can_match = match expected {
-        .Some(need) => need <= limit,
-        .None => true,
-    }
-    if !filters_ok || !can_match {
-        let end = inline_end_at_first_ei(data, after_id)
-        return .Some(InlineImage { entries, data: Vec.new(), end })
-    }
-
-    // Self-delimiting filters and DCT expose the end of their encoded data, so
-    // probe only the EI that follows their terminator.
-    if filters.len() > 0u64 {
-        let fname = filters[0].clone()
-        let term = inline_filter_terminator_end(data, after_id, fname.clone())
-        let _ = loop (pos: u64 = term, tries: u64 = 0u64) {
-            if pos == 0u64 || tries >= MAX_INLINE_TERMINATOR_TRIES { break 0u64 }
-            let ei = inline_ei_after_data(data, pos)
-            if ei != 0u64 && pos - after_id <= limit {
-                let ok = try {
-                    let decoded = inline_decode(entries.view_of(), data[after_id..pos], limit)?
-                    match expected {
-                        .Some(need) => decoded.len() >= need,
-                        .None => true,
-                    }
-                } catch {
-                    _ => false
-                }
-                if ok {
-                    let raw = data[after_id..pos].to_vec()
-                    return .Some(InlineImage { entries, data: raw, end: ei + 2u64 })
-                }
-            }
-            let next = inline_filter_terminator_end(data, pos, fname.clone())
-            continue(next, tries + 1u64)
-        }
-    }
-
-    // Filtered data without a terminator, or unfiltered data whose sample
-    // length cannot be derived: try EI candidates with a bounded number of
-    // probes and total decode budget. Each probe removes at most one separator
-    // byte, keeping whitespace bytes that belong to the payload.
-    let first = 0u64
     let accepted = 0u64
-    let accepted_trim = 0u64
-    let _ = loop (
-        i: u64 = after_id + 1u64,
-        attempts: u64 = 0u64,
-        budget: u64 = MAX_INLINE_EI_SCAN_BYTES,
-    ) {
-        if i + 1u64 >= n { break 0u64 }
-        if attempts >= MAX_INLINE_EI_ATTEMPTS || budget == 0u64 { break 0u64 }
-        if inline_ei_at(data, i) {
-            if first == 0u64 { first = i }
-            let r = i - 1u64
-            let probe = std.num.min<u64>(limit, std.num.min<u64>(budget, MAX_INLINE_EI_PROBE_BYTES))
-            let ok = try {
-                let decoded = inline_decode(entries.view_of(), data[after_id..r], probe)?
-                match expected {
-                    .Some(need) => decoded.len() >= need,
-                    .None => true,
+    let accepted_r = 0u64
+    if inline_filters_supported(entries.view_of()) && filters.len() <= FILTER_MAX_CHAIN {
+        let probes = 0u64
+        let _ = loop (i: u64 = first) {
+            if i + 1u64 >= n { break 0u64 }
+            if inline_ei_at(data, i) {
+                if probes >= INLINE_MAX_EI_PROBES { break 1u64 }
+                probes = probes + 1u64
+                let r_opt = inline_ei_candidate(entries.view_of(), data, after_id, i, expected, limit)
+                if r_opt is .Some(r) {
+                    accepted = i
+                    accepted_r = r
+                    break 1u64
                 }
-            } catch {
-                _ => false
             }
-            if ok {
-                accepted = i
-                accepted_trim = r
-                break 1u64
-            }
-            continue(i + 1u64, attempts + 1u64, budget - probe)
+            continue(i + 1u64)
         }
-        continue(i + 1u64, attempts, budget)
     }
     if accepted != 0u64 {
-        let raw_len = accepted_trim - after_id
+        let raw_len = accepted_r - after_id
         let raw = if raw_len <= limit {
-            data[after_id..accepted_trim].to_vec()
+            data[after_id..accepted_r].to_vec()
         } else {
             Vec.new()
         }
         return .Some(InlineImage { entries, data: raw, end: accepted + 2u64 })
     }
-    if first != 0u64 {
-        let r = first - 1u64
-        let raw_len = r - after_id
-        let raw = if raw_len <= limit {
-            data[after_id..r].to_vec()
-        } else {
-            Vec.new()
-        }
-        return .Some(InlineImage { entries, data: raw, end: first + 2u64 })
+    // Damaged or unsupported image: end at the first EI and keep the payload
+    // up to its separator; decoding rejects it and the page keeps drawing.
+    let r_fallback = first - 1u64
+    let raw_len = r_fallback - after_id
+    let raw = if raw_len <= limit {
+        data[after_id..r_fallback].to_vec()
+    } else {
+        Vec.new()
     }
-    .Some(InlineImage { entries, data: Vec.new(), end: n })
+    .Some(InlineImage { entries, data: raw, end: first + 2u64 })
 }
 
 fn inline_parm_token_int(dp: Token, idx: u64, key: str, def: i64) -> i64 {
@@ -705,22 +634,29 @@ fn inline_apply_filter(
 }
 
 // Decodes the inline image data through its /Filter chain with the same
-// filters, predictors and limits used for PDF streams.
+// filters, predictors and limits used for PDF streams. Unknown filters are
+// rejected before any payload is copied or decoded.
 fn inline_decode(entries: [(Token, Token)], raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
     let filters = inline_filter_names(entries)
     let count = filters.len()
     if count == 0u64 { return copy_raw(raw, limit)? }
     if count > FILTER_MAX_CHAIN { fail .LimitExceeded { what: "filter chain length" } }
     for i in 0..count {
-        let fname = filters[i].clone()
-        if !inline_filter_supported(fname.clone()) {
-            fail .Unsupported { what: "stream filter /$fname" }
+        let n = filters[i].clone()
+        if !inline_filter_supported(n.clone()) {
+            fail .Unsupported { what: "stream filter /$n" }
         }
     }
-    let cur = copy_raw(raw, limit)?
     let idx = 0u64
+    let cur = Vec.new<u8>()
+    let from_raw = true
     for name in move filters {
-        cur = inline_apply_filter(entries, idx, name, cur.view_of(), limit, idx + 1u64 == count)?
+        if from_raw {
+            cur = inline_apply_filter(entries, idx, name, raw, limit, idx + 1u64 == count)?
+            from_raw = false
+        } else {
+            cur = inline_apply_filter(entries, idx, name, cur.view_of(), limit, idx + 1u64 == count)?
+        }
         idx = idx + 1u64
     }
     cur
