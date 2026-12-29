@@ -90,6 +90,12 @@ fn enc_aes_sbox() -> [u8; 256] {
     t
 }
 
+fn enc_aes_inv_sbox(sb: [u8; 256]) -> [u8; 256] {
+    let inv: [u8; 256] = [0; 256]
+    for i in 0..256u64 { inv[sb[i].to_u64()] = i.to_u8() }
+    inv
+}
+
 @overflow(wrap)
 fn enc_aes_expand_rk(key: [u8; 16]) -> [u8; 176] {
     let rk: [u8; 176] = [0; 176]
@@ -117,8 +123,7 @@ fn enc_aes_expand_rk(key: [u8; 16]) -> [u8; 176] {
 }
 
 @overflow(wrap)
-fn enc_aes_encrypt_block(rk: [u8; 176], block: [u8; 16]) -> [u8; 16] {
-    let sb = enc_aes_sbox()
+fn enc_aes_encrypt_block(rk: [u8; 176], sb: [u8; 256], block: [u8; 16]) -> [u8; 16] {
     let st: [u8; 16] = [0; 16]
     for i in 0..16u64 { st[i] = block[i] ^ rk[i] }
     let shift: [u64; 16] = [0u64, 5u64, 10u64, 15u64, 4u64, 9u64, 14u64, 3u64, 8u64, 13u64, 2u64, 7u64, 12u64, 1u64, 6u64, 11u64]
@@ -150,10 +155,7 @@ fn enc_aes_encrypt_block(rk: [u8; 176], block: [u8; 16]) -> [u8; 16] {
 }
 
 @overflow(wrap)
-fn enc_aes_decrypt_block(rk: [u8; 176], block: [u8; 16]) -> [u8; 16] {
-    let sb = enc_aes_sbox()
-    let inv: [u8; 256] = [0; 256]
-    for i in 0..256u64 { inv[sb[i].to_u64()] = i.to_u8() }
+fn enc_aes_decrypt_block(rk: [u8; 176], inv: [u8; 256], block: [u8; 16]) -> [u8; 16] {
     let ishift: [u64; 16] = [0u64, 13u64, 10u64, 7u64, 4u64, 1u64, 14u64, 11u64, 8u64, 5u64, 2u64, 15u64, 12u64, 9u64, 6u64, 3u64]
     let st: [u8; 16] = [0; 16]
     for i in 0..16u64 { st[i] = block[i] ^ rk[160u64 + i] }
@@ -188,6 +190,7 @@ fn enc_aes_cbc_decrypt(key: [u8; 16], data: [u8]) -> Vec<u8> fails { pdf.Error }
         fail .BadDecompress { msg: "AES: invalid ciphertext length" }
     }
     let rk = enc_aes_expand_rk(key)
+    let inv = enc_aes_inv_sbox(enc_aes_sbox())
     let ct_len = data.len() - 16u64
     let blocks = ct_len / 16u64
     let out = Vec.with_capacity<u8>(ct_len)
@@ -197,7 +200,7 @@ fn enc_aes_cbc_decrypt(key: [u8; 16], data: [u8]) -> Vec<u8> fails { pdf.Error }
         let base = 16u64 + b * 16u64
         let ct: [u8; 16] = [0; 16]
         for i in 0..16u64 { ct[i] = data[base + i] }
-        let dec = enc_aes_decrypt_block(rk, ct)
+        let dec = enc_aes_decrypt_block(rk, inv, ct)
         for i in 0..16u64 { out.push(dec[i] ^ prev[i]) }
         for i in 0..16u64 { prev[i] = ct[i] }
     }
@@ -214,6 +217,7 @@ fn enc_aes_cbc_decrypt(key: [u8; 16], data: [u8]) -> Vec<u8> fails { pdf.Error }
 @overflow(wrap)
 fn enc_aes_cbc_encrypt(key: [u8; 16], iv: [u8; 16], plain: [u8]) -> Vec<u8> {
     let rk = enc_aes_expand_rk(key)
+    let sb = enc_aes_sbox()
     let out = std.bytes.Bytes.new()
     out.push_bytes(iv[0..16u64])
     let pad = 16u64 - (plain.len() % 16u64)
@@ -228,7 +232,7 @@ fn enc_aes_cbc_encrypt(key: [u8; 16], iv: [u8; 16], plain: [u8]) -> Vec<u8> {
             let pb = if idx < plain.len() { plain[idx] } else { pad.to_u8() }
             block[i] = pb ^ prev[i]
         }
-        let ct = enc_aes_encrypt_block(rk, block)
+        let ct = enc_aes_encrypt_block(rk, sb, block)
         out.push_bytes(ct[0..16u64])
         for i in 0..16u64 { prev[i] = ct[i] }
     }
@@ -242,10 +246,11 @@ fn enc_xor_key(key: [u8], x: u8) -> Vec<u8> {
 }
 
 fn enc_password_padded(password: str) -> [u8; 32] {
-    let p: [u8; 32] = ENC_PAD
+    let p: [u8; 32] = [0; 32]
     let n = password.len()
     let take = if n > 32u64 { 32u64 } else { n }
     for i in 0..take { p[i] = password.byte(i) }
+    for i in take..32u64 { p[i] = ENC_PAD[(i - take).to_u64()] }
     p
 }
 
@@ -307,7 +312,7 @@ fn enc_check_owner(padded_owner: [u8; 32], info: EncInfo, id0: [u8]) -> Option<V
     let cur: [u8; 16] = std.crypto.md5(padded_owner[0..32u64])
     if info.r >= 3u64 {
         for _ in 0..50u64 {
-            let nxt = std.crypto.md5(cur[0..n])
+            let nxt = std.crypto.md5(cur[0..16u64])
             for i in 0..16u64 { cur[i] = nxt[i] }
         }
     }
@@ -346,7 +351,7 @@ fn enc_bytes_eq(a: [u8], b: [u8]) -> bool {
 }
 
 @derive(Copy)
-struct EncObjKey { key: [u8; 16], len: u64 }
+pub struct EncObjKey { pub key: [u8; 16], pub len: u64 }
 
 fn enc_obj_key(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncObjKey {
     let buf = std.bytes.Bytes.new()
@@ -466,11 +471,12 @@ fn enc_skip_ws(data: [u8], pos0: u64, end: u64) -> u64 {
         let c = data[i]
         if enc_is_ws(c) { continue(i + 1u64) }
         if c == 37u8 {
-            continue(loop (k: u64 = i + 1u64) {
+            let nl = loop (k: u64 = i + 1u64) {
                 if k >= end { break k }
                 if data[k] == 10u8 || data[k] == 13u8 { break k }
                 continue(k + 1u64)
-            })
+            }
+            continue(nl)
         }
         break i
     }
@@ -523,11 +529,13 @@ fn enc_parse_lit(data: [u8], pos: u64, end: u64) -> (Vec<u8>, u64) fails { pdf.E
         if c == 40u8 {
             depth += 1u64
             if depth > 256u64 { fail .DepthLimitExceeded }
+            out.push(c)
             continue(i + 1u64)
         }
         if c == 41u8 {
             depth -= 1u64
             if depth == 0u64 { break i }
+            out.push(c)
             continue(i + 1u64)
         }
         if c == 92u8 {
@@ -665,19 +673,20 @@ fn enc_parse_value(data: [u8], pos: u64, end: u64, mut arena: EncArena, depth: u
     }
     if c == 60u8 {
         if p + 1u64 < end && data[p + 1u64] == 60u8 {
-            let est = arena.entries.len().to_u32()
+            let kids: Vec<EncDictEntry> = []
             let stop = loop (q: u64 = enc_skip_ws(data, p + 2u64, end)) {
                 let q2 = enc_skip_ws(data, q, end)
                 if q2 + 1u64 < end && data[q2] == 62u8 && data[q2 + 1u64] == 62u8 { break q2 + 2u64 }
-                if arena.entries.len() >= 1_000_000u64 { fail .LimitExceeded { what: "dictionary size" } }
+                if kids.len() >= 1_000_000u64 { fail .LimitExceeded { what: "dictionary size" } }
                 let (key, kq) = enc_parse_name(data, q2, end)?
                 let (kst, kln) = enc_pool_add(mut arena, key.view_of())
                 let (val, vq) = enc_parse_value(data, kq, end, mut arena, depth + 1u64)?
-                arena.entries.push(EncDictEntry { kst: kst, kln: kln, val: val })
+                kids.push(EncDictEntry { kst: kst, kln: kln, val: val })
                 continue(vq)
             }
-            let cnt = (arena.entries.len() - est.to_u64()).to_u32()
-            let id = enc_push(mut arena, .Dict { st: est, ln: cnt })?
+            let est = arena.entries.len().to_u32()
+            for i in 0..kids.len() { arena.entries.push(kids[i]) }
+            let id = enc_push(mut arena, .Dict { st: est, ln: kids.len().to_u32() })?
             return (id, stop)
         }
         let (s, np) = enc_parse_hex(data, p, end)?
@@ -686,17 +695,18 @@ fn enc_parse_value(data: [u8], pos: u64, end: u64, mut arena: EncArena, depth: u
         return (id, np)
     }
     if c == 91u8 {
-        let ist = arena.items.len().to_u32()
+        let kids: Vec<u32> = []
         let stop = loop (q: u64 = enc_skip_ws(data, p + 1u64, end)) {
             let q2 = enc_skip_ws(data, q, end)
             if q2 < end && data[q2] == 93u8 { break q2 + 1u64 }
-            if arena.items.len() >= 1_000_000u64 { fail .LimitExceeded { what: "array size" } }
+            if kids.len() >= 1_000_000u64 { fail .LimitExceeded { what: "array size" } }
             let (item, iq) = enc_parse_value(data, q2, end, mut arena, depth + 1u64)?
-            arena.items.push(item)
+            kids.push(item)
             continue(iq)
         }
-        let cnt = (arena.items.len() - ist.to_u64()).to_u32()
-        let id = enc_push(mut arena, .Array { st: ist, ln: cnt })?
+        let ist = arena.items.len().to_u32()
+        for i in 0..kids.len() { arena.items.push(kids[i]) }
+        let id = enc_push(mut arena, .Array { st: ist, ln: kids.len().to_u32() })?
         return (id, stop)
     }
     if c == 43u8 || c == 45u8 || c == 46u8 || (c >= 48u8 && c <= 57u8) {
@@ -838,7 +848,7 @@ fn enc_array_int(a: EncArena, node: u32, idx: u64) -> Option<i64> {
         .Array { st, ln } => {
             if idx >= ln.to_u64() { return .None }
             let s = st.to_u64()
-            if s + idx >= a.items.len().to_u64() { return .None }
+            if s > a.items.len().to_u64() || idx >= a.items.len().to_u64() - s { return .None }
             enc_node_int(a, a.items[s + idx])
         },
         _ => .None,
@@ -846,7 +856,7 @@ fn enc_array_int(a: EncArena, node: u32, idx: u64) -> Option<i64> {
 }
 
 fn enc_array_len(a: EncArena, node: u32) -> u64 {
-    match enc_obj(a, node) { .Array { ln, .. } => ln.to_u64(), _ => 0u64 }
+    match enc_obj(a, node) { .Array { st, ln } => ln.to_u64(), _ => 0u64 }
 }
 
 fn enc_ref_pair(a: EncArena, node: u32) -> Option<(u32, u16)> {
@@ -896,8 +906,9 @@ fn enc_read_uint(data: [u8], pos: u64, end: u64) -> Option<(u64, u64)> {
         if i >= end { break (i, v) }
         let c = data[i]
         if c < 48u8 || c > 57u8 { break (i, v) }
-        if v > 1_844_674_407_370_955_161u64 { return .None }
-        continue(i + 1u64, v * 10u64 + (c - 48u8).to_u64())
+        let d = (c - 48u8).to_u64()
+        if v > 1_844_674_407_370_955_161u64 || (v == 1_844_674_407_370_955_161u64 && d > 5u64) { return .None }
+        continue(i + 1u64, v * 10u64 + d)
     }
     if stop < end && enc_is_regular(data[stop]) { return .None }
     .Some((val, stop))
@@ -948,6 +959,15 @@ fn enc_load_classic(
         .Some(pn) => match enc_node_int(arena, pn) {
             .Some(pv) => if pv >= 0i64 && pv.to_u64() < data.len() { prev = .Some(pv.to_u64()) } else { fail .InvalidTrailer },
             .None => fail .InvalidTrailer,
+        },
+        .None => {}
+    }
+    match enc_dict_get(arena, tnode, "XRefStm") {
+        .Some(xn) => match enc_node_int(arena, xn) {
+            .Some(xv) => if xv >= 0i64 && xv.to_u64() < data.len() {
+                let _ = enc_load_xstream(data, mut entries, mut arena, xv.to_u64())?
+            },
+            .None => {}
         },
         .None => {}
     }
@@ -1194,7 +1214,11 @@ fn enc_scan(data: [u8]) -> EncScanOut fails { pdf.Error } {
         }
         match enc_dict_get(tr_arena, tnode, "Size") {
             .Some(sn) => match enc_node_int(tr_arena, sn) {
-                .Some(sv) => { if sv > 0i64 { let vu = sv.to_u64(); if vu > size { size = vu } } },
+                .Some(sv) => if sv > 0i64 {
+                    let vu = sv.to_u64()
+                    if vu > pdf.MAX_XREF_SIZE { fail .LimitExceeded { what: "xref table size" } }
+                    if vu > size { size = vu }
+                },
                 .None => {}
             },
             .None => {}
@@ -1218,16 +1242,16 @@ fn enc_scan(data: [u8]) -> EncScanOut fails { pdf.Error } {
 // ---- Encryption dictionary parsing -------------------------------------
 
 @derive(Copy)
-struct EncInfo {
-    v: u64,
-    r: u64,
-    key_len: u64,
-    o: [u8; 32],
-    u: [u8; 32],
-    p: i64,
-    stmf: u8,
-    strf: u8,
-    encrypt_metadata: bool,
+pub struct EncInfo {
+    pub v: u64,
+    pub r: u64,
+    pub key_len: u64,
+    pub o: [u8; 32],
+    pub u: [u8; 32],
+    pub p: i64,
+    pub stmf: u8,
+    pub strf: u8,
+    pub encrypt_metadata: bool,
 }
 
 fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fails { UnlockError } {
@@ -1582,7 +1606,7 @@ fn enc_write_name_span(mut out: std.bytes.Bytes, a: EncArena, st: u32, ln: u32) 
     if s > pool.len() || n > pool.len() - s { return }
     for i in 0..n {
         let b = pool[s + i]
-        let ok = (b >= 33u8 && b <= 126u8) && b != 35u8 && b != 47u8 && b != 40u8 && b != 41u8 && b != 60u8 && b != 62u8 && b != 91u8 && b != 93u8 && b != 123u8 && b != 125u8
+        let ok = (b >= 33u8 && b <= 126u8) && b != 35u8 && b != 37u8 && b != 47u8 && b != 40u8 && b != 41u8 && b != 60u8 && b != 62u8 && b != 91u8 && b != 93u8 && b != 123u8 && b != 125u8
         if ok {
             out.push_byte(b)
         } else {
@@ -1724,7 +1748,7 @@ fn enc_rewrite(data: [u8], mut job: EncJob) -> Vec<u8> fails { pdf.Error } {
     let out = std.bytes.Bytes.new()
     out.push_str("%PDF-1.7\n")
     let written: Vec<(u32, u16, u64)> = []
-    let total = std.num.max<u64>(job.size, job.entries.len().to_u64())
+    let total = job.entries.len().to_u64()
     let nodec = EncDec { active: false, method: 0u8, key: [0; 16], key_len: 0u64 }
     for num_u in 1..total {
         if num_u <= 0xFFFF_FFFFu64 {
@@ -1850,6 +1874,13 @@ fn enc_find_marker(data: [u8], lit: str) -> bool {
     false
 }
 
+fn enc_scan_opt(data: [u8]) -> Option<EncScanOut> {
+    try {
+        let sc = enc_scan(data)?
+        Option.Some(sc)
+    } catch { _ => Option.None }
+}
+
 fn enc_id0_of(a: EncArena, node: u32) -> Option<Vec<u8>> {
     match enc_obj(a, node) {
         .Array { st, ln } => {
@@ -1870,7 +1901,6 @@ fn enc_id0_of(a: EncArena, node: u32) -> Option<Vec<u8>> {
 /// automatically; otherwise `NeedsPassword` tells the app to ask the user.
 pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     if data.len() > pdf.MAX_FILE_SIZE { fail .Invalid { error: .LimitExceeded { what: "file size" } } }
-    if !enc_find_marker(data, "/Encrypt") { return data.to_vec() }
     let sc = try { enc_scan(data)? } catch { e => fail .Invalid { error: e } }
     let .Some(enc_node) = sc.encrypt_node else { return data.to_vec() }
     let info_val = EncInfo {
@@ -1946,32 +1976,37 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
         ctx: ctx,
         objstm_cache: Vec.new<EncStmBody>(),
     }
-    try { enc_rewrite(data, mut job)? } catch { e => fail .Invalid { error: e } }
+    let out = try { enc_rewrite(data, mut job)? } catch {
+        pdf.Error.Unsupported { what } => fail .Unsupported { what: what },
+        e => fail .Invalid { error: e },
+    }
+    out
 }
 
-enum EncPrepared {
-    Plain,
-    Decrypted(Vec<u8>),
-}
-
-fn enc_prepare(data: [u8]) -> EncPrepared fails { pdf.Error } {
-    if !enc_find_marker(data, "/Encrypt") { return .Plain }
+fn enc_prepare(data: [u8]) -> Option<Vec<u8>> fails { pdf.Error } {
+    let encrypted = match enc_scan_opt(data) {
+        .Some(sc) => match sc.encrypt_node {
+            .Some(_) => true,
+            .None => false,
+        },
+        .None => enc_find_marker(data, "/Encrypt"),
+    }
+    if !encrypted { return .None }
     let plain = try { unlock(data, "")? } catch {
         UnlockError.NeedsPassword => fail .Unsupported { what: "encrypted PDF" },
         UnlockError.InvalidPassword => fail .Unsupported { what: "encrypted PDF" },
         UnlockError.Unsupported { what } => fail .Unsupported { what: what },
         UnlockError.Invalid { error } => fail error,
     }
-    .Decrypted(plain)
+    Option.Some(plain)
 }
 
 fn enc_document_encrypted(data: [u8]) -> bool {
-    if !enc_find_marker(data, "/Encrypt") { return false }
-    try {
-        let sc = enc_scan(data)?
-        match sc.encrypt_node {
+    match enc_scan_opt(data) {
+        .Some(sc) => match sc.encrypt_node {
             .Some(_) => true,
             .None => false,
-        }
-    } catch { _ => false }
+        },
+        .None => enc_find_marker(data, "/Encrypt"),
+    }
 }
