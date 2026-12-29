@@ -115,3 +115,16 @@ fn write_pages_bad() -> Vec<u64> {
     out.push(9u64)
     out
 }
+
+test "print flattens rgba canvas over white in place" {
+    let rgba = Vec.new<u8>()
+    rgba.push(10u8); rgba.push(20u8); rgba.push(30u8); rgba.push(255u8)
+    rgba.push(9u8); rgba.push(9u8); rgba.push(9u8); rgba.push(0u8)
+    rgba.push(200u8); rgba.push(100u8); rgba.push(50u8); rgba.push(128u8)
+    let canvas = Canvas { width: 3u64, height: 1u64, rgba }
+    let rgb = pr_flatten_rgb(move canvas)
+    assert rgb.len() == 9u64
+    assert rgb[0u64] == 10u8 && rgb[1u64] == 20u8 && rgb[2u64] == 30u8
+    assert rgb[3u64] == 255u8 && rgb[4u64] == 255u8 && rgb[5u64] == 255u8
+    assert rgb[6u64] == 227u8 && rgb[7u64] == 177u8 && rgb[8u64] == 152u8
+}
