@@ -26,6 +26,16 @@ pub fn stage_size_with(window: Viewport, sidebar_open: bool, chrome: bool) -> Vi
     }
 }
 
+/// Scene-space point at the center of the stage, used to route synthetic
+/// wheel input. Fullscreen hides the topbar, command row and rules, so the
+/// stage starts at the window origin.
+pub fn stage_wheel_anchor(window: Viewport, sidebar_open: bool, chrome: bool) -> (f32, f32) {
+    let area = stage_size_with(window, sidebar_open, chrome)
+    let side = if sidebar_open { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
+    let top = if chrome { TOPBAR_H + COMMAND_H + 2.0 * RULE_H } else { 0.0 }
+    (BODY_PAD_X + side + area.width * 0.5, top + area.height * 0.5)
+}
+
 /// Room available to the page inside the stage padding; fit zooms divide by it.
 pub fn fit_viewport(window: Viewport, sidebar_open: bool) -> Viewport {
     fit_viewport_with(window, sidebar_open, true)
