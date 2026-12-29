@@ -606,6 +606,10 @@ test "a pass that skips the scroll sync still cancels the stale link click" {
     let s = links_tall_text_screen()
     let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
     sel_step(mut w, s)
+    // Settle the page-adoption scroll request like the loop's first pass, so
+    // the pending zoom below is the only reason the next pass skips the sync.
+    let vp = s.viewport
+    s.apply_pending_scroll(mut w, vp, true)
     let page = sel_page_rect(w)
     let ex = sumi.extract_text(s.data.view_of(), 0u64)?
     let r = ex.chars[0u64].rect
@@ -624,7 +628,6 @@ test "a pass that skips the scroll sync still cancels the stale link click" {
     // A pending zoom target makes the loop pass skip the normal scroll sync;
     // the real stage offset must still cancel the queued click before it resolves.
     s.zoom_scroll_target = .Some(0.0)
-    let vp = s.viewport
     s.apply_pending_scroll(mut w, vp, true)
     s.zoom_scroll_target = .None
     s.finish_link_release()
