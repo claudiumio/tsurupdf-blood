@@ -1,0 +1,153 @@
+namespace tsuro
+
+// Window geometry stored in prefs as `window=<w>,<h>[,<x>,<y>]` in logical
+// points. Pure parsing, validation and display clamping; the native window and
+// the prefs file live in main.blood.
+
+pub const WINDOW_MIN_W: f32 = 480.0
+pub const WINDOW_MIN_H: f32 = 360.0
+pub const WINDOW_MAX: f32 = 16384.0
+const WINDOW_VISIBLE_MIN: f32 = 32.0
+
+pub struct WindowBounds {
+    pub w: f32
+    pub h: f32
+    pub x: f32
+    pub y: f32
+    pub positioned: bool
+}
+
+pub fn default_window_bounds() -> WindowBounds {
+    WindowBounds { w: WINDOW_W, h: WINDOW_H, x: 0.0, y: 0.0, positioned: false }
+}
+
+fn parse_bounds_float(raw: str) -> Option<f32> {
+    let v = try { std.num.parse_f64(raw.trim())? } catch { _ => return .None }
+    let f = v.to_f32()
+    if !std.f32.is_finite(f) { return .None }
+    .Some(f)
+}
+
+/// Reads `window=w,h` or `window=w,h,x,y`; malformed lines and non-positive
+/// sizes are ignored.
+pub fn parse_window_bounds(text: str) -> Option<WindowBounds> {
+    for line in text.lines() {
+        let item = line.trim()
+        if !item.starts_with("window=") { continue }
+        let fields = item[7u64..item.len()].split(",")
+        if fields.len() != 2u64 && fields.len() != 4u64 { continue }
+        let .Some(w) = parse_bounds_float(fields[0u64]) else { continue }
+        let .Some(h) = parse_bounds_float(fields[1u64]) else { continue }
+        if !(w >= 1.0) || !(h >= 1.0) { continue }
+        let positioned = fields.len() == 4u64
+        let x = if positioned {
+            let .Some(v) = parse_bounds_float(fields[2u64]) else { continue }
+            v
+        } else { 0.0 }
+        let y = if positioned {
+            let .Some(v) = parse_bounds_float(fields[3u64]) else { continue }
+            v
+        } else { 0.0 }
+        return .Some(WindowBounds { w, h, x, y, positioned })
+    }
+    .None
+}
+
+fn bounds_int(v: f32) -> i64 {
+    if !std.f32.is_finite(v) { return 0i64 }
+    v.round().to_i64()
+}
+
+/// Serializes the `window=` line; the position is omitted while it is unknown.
+pub fn window_bounds_line(bounds: WindowBounds) -> str {
+    let out = "window="
+    std.text.push_i64(mut out, bounds_int(bounds.w))
+    out.push(",")
+    std.text.push_i64(mut out, bounds_int(bounds.h))
+    if bounds.positioned {
+        out.push(",")
+        std.text.push_i64(mut out, bounds_int(bounds.x))
+        out.push(",")
+        std.text.push_i64(mut out, bounds_int(bounds.y))
+    }
+    out.push("\n")
+    out
+}
+
+/// Full prefs body: every existing line except an older `window=` entry, plus
+/// the current bounds.
+pub fn prefs_with_window(base: str, bounds: WindowBounds) -> str {
+    let out = ""
+    for line in base.lines() {
+        let item = line.trim()
+        if item.is_empty() || item.starts_with("window=") { continue }
+        out.push(item)
+        out.push("\n")
+    }
+    out.push(window_bounds_line(bounds))
+    out
+}
+
+fn clamp_initial_side(v: f32, floor: f32) -> f32 {
+    if !std.f32.is_finite(v) || v <= 0.0 { return floor }
+    std.num.clamp(v, floor, WINDOW_MAX)
+}
+
+/// Size to pass to `Window.open` before the current display is known.
+pub fn initial_window_size(saved: Option<WindowBounds>) -> (f32, f32) {
+    match saved {
+        .Some(b) => (clamp_initial_side(b.w, WINDOW_MIN_W), clamp_initial_side(b.h, WINDOW_MIN_H)),
+        .None => (WINDOW_W, WINDOW_H),
+    }
+}
+
+fn bounds_center(area: ui.Rect, w: f32, h: f32) -> (f32, f32) {
+    (area.x + (area.w - w) * 0.5, area.y + (area.h - h) * 0.5)
+}
+
+/// Resolves stored bounds against the visible area of the current display.
+/// Invalid values, sizes outside the limits or windows that fall outside the
+/// connected displays (for example after unplugging a monitor) fall back to the
+/// default centered window; a partially visible window is clamped into the
+/// display.
+pub fn resolve_window_bounds(saved: Option<WindowBounds>, area: ui.Rect) -> WindowBounds {
+    let area_ok = std.f32.is_finite(area.x) && std.f32.is_finite(area.y)
+        && std.f32.is_finite(area.w) && std.f32.is_finite(area.h)
+        && area.w > 1.0 && area.h > 1.0
+    if !area_ok {
+        return default_window_bounds()
+    }
+    let default_w = std.num.min(WINDOW_W, area.w)
+    let default_h = std.num.min(WINDOW_H, area.h)
+    let (cx, cy) = bounds_center(area, default_w, default_h)
+    let fallback = WindowBounds { w: default_w, h: default_h, x: cx, y: cy, positioned: true }
+    let .Some(b) = saved else { return fallback }
+    if !std.f32.is_finite(b.w) || !std.f32.is_finite(b.h) || b.w <= 0.0 || b.h <= 0.0 {
+        return fallback
+    }
+    let min_w = std.num.min(WINDOW_MIN_W, area.w)
+    let min_h = std.num.min(WINDOW_MIN_H, area.h)
+    let w = std.num.clamp(b.w, min_w, std.num.min(WINDOW_MAX, area.w))
+    let h = std.num.clamp(b.h, min_h, std.num.min(WINDOW_MAX, area.h))
+    if !b.positioned || !std.f32.is_finite(b.x) || !std.f32.is_finite(b.y) {
+        let (mx, my) = bounds_center(area, w, h)
+        return WindowBounds { w, h, x: mx, y: my, positioned: true }
+    }
+    let over_w = std.num.min(b.x + w, area.x + area.w) - std.num.max(b.x, area.x)
+    let over_h = std.num.min(b.y + h, area.y + area.h) - std.num.max(b.y, area.y)
+    if over_w < std.num.min(w, WINDOW_VISIBLE_MIN) || over_h < std.num.min(h, WINDOW_VISIBLE_MIN) {
+        return fallback
+    }
+    let x_hi = (area.x + area.w - w).max(area.x)
+    let y_hi = (area.y + area.h - h).max(area.y)
+    let x = std.num.clamp(b.x, area.x, x_hi)
+    let y = std.num.clamp(b.y, area.y, y_hi)
+    WindowBounds { w, h, x, y, positioned: true }
+}
+
+pub fn same_window_bounds(a: WindowBounds, b: WindowBounds) -> bool {
+    if a.positioned != b.positioned { return false }
+    if (a.w - b.w).abs() > 0.5 || (a.h - b.h).abs() > 0.5 { return false }
+    if a.positioned && ((a.x - b.x).abs() > 0.5 || (a.y - b.y).abs() > 0.5) { return false }
+    true
+}
