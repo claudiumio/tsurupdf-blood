@@ -215,8 +215,9 @@ pub fn Screen.release_link_press(mut s: Screen) {
             s.go_page(PageNo.from_index(n.to_u32()))
         },
         .Uri(uri) => {
-            if link_uri_allowed(uri) {
-                s.link_url_request = .Some(uri)
+            let url = uri.clone()
+            if link_uri_allowed(url) {
+                s.link_url_request = .Some(url)
             }
         },
     }
