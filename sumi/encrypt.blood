@@ -245,6 +245,21 @@ fn enc_xor_key(key: [u8], x: u8) -> Vec<u8> {
     out
 }
 
+fn enc_u_rounds(key: [u8], data: [u8], k: u64) -> Vec<u8> {
+    if k > 19u64 { return data.to_vec() }
+    let xk = enc_xor_key(key, k.to_u8())
+    let nxt = enc_rc4(xk.view_of(), data)
+    enc_u_rounds(key, nxt.view_of(), k + 1u64)
+}
+
+fn enc_owner_rounds(okey: [u8], data: [u8], k: u64) -> Vec<u8> {
+    if k >= 20u64 { return data.to_vec() }
+    let round = 19u64 - k
+    let xk = enc_xor_key(okey, round.to_u8())
+    let nxt = enc_rc4(xk.view_of(), data)
+    enc_owner_rounds(okey, nxt.view_of(), k + 1u64)
+}
+
 fn enc_password_padded(password: str) -> [u8; 32] {
     let p: [u8; 32] = [0; 32]
     let n = password.len()
@@ -294,14 +309,7 @@ fn enc_check_user(padded: [u8; 32], info: EncInfo, id0: [u8]) -> Option<Vec<u8>>
         buf.push_bytes(ENC_PAD[0..32u64])
         buf.push_bytes(id0)
         let d = std.crypto.md5(buf.view_of())
-        let res = enc_rc4(key.view_of(), d[0..16u64])
-        let _ = loop (k: u64 = 1u64) {
-            if k > 19u64 { break k }
-            let xk = enc_xor_key(key.view_of(), k.to_u8())
-            let nxt = enc_rc4(xk.view_of(), res.view_of())
-            res = nxt
-            continue(k + 1u64)
-        }
+        let res = enc_u_rounds(key.view_of(), d[0..16u64], 1u64)
         enc_bytes_eq(res.view_of(), info.u[0..16u64])
     }
     if ok { .Some(key) } else { .None }
@@ -321,16 +329,7 @@ fn enc_check_owner(padded_owner: [u8; 32], info: EncInfo, id0: [u8]) -> Option<V
     let o_out: Vec<u8> = if info.r == 2u64 {
         enc_rc4(okey.view_of(), info.o[0..32u64])
     } else {
-        let cur_o = enc_bytes_copy(info.o[0..32u64])
-        let _ = loop (k: u64 = 0u64) {
-            if k >= 20u64 { break k }
-            let round = 19u64 - k
-            let xk = enc_xor_key(okey.view_of(), round.to_u8())
-            let nxt = enc_rc4(xk.view_of(), cur_o.view_of())
-            cur_o = nxt
-            continue(k + 1u64)
-        }
-        cur_o
+        enc_owner_rounds(okey.view_of(), info.o[0..32u64], 0u64)
     }
     if o_out.len() < 32u64 { return .None }
     let upad: [u8; 32] = [0; 32]
