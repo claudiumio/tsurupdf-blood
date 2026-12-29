@@ -30,7 +30,7 @@ test "fullscreen stage uses the whole window without chrome" {
     assert page > chrome
     assert zoom_percent(page) == 78
     let scale = viewer_scale_with(Zoom.Page, vp2(1120.0, 720.0), a4(), false, false)
-    assert (scale.factor() - page).abs() < 0.0001
+    assert scale == Scale.from_factor(page)
 }
 
 test "fit page factors the taller axis and rounds to percent" {
