@@ -166,9 +166,9 @@ pub fn Screen.take_navigation_scroll(mut s: Screen) -> Option<u64> {
 /// Sends a synthetic vertical wheel to the stage center so the laid-out scene
 /// scrolls by `delta`. The anchor follows the chrome: fullscreen has no topbar,
 /// command row or rules, so the stage starts at the window origin.
-fn scroll_stage_by(mut scene: ui.Scene<Msg>, mut s: Screen, window: Viewport, delta: f32) {
-    let (x, y) = stage_wheel_anchor(window, s.sidebar_visible(), s.chrome_visible())
-    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+pub fn scroll_stage_by(mut scene: ui.Scene<Msg>, mut s: Screen, window: Viewport, delta: f32) {
+    let anchor = stage_wheel_anchor(window, s.sidebar_visible(), s.chrome_visible())
+    scene.input(mut s, ui.Input.Wheel { x: anchor.0, y: anchor.1, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
 }
 
 /// Applies a pending page-jump scroll request to the laid-out scene and, once
