@@ -163,6 +163,14 @@ pub fn Screen.take_navigation_scroll(mut s: Screen) -> Option<u64> {
     }
 }
 
+/// Sends a synthetic vertical wheel to the stage center so the laid-out scene
+/// scrolls by `delta`. The anchor follows the chrome: fullscreen has no topbar,
+/// command row or rules, so the stage starts at the window origin.
+fn scroll_stage_by(mut scene: ui.Scene<Msg>, mut s: Screen, window: Viewport, delta: f32) {
+    let (x, y) = stage_wheel_anchor(window, s.sidebar_visible(), s.chrome_visible())
+    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+}
+
 /// Applies a pending page-jump scroll request to the laid-out scene and, once
 /// the jump settles, syncs the view state from the stage offset. `layout_stable`
 /// is false while the chrome or window is reflowing. The jump supersedes any
@@ -182,11 +190,7 @@ pub fn Screen.apply_pending_scroll(mut s: Screen, mut scene: ui.Scene<Msg>, wind
                 let current = ui.Scene.scroll_of(scene, stage_scroll_id())
                 let delta = target - current
                 if delta.abs() > 0.5 {
-                    let area = stage_size_with(window, s.sidebar_visible(), s.chrome_visible())
-                    let side = if s.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
-                    let x = BODY_PAD_X + side + area.width * 0.5
-                    let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
-                    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+                    scroll_stage_by(mut scene, mut s, window, delta)
                 }
             }
         }

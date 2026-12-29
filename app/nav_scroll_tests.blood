@@ -177,3 +177,10 @@ test "wheel zoom applies its target in fullscreen even in a short window" {
     assert nav_loop_pass(mut w, mut s)
     assert (ui.Scene.scroll_of(w, stage) - plan.scroll).abs() < 0.5
 }
+
+test "stage wheel anchor starts at the top when chrome is hidden" {
+    let framed = stage_wheel_anchor(Viewport { width: 600.0, height: 140.0 }, false, true)
+    assert (framed.1 - 92.0).abs() < 0.01
+    let full = stage_wheel_anchor(Viewport { width: 600.0, height: 140.0 }, false, false)
+    assert (full.1 - 63.0).abs() < 0.01
+}

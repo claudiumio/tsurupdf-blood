@@ -686,9 +686,8 @@ fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
     let current = ui.Scene.scroll_of(scene, id)
     let delta = target - current
     if delta.abs() <= 0.5 { return false }
-    let x = area.x + area.w * 0.5
-    let y = area.y + area.h * 0.5
-    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    let window = s.viewport
+    scroll_stage_by(mut scene, mut s, window, delta)
     s.scroll_top = target
     true
 }
