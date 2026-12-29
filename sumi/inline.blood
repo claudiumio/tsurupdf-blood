@@ -18,6 +18,15 @@ pub struct InlineImage {
     pub end: u64,
 }
 
+// Real values outside this range are clamped before the integer conversion,
+// which wraps silently on Blood 0.0.22.
+fn inline_real_i64(v: f64) -> i64 {
+    if v != v { return 0i64 }
+    if v > 1_000_000_000_000_000.0 { return 1_000_000_000_000_000i64 }
+    if v < -1_000_000_000_000_000.0 { return -1_000_000_000_000_000i64 }
+    v.floor().to_i64()
+}
+
 fn inline_key(name: str) -> str {
     if name == "BPC" { return "BitsPerComponent" }
     if name == "CS" { return "ColorSpace" }
@@ -143,7 +152,7 @@ fn inline_entry_int(entries: [(Token, Token)], key: str, def: i64) -> i64 {
                 if k == key {
                     match entries[i].1 {
                         .Int(v) => return v,
-                        .Real(v) => return v.floor().to_i64(),
+                        .Real(v) => return inline_real_i64(v),
                         _ => return def,
                     }
                 }
