@@ -22,7 +22,7 @@ trap cleanup EXIT
 
 fake="$tmp/repo"
 mkdir -p "$fake/scripts" "$fake/app" "$tmp/bin"
-cp "$root/scripts/bundle-linux.sh" "$fake/scripts/"
+cp "$root/scripts/bundle-linux.sh" "$root/scripts/install-linux-desktop.sh" "$fake/scripts/"
 cp -R "$root/assets" "$root/samples" "$fake/"
 cp "$root/app/package.blood" "$fake/app/"
 
@@ -57,6 +57,13 @@ extracted="$tmp/out/TsuruPDF-blood-$version"
 [[ -f "$extracted/assets/fonts/Inter-Regular.ttf" ]]
 [[ -f "$extracted/assets/icons/ori/catalog.tsv" ]]
 [[ -f "$extracted/samples/guia-folio.pdf" ]]
+
+XDG_DATA_HOME="$tmp/xdg" "$extracted/scripts/install-linux-desktop.sh" >/dev/null
+desktop="$tmp/xdg/applications/tsurupdf.desktop"
+grep -qFx "Exec=$extracted/tsuro-app %F" "$desktop"
+grep -qFx "Path=$extracted" "$desktop"
+grep -qFx "Icon=$extracted/assets/brand/tsuru-blood-icon-1024.png" "$desktop"
+grep -qFx "MimeType=application/pdf;" "$desktop"
 
 mkdir -p "$tmp/elsewhere"
 launcher_log="$tmp/launcher.log"
