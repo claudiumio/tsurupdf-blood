@@ -451,11 +451,17 @@ test "malformed encrypted input and numeric overflow fail cleanly" {
     let doc = enc_t_build(2u64, "")
     let cut = doc.len() / 2u64
     let trunc = doc.view_of()[0..cut].to_vec()
-    let failed = try {
+    let trunc_err = try {
         let _ = unlock(trunc.view_of(), "")?
-        false
-    } catch { _ => true }
-    assert failed
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.MissingStartXref => "missing-startxref",
+            _ => "wrong-pdf-error",
+        },
+        _ => "wrong-unlock-error",
+    }
+    assert trunc_err == "missing-startxref"
 
     let huge = enc_t_bytes("18446744073709551616")
     match enc_read_uint(huge.view_of(), 0u64, huge.len()) {
