@@ -85,6 +85,13 @@ fn tab_session_path(s: Screen, i: u64) -> str {
     } else { "".clone() }
 }
 
+fn session_path_position(paths: Vec<str>, path: str) -> Option<u64> {
+    for i in 0..paths.len() {
+        if paths[i] == path { return .Some(i) }
+    }
+    .None
+}
+
 /// Session file body for the current tabs: paths only, blank tabs and
 /// duplicates skipped, active tab counted among the stored entries.
 pub fn Screen.session_body(s: Screen) -> str {
@@ -92,7 +99,14 @@ pub fn Screen.session_body(s: Screen) -> str {
     let active = 0u64
     for i in 0..s.tabs.len() {
         let path = tab_session_path(s, i)
-        if path.is_empty() || paths.contains(path.clone()) { continue }
+        if path.is_empty() { continue }
+        match session_path_position(paths, path.clone()) {
+            .Some(pos) => {
+                if i == s.active_at { active = pos }
+                continue
+            },
+            .None => (),
+        }
         if i == s.active_at { active = paths.len() }
         if paths.len() < SESSION_CAP { paths.push(path) }
     }
