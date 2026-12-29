@@ -3418,6 +3418,7 @@ fn settings_modal(mut v: ui.View<Msg>, s: Screen) {
                     settings_shortcut_row(mut v, t, "shortcut_page", t.lang.pick("Girar página · marcar página", "Rotate page · bookmark page"), "R · B")
                     settings_shortcut_row(mut v, t, "shortcut_print", t.lang.pick("Imprimir documento", "Print document"), "Cmd/Ctrl+P")
                     settings_shortcut_row(mut v, t, "shortcut_palette", t.lang.pick("Paleta de comandos", "Command palette"), "Cmd/Ctrl+K")
+                    settings_shortcut_row(mut v, t, "shortcut_fullscreen", t.lang.pick("Tela cheia", "Fullscreen"), "F11 · Ctrl+Cmd+F")
                 }
                 }
                 v.row("settings_footer", ui.Box {
