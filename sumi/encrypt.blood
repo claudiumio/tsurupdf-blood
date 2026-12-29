@@ -1053,7 +1053,7 @@ fn enc_decode_filtered(a: EncArena, dict: u32, raw: [u8], limit: u64) -> Vec<u8>
                 let colors = enc_dict_uint(a, parms_node, "Colors", 1u64)
                 let bpc = enc_dict_uint(a, parms_node, "BitsPerComponent", 8u64)
                 let columns = enc_dict_uint(a, parms_node, "Columns", 1u64)
-                return predictor_decode(cur.view_of(), pred, colors, bpc, columns, limit)
+                return predictor_decode(cur.view_of(), pred, colors, bpc, columns, limit)?
             }
             cur
         },
@@ -1942,14 +1942,14 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
         .Some(k) => k,
         .None => if password.len() == 0u64 { fail .NeedsPassword } else { fail .InvalidPassword },
     }
-    let root_pair = match sc.root_node {
+    let root_pair: Option<(u32, u16)> = match sc.root_node {
         .Some(rn) => enc_ref_pair(sc.tr_arena, rn),
-        .None => Option.None,
+        .None => .None,
     }
     let .Some(root_pair_v) = root_pair else { fail .Invalid { error: .InvalidTrailer } }
-    let info_pair = match sc.info_node {
+    let info_pair: Option<(u32, u16)> = match sc.info_node {
         .Some(inn) => enc_ref_pair(sc.tr_arena, inn),
-        .None => Option.None,
+        .None => .None,
     }
     let info_num = 0u32
     let info_gen = 0u16
