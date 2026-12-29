@@ -1,0 +1,52 @@
+namespace tsuro
+
+fn ws_scene(s: Screen) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(128u64, WINDOW_W, WINDOW_H)
+    app_step(mut w, s)
+    w
+}
+
+fn ws_body_height(w: ui.Scene<Msg>, content: ui.Id) -> f32 {
+    match w.rect_of(content.child("body")) {
+        .Some(r) => r.h,
+        .None => 0.0,
+    }
+}
+
+test "f11 and cmd-ctrl-f toggle fullscreen and esc leaves it" {
+    let s = bare_screen()
+    s.pages = 1u64
+    let w = ws_scene(s)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    assert s.fullscreen && !s.chrome_visible()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    assert !s.fullscreen && s.chrome_visible()
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods { cmd: true, ctrl: true } })
+    assert s.fullscreen
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert !s.fullscreen
+}
+
+test "fullscreen hides the topbar, command row and sidebar and grows the body" {
+    let s = bare_screen()
+    s.filename = "doc.pdf".clone()
+    s.pages = 2u64
+    let w = ws_scene(s)
+    let content = ui.key("window").child("content")
+    assert w.rect_of(content.child("topbar")) is .Some(_)
+    assert w.rect_of(content.child("command")) is .Some(_)
+    assert w.rect_of(content.child("body").child("sidebar")) is .Some(_)
+    let h_before = ws_body_height(w, content)
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.F { n: 11u8 }, mods: ui.Mods {} })
+    app_step(mut w, s)
+    assert w.rect_of(content.child("topbar")) is .None
+    assert w.rect_of(content.child("command")) is .None
+    assert w.rect_of(content.child("body").child("sidebar")) is .None
+    let h_after = ws_body_height(w, content)
+    assert h_after > h_before + 100.0
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    app_step(mut w, s)
+    assert w.rect_of(content.child("topbar")) is .Some(_)
+    assert w.rect_of(content.child("body").child("sidebar")) is .Some(_)
+    assert !s.fullscreen
+}
