@@ -5,7 +5,9 @@ namespace sumi
 // destinations (/Dest or /A /GoTo /D) resolve direct arrays and names through
 // the same /Dests and /Names tree as the outline. /GoToR, /Launch, /Named,
 // JavaScript and other actions are ignored, and a malformed rectangle or
-// target only drops that annotation.
+// target only drops that annotation. URI targets keep only the http, https,
+// mailto and tel schemes so the app never opens an attacker-chosen scheme.
+// A page-wide visit budget bounds the work on hostile /Kids graphs.
 
 @derive(Eq)
 pub enum LinkTarget {
@@ -21,6 +23,9 @@ pub struct PageLink {
 const LK_MAX_LINKS: u64 = 4096u64
 const LK_MAX_KID_DEPTH: u64 = 4u64
 const LK_MAX_DEST_DEPTH: u64 = 4u64
+// Total annotation visits per page, including annotations that emit nothing
+// and every /Kids entry visited, so hostile /Kids graphs stay bounded.
+const LK_MAX_VISITS: u64 = 8192u64
 
 fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
     for s in seen {
@@ -28,6 +33,26 @@ fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
     }
     seen.push(id)
     false
+}
+
+fn lk_scheme_is(uri: str, scheme: str) -> bool {
+    let sl = scheme.len()
+    if uri.len() <= sl { return false }
+    if uri.byte(sl) != ':' { return false }
+    for i in 0..sl {
+        let b = uri.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if lower != scheme.byte(i) { return false }
+    }
+    true
+}
+
+// Only navigable schemes reach the app: http, https, mailto and tel.
+fn lk_uri_allowed(uri: str) -> bool {
+    if lk_scheme_is(uri, "http") { return true }
+    if lk_scheme_is(uri, "https") { return true }
+    if lk_scheme_is(uri, "mailto") { return true }
+    lk_scheme_is(uri, "tel")
 }
 
 // Resolves a destination object to a 0-based page index: an array whose first
@@ -96,7 +121,7 @@ fn lk_target(
         match pdf.arena_get(doc.arena, u) {
             .Str(sp) | .Name(sp) => {
                 let uri = pdf_span_text(data, doc, sp)
-                if !uri.is_empty() { return .Some(LinkTarget.Uri(uri)) }
+                if !uri.is_empty() && lk_uri_allowed(uri) { return .Some(LinkTarget.Uri(uri)) }
             },
             _ => {}
         }
@@ -104,38 +129,47 @@ fn lk_target(
     .None
 }
 
+// Walks one annotation and its /Kids. Returns the remaining visit budget.
+// Children inherit /Rect, /Subtype, /Dest and /A only for fields they omit:
+// a malformed own field is never replaced by the parent's value, and an own
+// /Dest or /A replaces both inherited target fields.
 fn lk_walk(
     data: [u8], mut doc: pdf.Doc, item: pdf.ObjId,
     inherit_rect: Option<Rect>, inherit_link: bool,
     inherit_dest: Option<pdf.ObjId>, inherit_action: Option<pdf.ObjId>,
     names: Vec<(str, pdf.ObjId)>, page_nums: Vec<u32>, page_count: u64,
-    depth: u64, mut seen: Vec<pdf.ObjId>, mut out: Vec<PageLink>,
-) fails { pdf.Error } {
-    if depth > LK_MAX_KID_DEPTH || out.len() >= LK_MAX_LINKS { return }
+    depth: u64, mut seen: Vec<pdf.ObjId>, budget: u64, mut out: Vec<PageLink>,
+) -> u64 fails { pdf.Error } {
+    if depth > LK_MAX_KID_DEPTH || budget == 0u64 || out.len() >= LK_MAX_LINKS { return budget }
+    let left = budget - 1u64
     let rid = pdf.resolve_obj(data, mut doc, item)?
     match pdf.arena_get(doc.arena, rid) {
         .Dict { .. } => {},
-        _ => return,
+        _ => return left,
     }
-    if lk_seen(mut seen, rid) { return }
-    let own_rect = an_dict_rect(data, mut doc, rid, "Rect")?
-    let rect_opt = match own_rect {
-        .Some(r) => .Some(r),
-        .None => inherit_rect,
+    if lk_seen(mut seen, rid) { return left }
+    let rect_opt: Option<Rect> = inherit_rect
+    if ol_key(data, doc, rid, "Rect") is .Some(_) {
+        rect_opt = an_dict_rect(data, mut doc, rid, "Rect")?
     }
     let is_link = inherit_link
-    let sub_opt = an_dict_text(data, mut doc, rid, "Subtype")?
-    match sub_opt {
-        .Some(s) => { is_link = s == "Link" },
-        .None => {}
+    if ol_key(data, doc, rid, "Subtype") is .Some(_) {
+        let sub_opt = an_dict_text(data, mut doc, rid, "Subtype")?
+        is_link = false
+        if sub_opt is .Some(sub) {
+            is_link = sub == "Link"
+        }
     }
-    let dest_opt = match ol_key(data, doc, rid, "Dest") {
-        .Some(d) => .Some(d),
-        .None => inherit_dest,
-    }
-    let action_opt = match ol_key(data, doc, rid, "A") {
-        .Some(a) => .Some(a),
-        .None => inherit_action,
+    let dest_opt: Option<pdf.ObjId> = inherit_dest
+    let action_opt: Option<pdf.ObjId> = inherit_action
+    if ol_key(data, doc, rid, "Dest") is .Some(d) {
+        dest_opt = Option.Some(d)
+        action_opt = Option.None
+    } else {
+        if ol_key(data, doc, rid, "A") is .Some(a) {
+            action_opt = Option.Some(a)
+            dest_opt = Option.None
+        }
     }
     if is_link && out.len() < LK_MAX_LINKS {
         if rect_opt is .Some(rect) {
@@ -147,7 +181,7 @@ fn lk_walk(
     }
     // Some producers nest annotations under /Kids; children inherit the
     // parent's /Rect, /Subtype, /Dest and /A when they omit their own.
-    if depth < LK_MAX_KID_DEPTH && out.len() < LK_MAX_LINKS {
+    if depth < LK_MAX_KID_DEPTH && out.len() < LK_MAX_LINKS && left > 0u64 {
         let kids_opt = ol_key(data, doc, rid, "Kids")
         if kids_opt is .Some(kids_raw) {
             let kids = pdf.resolve_obj(data, mut doc, kids_raw)?
@@ -158,23 +192,27 @@ fn lk_walk(
                     let total = doc.arena.items().len()
                     if s <= total && k_n <= total - s {
                         let cap = if k_n > LK_MAX_LINKS { LK_MAX_LINKS } else { k_n }
+                        let b = left
                         for k in 0..cap {
-                            let kid = doc.arena.items()[s + k]
-                            let ok = try {
-                                let _ = lk_walk(
-                                    data, mut doc, kid, rect_opt, is_link, dest_opt, action_opt,
-                                    names, page_nums, page_count, depth + 1u64, mut seen, mut out,
-                                )?
-                                true
-                            } catch { _ => false }
-                            let _ = ok
+                            if b > 0u64 {
+                                let kid = doc.arena.items()[s + k]
+                                b = try {
+                                    let next_budget = lk_walk(
+                                        data, mut doc, kid, rect_opt, is_link, dest_opt, action_opt,
+                                        names, page_nums, page_count, depth + 1u64, mut seen, b, mut out,
+                                    )?
+                                    next_budget
+                                } catch { _ => b }
+                            }
                         }
+                        return b
                     }
                 },
                 _ => {}
             }
         }
     }
+    left
 }
 
 fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
@@ -209,16 +247,18 @@ fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails
     let no_rect: Option<Rect> = .None
     let no_ref: Option<pdf.ObjId> = .None
     let count = if n > LK_MAX_LINKS { LK_MAX_LINKS } else { n }
+    let budget = LK_MAX_VISITS
     for i in 0..count {
-        let item = doc.arena.items()[s + i]
-        let ok = try {
-            let _ = lk_walk(
-                data, mut doc, item, no_rect, false, no_ref, no_ref,
-                names, page_nums, page_count, 0u64, mut seen, mut out,
-            )?
-            true
-        } catch { _ => false }
-        let _ = ok
+        if budget > 0u64 {
+            let item = doc.arena.items()[s + i]
+            budget = try {
+                let left = lk_walk(
+                    data, mut doc, item, no_rect, false, no_ref, no_ref,
+                    names, page_nums, page_count, 0u64, mut seen, budget, mut out,
+                )?
+                left
+            } catch { _ => budget }
+        }
     }
     out
 }
