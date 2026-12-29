@@ -97,7 +97,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let layout_stable = !toggled && !resized
         if screen.page_count() > 0u64 {
             if layout_stable {
-                if screen.take_scroll_page_request() is .Some(page) {
+                if screen.take_navigation_scroll() is .Some(page) {
                     let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
                     if screen.view_mode is ViewMode.Continuous && !ready {
                         screen.scroll_page_request = .Some(page)
