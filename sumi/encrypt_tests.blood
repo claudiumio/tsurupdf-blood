@@ -673,7 +673,7 @@ test "giant and wrong stream lengths return specific errors" {
     objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
     objs.push(enc_t_bytes("<< /Type /Pages /Kids [] /Count 0 >>"))
     objs.push(enc_t_bytes("<< /Length 5 >>\nstream\n0123456789abcdef0123456789\nendstream"))
-    let wrong_doc = enc_t_custom(2u64, objs)
+    let wrong_doc = enc_t_custom(2u64, mut objs)
     let wrong_err = try {
         let _ = unlock(wrong_doc.view_of(), "")?
         "ok"
