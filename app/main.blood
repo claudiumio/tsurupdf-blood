@@ -802,7 +802,7 @@ fn present(mut sh: ui.Window, mut scene: ui.Scene<Msg>, screen: Screen) needs { 
         let active = scene.wants_frame()
         let _ = sh.present(mut scene, kind, active)
     }
-    }
+}
 
 fn window_display_area(sh: ui.Window) -> Option<ui.Rect> needs { ui.WindowHost } {
     let handle = sh.host_handle()
