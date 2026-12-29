@@ -1637,6 +1637,7 @@ pub fn Screen.remove_mark(mut s: Screen, index: u64) {
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
     if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open { return }
+    if s.fullscreen { s.toggle_fullscreen() }
     s.find_open = true
     s.find_field.select_all()
     s.reveal_active_tab()
