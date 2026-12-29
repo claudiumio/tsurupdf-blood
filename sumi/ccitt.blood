@@ -611,5 +611,5 @@ fn ccitt_decode(
 ) -> Vec<u8> fails { pdf.Error } {
     let p = ccitt_params(data, mut doc, parms_opt)?
     let image_height = if is_last { ccitt_dict_int(data, mut doc, dict, "Height", 0i64)? } else { 0i64 }
-    ccitt_decode_params(p, image_height, raw, limit)
+    ccitt_decode_params(p, image_height, raw, limit)?
 }

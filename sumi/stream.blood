@@ -232,7 +232,7 @@ fn apply_predictor(data: [u8], parms: pdf.ObjId, arena: pdf.ObjArena, objstm: [u
     let colors = dict_u64(main, arena, objstm, parms, "Colors", 1u64)?
     let bpc = dict_u64(main, arena, objstm, parms, "BitsPerComponent", 8u64)?
     let columns = dict_u64(main, arena, objstm, parms, "Columns", 1u64)?
-    predictor_decode(data, pred, colors, bpc, columns, limit)
+    predictor_decode(data, pred, colors, bpc, columns, limit)?
 }
 
 // Applies PNG/TIFF predictors to plain decoded bytes; shared by stream
