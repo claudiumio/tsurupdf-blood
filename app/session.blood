@@ -1,0 +1,17 @@
+namespace tsuro
+
+// Last-session tabs: document paths and the active tab, never PDF bytes.
+// Serialized as `active=<ordinal>` plus `tab=<escaped path>` lines; the session
+// file is read and written in main.blood.
+
+pub const SESSION_CAP: u64 = 32u64
+
+pub struct SessionState {
+    pub paths: Vec<str>
+    pub active: u64
+}
+
+fn parse_session_u64(raw: str) -> Option<u64> {
+    try { std.num.parse_u64(raw.trim())? } catch { _ => return .None }
+    .Some? 
+}
