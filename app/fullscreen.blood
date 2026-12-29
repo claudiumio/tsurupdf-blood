@@ -1,0 +1,17 @@
+namespace tsuro
+
+// Fullscreen presentation for reading: hides the app chrome and gives the
+// stage the whole window. main.blood mirrors the `fullscreen` flag to the
+// native window toggle; the page render invalidates so the fit scale updates.
+
+pub fn Screen.chrome_visible(s: Screen) -> bool {
+    !s.fullscreen
+}
+
+pub fn Screen.toggle_fullscreen(mut s: Screen) {
+    s.fullscreen = !s.fullscreen
+    if s.fullscreen && s.pages > 0u64 && s.view_mode is ViewMode.Continuous {
+        s.scroll_page_request = .Some(s.page.index().to_u64())
+    }
+    s.invalidate_render()
+}
