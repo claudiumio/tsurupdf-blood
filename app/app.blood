@@ -3832,7 +3832,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
                     let page = i
                     v.on_input(|move e| page_input(move e, dragging, page))
                 }
-                v.on_input(|move e| continuous_frame_input(move e, i))
+                v.on_input(|move e| continuous_frame_input(e, i))
             }
             let used = layouts[last - 1u64].top + layouts[last - 1u64].height
             let bottom_h = total_h - used
