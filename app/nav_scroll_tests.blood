@@ -123,14 +123,14 @@ test "loop pass keeps the page jump when navigation precedes the wheel zoom" {
     assert (ui.Scene.scroll_of(w, stage) - expected).abs() < 0.5
 }
 
-/// Short window: 140 pt leaves a 126 pt fullscreen stage and a 20 pt stage
-/// with the chrome bars, so a wrong synthetic wheel origin misses the stage.
-fn short_scroll_screen(fullscreen: bool) -> Screen {
+/// Short window for continuous navigation: 140 pt in fullscreen leaves a
+/// 126 pt stage, so the old 82 pt top offset puts the synthetic wheel below it.
+fn short_scroll_screen(fullscreen: bool, height: f32) -> Screen {
     let s = bare_screen()
     s.adopt_document("doc.pdf", cont_two_page_pdf(), 2u64, PageLabels.empty())
     s.view_mode = ViewMode.Continuous
     s.zoom = Zoom.Manual(ZoomFactor.new(1.0))
-    s.viewport = Viewport { width: 600.0, height: 140.0 }
+    s.viewport = Viewport { width: 600.0, height: height }
     s.pages_open = false
     s.fullscreen = fullscreen
     s.scroll_page_request = .None
@@ -138,7 +138,7 @@ fn short_scroll_screen(fullscreen: bool) -> Screen {
 }
 
 test "loop pass lands on the jumped page in fullscreen with a short window" {
-    let s = short_scroll_screen(true)
+    let s = short_scroll_screen(true, 140.0)
     let w = ui.Scene.open<Msg>(128u64, 600.0, 140.0)
     app_step(mut w, s)
     let stage = stage_scroll_id()
@@ -151,8 +151,8 @@ test "loop pass lands on the jumped page in fullscreen with a short window" {
 }
 
 test "loop pass lands on the jumped page with chrome in a short window" {
-    let s = short_scroll_screen(false)
-    let w = ui.Scene.open<Msg>(128u64, 600.0, 140.0)
+    let s = short_scroll_screen(false, 200.0)
+    let w = ui.Scene.open<Msg>(128u64, 600.0, 200.0)
     app_step(mut w, s)
     let stage = stage_scroll_id()
     assert w.rect_of(stage) is .Some(_)
@@ -164,23 +164,24 @@ test "loop pass lands on the jumped page with chrome in a short window" {
 }
 
 test "wheel zoom applies its target in fullscreen even in a short window" {
-    let s = short_scroll_screen(true)
+    let s = short_scroll_screen(true, 140.0)
     let w = ui.Scene.open<Msg>(128u64, 600.0, 140.0)
     app_step(mut w, s)
     let stage = stage_scroll_id()
-    let .Some(plan) = s.wheel_zoom_plan(-20.0, 30.0, 0u64) else {
+    let .Some(plan) = s.wheel_zoom_plan(-50.0, 300.0, 0u64) else {
         assert false
         return
     }
     assert plan.scroll > 0.5
-    assert s.apply_wheel_zoom(-20.0, 30.0, 0u64)
+    assert s.apply_wheel_zoom(-50.0, 300.0, 0u64)
     assert nav_loop_pass(mut w, mut s)
     assert (ui.Scene.scroll_of(w, stage) - plan.scroll).abs() < 0.5
 }
 
 test "stage wheel anchor starts at the top when chrome is hidden" {
-    let framed = stage_wheel_anchor(Viewport { width: 600.0, height: 140.0 }, false, true)
+    let small = Viewport { width: 600.0, height: 140.0 }
+    let framed = stage_wheel_anchor(small, false, true)
     assert (framed.1 - 92.0).abs() < 0.01
-    let full = stage_wheel_anchor(Viewport { width: 600.0, height: 140.0 }, false, false)
+    let full = stage_wheel_anchor(small, false, false)
     assert (full.1 - 63.0).abs() < 0.01
 }
