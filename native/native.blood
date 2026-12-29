@@ -12,6 +12,7 @@ pub extern service Native {
     fn set_default_reader() -> i32 = "tsuro_native_set_default_reader"
     fn sha256(data: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256"
     fn sha256_file(path: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256_file"
+    fn open_url(url: [u8]) -> i32 = "tsuro_native_open_url"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -234,4 +235,37 @@ pub fn sha256_file(path: str) -> Option<str> needs { Native } {
         if n != 64i32 { return .None }
         .Some(output_text(out, n))
     }
+}
+
+pub enum OpenUrlReply {
+    Opened
+    Rejected
+    Failed
+}
+
+fn url_scheme_is(uri: str, scheme: str) -> bool {
+    let sl = scheme.len()
+    if uri.len() <= sl { return false }
+    if uri.byte(sl) != ':' { return false }
+    for i in 0..sl {
+        let b = uri.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if lower != scheme.byte(i) { return false }
+    }
+    true
+}
+
+pub fn url_scheme_allowed(uri: str) -> bool {
+    if uri.is_empty() { return false }
+    if url_scheme_is(uri, "http") { return true }
+    if url_scheme_is(uri, "https") { return true }
+    if url_scheme_is(uri, "mailto") { return true }
+    url_scheme_is(uri, "tel")
+}
+
+pub fn open_url(url: str) -> OpenUrlReply needs { Native } {
+    if !url_scheme_allowed(url) { return .Rejected }
+    let bytes = std.bytes.of_str(url)
+    let code = Native.open_url(bytes.view_of())
+    if code == 0i32 { .Opened } else if code == -2i32 { .Rejected } else { .Failed }
 }

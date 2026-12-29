@@ -706,3 +706,53 @@ int tsuro_native_prefers_dark(void) {
     return -1;
 #endif
 }
+
+static int open_url_scheme(const unsigned char *url, size_t len, const char *scheme) {
+    size_t n = strlen(scheme);
+    if (len <= n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if (c != (unsigned char)scheme[i]) return 0;
+    }
+    return 1;
+}
+
+static int open_url_scheme_ok(const unsigned char *url, size_t len) {
+    return open_url_scheme(url, len, "http:") ||
+           open_url_scheme(url, len, "https:") ||
+           open_url_scheme(url, len, "mailto:") ||
+           open_url_scheme(url, len, "tel:");
+}
+
+int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
+    if (!url || url_len == 0 || url_len > 2048) return -2;
+    if (!open_url_scheme_ok(url, url_len)) return -2;
+    char target[2049];
+    for (size_t i = 0; i < url_len; i++) {
+        unsigned char c = url[i];
+        if (c < 0x20 || c == 0x7f) return -2;
+        target[i] = (char)c;
+    }
+    target[url_len] = 0;
+#ifdef __APPLE__
+    const char *prog = "open";
+#else
+    const char *prog = "xdg-open";
+#endif
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        pid_t grand = fork();
+        if (grand < 0) _exit(127);
+        if (grand > 0) _exit(0);
+        execlp(prog, prog, target, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    return -1;
+}

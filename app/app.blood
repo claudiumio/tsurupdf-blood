@@ -100,6 +100,7 @@ pub enum Msg {
     SelectDown { page: u64, x: f32, y: f32, clicks: u32, extend: bool }
     SelectMove { x: f32, y: f32 }
     SelectUp
+    LinkHover { page: u64, x: f32, y: f32 }
     SelectCancel
     MarkColor { color: Option<MarkColor> }
     DeleteMark { index: u64 }
@@ -254,6 +255,17 @@ pub struct Screen {
     select_dragging: bool
     select_chars: Vec<sumi.TextChar>
     select_page: Option<PageNo>
+    link_hover: Option<LinkHover>
+    link_pages: Vec<Vec<sumi.PageLink>>
+    link_loaded: Vec<bool>
+    link_press_page: u64
+    link_press_x: f32
+    link_press_y: f32
+    link_press_clicks: u32
+    link_press_extend: bool
+    link_press_moved: bool
+    link_press_active: bool
+    open_url_request: Option<str>
     marks: Vec<Mark>
     note_open: bool
     note_field: ui.TextField
@@ -395,6 +407,17 @@ pub fn Screen.new(
         select_dragging: false,
         select_chars: Vec.new<sumi.TextChar>(),
         select_page: .None,
+        link_hover: .None,
+        link_pages: Vec.new<Vec<sumi.PageLink>>(),
+        link_loaded: Vec.new<bool>(),
+        link_press_page: 0u64,
+        link_press_x: 0.0,
+        link_press_y: 0.0,
+        link_press_clicks: 0u32,
+        link_press_extend: false,
+        link_press_moved: false,
+        link_press_active: false,
+        open_url_request: .None,
         marks: Vec.new<Mark>(),
         note_open: false,
         note_field: ui.TextField {},
@@ -503,6 +526,7 @@ pub fn Screen.take_dirty(mut s: Screen) -> bool {
 pub fn Screen.go_page(mut s: Screen, target: PageNo) {
     let next = clamp_page(target, s.page_count())
     if next != s.page {
+        s.clear_link_hover()
         s.page = next
         s.clear_selection()
         s.dirty = true
@@ -530,6 +554,7 @@ pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
 pub fn Screen.rotate_page(mut s: Screen) {
     if s.pages == 0u64 { return }
     s.rotation = rotation_next(s.rotation)
+    s.link_hover = .None
     s.selection = .None
     s.select_dragging = false
     if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
@@ -847,10 +872,26 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PaletteDown => s.move_palette(1i64),
         .PaletteConfirm => s.confirm_palette(mut cmds),
         .PaletteActivate { index } => s.activate_palette(index, mut cmds),
-        .SelectDown { page, x, y, clicks, extend } => s.begin_selection_page(page, x, y, clicks, extend),
-        .SelectMove { x, y } => s.drag_selection(x, y),
-        .SelectUp => s.end_selection(),
-        .SelectCancel => s.cancel_selection(),
+        .SelectDown { page, x, y, clicks, extend } => {
+            s.remember_link_press(page, x, y, clicks, extend)
+            s.begin_selection_page(page, x, y, clicks, extend)
+        },
+        .SelectMove { x, y } => {
+            s.track_link_move(x, y)
+            s.drag_selection(x, y)
+        },
+        .SelectUp => {
+            s.end_selection()
+            s.finish_link_pointer()
+        },
+        .SelectCancel => {
+            s.cancel_selection()
+            s.cancel_link_press()
+        },
+        .LinkHover { page, x, y } => {
+            s.track_link_move(x, y)
+            s.update_link_hover(page, x, y)
+        },
         .MarkColor { color } => s.set_mark_color(color),
         .DeleteMark { index } => s.remove_mark(index),
         .CopyMarks => s.request_copy_marks(),
@@ -1709,6 +1750,7 @@ pub fn Screen.adopt_document(
     s.scroll_top = 0.0
     s.scroll_page_request = if pages > 0u64 { .Some(0u64) } else { .None }
     s.zoom_scroll_target = .None
+    s.clear_link_state()
     s.page = PageNo.first()
     s.media = MediaBox { width: 612.0, height: 792.0 }
     s.factor = 0.0
@@ -1912,8 +1954,8 @@ fn page_input(move e: ui.InputEvent, dragging: bool, page: u64) -> ui.Reply<Msg>
     let y = e.y
     match e.kind {
         .Down { button: .Left, clicks } => .Send(Msg.SelectDown { page, x, y, clicks, extend: e.mods.shift }),
-        .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
-        .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
+        .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Send(Msg.LinkHover { page, x, y }) },
+        .Up { .. } => .Send(Msg.SelectUp),
         .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },
         .Wheel { dy, .. } => match wheel_zoom_message(e.mods, dy, y, page) {
             .Some(msg) => .Send(msg),

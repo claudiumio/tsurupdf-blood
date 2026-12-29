@@ -1,0 +1,188 @@
+namespace tsuro
+
+@derive(Copy, Eq)
+pub struct LinkHover { pub page: u64, pub index: u64 }
+
+const LINK_DRAG_SLOP: f32 = 4.0
+pub const LINK_HOVER_ALPHA: u8 = 56u8
+
+pub fn link_rect_unrotated(rect: sumi.Rect, page_height: f32, factor: f32) -> sumi.Rect {
+    sumi.Rect { x: rect.x * factor, y: (page_height - (rect.y + rect.h)) * factor, w: rect.w * factor, h: rect.h * factor }
+}
+
+pub fn link_rect_display(rect: sumi.Rect, media: MediaBox, factor: f32, turns: u32) -> sumi.Rect {
+    let x0 = rect.x
+    let y0 = media.height - (rect.y + rect.h)
+    let x1 = rect.x + rect.w
+    let y1 = media.height - rect.y
+    let (ax, ay) = rotate_point(x0, y0, turns, media.width, media.height)
+    let (bx, by) = rotate_point(x1, y1, turns, media.width, media.height)
+    let lx = if ax < bx { ax } else { bx }
+    let ly = if ay < by { ay } else { by }
+    let hx = if ax > bx { ax } else { bx }
+    let hy = if ay > by { ay } else { by }
+    sumi.Rect { x: lx * factor, y: ly * factor, w: (hx - lx) * factor, h: (hy - ly) * factor }
+}
+
+pub fn hit_link(links: Vec<sumi.PageLink>, media: MediaBox, factor: f32, turns: u32, x: f32, y: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..links.len() {
+        let r = link_rect_display(links[i].rect, media, factor, turns)
+        if x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h {
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+pub fn link_target_page(target: sumi.LinkTarget) -> Option<u64> {
+    match target { .Page(page) => .Some(page), _ => .None }
+}
+
+pub fn link_target_uri(target: sumi.LinkTarget) -> Option<str> {
+    match target { .Uri(uri) => .Some(uri.clone()), _ => .None }
+}
+
+fn same_link_hover(a: Option<LinkHover>, b: Option<LinkHover>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+pub fn Screen.remember_link_press(mut s: Screen, page: u64, x: f32, y: f32, clicks: u32, extend: bool) {
+    s.link_press_page = page
+    s.link_press_x = x
+    s.link_press_y = y
+    s.link_press_clicks = clicks
+    s.link_press_extend = extend
+    s.link_press_moved = false
+    s.link_press_active = true
+}
+
+pub fn Screen.track_link_move(mut s: Screen, x: f32, y: f32) {
+    if !s.link_press_active { return }
+    let dx = x - s.link_press_x
+    let dy = y - s.link_press_y
+    if dx * dx + dy * dy > LINK_DRAG_SLOP * LINK_DRAG_SLOP { s.link_press_moved = true }
+}
+
+pub fn Screen.cancel_link_press(mut s: Screen) {
+    s.link_press_active = false
+    s.link_press_moved = false
+    s.link_press_clicks = 0u32
+}
+
+pub fn Screen.clear_link_state(mut s: Screen) {
+    s.link_hover = .None
+    s.link_pages = Vec.new<Vec<sumi.PageLink>>()
+    s.link_loaded = Vec.new<bool>()
+    s.link_press_active = false
+    s.link_press_moved = false
+    s.link_press_clicks = 0u32
+}
+
+pub fn Screen.clear_link_hover(mut s: Screen) {
+    let old = s.link_hover
+    s.link_hover = .None
+    match old { .Some(h) => s.invalidate_page_render(h.page), .None => () }
+}
+
+pub fn Screen.ensure_links_for(mut s: Screen, page: u64) {
+    if page >= s.pages { return }
+    if s.link_pages.len() < s.pages {
+        let missing = s.pages - s.link_pages.len()
+        for _ in 0..missing {
+            s.link_pages.push(Vec.new<sumi.PageLink>())
+            s.link_loaded.push(false)
+        }
+    }
+    if page < s.link_loaded.len() && s.link_loaded[page] { return }
+    let links = try { sumi.page_links(s.data.view_of(), page)? } catch { _ => Vec.new<sumi.PageLink>() }
+    s.link_pages[page] = links
+    s.link_loaded[page] = true
+}
+
+fn Screen.link_page_frame(s: Screen, page: u64) -> (MediaBox, f32) {
+    if s.view_mode is ViewMode.Continuous && page < s.page_sizes.len() {
+        let size = s.page_sizes[page]
+        (MediaBox { width: size.width, height: size.height }, s.page_factor(page))
+    } else if s.view_mode is ViewMode.Continuous {
+        (s.media, s.page_factor(page))
+    } else {
+        (s.media, s.factor)
+    }
+}
+
+pub fn Screen.link_hit_index(s: Screen, page: u64, x: f32, y: f32) -> Option<u64> {
+    if page >= s.link_pages.len() || page >= s.link_loaded.len() { return .None }
+    if !s.link_loaded[page] { return .None }
+    let (media, factor) = s.link_page_frame(page)
+    if factor <= 0.0 { return .None }
+    hit_link(s.link_pages[page], media, factor, s.rotation, x, y)
+}
+
+pub fn Screen.update_link_hover(mut s: Screen, page: u64, x: f32, y: f32) {
+    if s.pages == 0u64 || page >= s.pages {
+        s.clear_link_hover()
+        return
+    }
+    s.ensure_links_for(page)
+    let next: Option<LinkHover> = match s.link_hit_index(page, x, y) {
+        .Some(index) => .Some(LinkHover { page, index }),
+        .None => .None,
+    }
+    if same_link_hover(s.link_hover, next) { return }
+    let old = s.link_hover
+    s.link_hover = next
+    match old { .Some(h) => s.invalidate_page_render(h.page), .None => () }
+    match next { .Some(h) => s.invalidate_page_render(h.page), .None => () }
+}
+
+pub fn Screen.finish_link_pointer(mut s: Screen) {
+    if !s.link_press_active { return }
+    let page = s.link_press_page
+    let x = s.link_press_x
+    let y = s.link_press_y
+    let clicks = s.link_press_clicks
+    let extend = s.link_press_extend
+    let moved = s.link_press_moved
+    s.link_press_active = false
+    s.link_press_moved = false
+    if clicks > 1u32 || extend || moved { return }
+    if s.selection is .Some(_) { return }
+    if page >= s.pages { return }
+    s.ensure_links_for(page)
+    let .Some(index) = s.link_hit_index(page, x, y) else { return }
+    s.clear_link_hover()
+    let target_page = link_target_page(s.link_pages[page][index].target)
+    let target_uri = link_target_uri(s.link_pages[page][index].target)
+    match target_page {
+        .Some(target) => {
+            if target < s.pages { s.go_page(PageNo.from_index(target.to_u32())) }
+        },
+        .None => (),
+    }
+    if target_uri is .Some(uri) { s.open_url_request = .Some(uri) }
+}
+
+pub fn Screen.take_open_url_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.open_url_request, .None)
+}
+
+pub fn Screen.link_hover_ink(s: Screen) -> sumi.Rgba {
+    let roles = if s.light { Roles.light() } else { Roles.dark() }
+    rgba_hex(roles.accent, LINK_HOVER_ALPHA)
+}
+
+pub fn Screen.paint_link_hover(s: Screen, mut canvas: sumi.Canvas, page: u64, height: f32, factor: f32) {
+    let .Some(hover) = s.link_hover else { return }
+    if hover.page != page || page >= s.link_pages.len() { return }
+    let links = s.link_pages[page]
+    if hover.index >= links.len() { return }
+    let rect = link_rect_unrotated(links[hover.index].rect, height, factor)
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    let paths = Vec.new<sumi.Subpath>()
+    paths.push(scaled_rect_path(rect, 1.0))
+    sumi.fill(mut canvas, paths, s.link_hover_ink(), sumi.FillRule.NonZero)
+}

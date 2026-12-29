@@ -75,6 +75,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         service_session(mut screen)
         service_theme(mut sh, mut screen, bounds)
         service_default_reader(mut screen)
+        service_open_url(mut screen)
         let job = service_update(mut screen, move update_job)
         if screen.update_restart_due() && apply_update(mut screen, true) {
             abort_update(move job)
@@ -300,6 +301,15 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
     if !s.take_default_reader_request() { return }
     let reply = tsuro.native.set_default_reader()
     s.finish_default_reader(reply)
+}
+
+fn service_open_url(mut s: Screen) needs { tsuro.native.Native } {
+    let .Some(url) = s.take_open_url_request() else { return }
+    match tsuro.native.open_url(url) {
+        .Opened => (),
+        .Rejected => s.note_status(s.lang.pick("Link recusado: esquema não permitido.", "Link refused: scheme not allowed.")),
+        .Failed => s.note_status(s.lang.pick("Não foi possível abrir o link.", "Could not open the link.")),
+    }
 }
 
 /// Mirrors the open document in the native window title.
@@ -760,6 +770,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
         }
     }
     paint_marks(mut canvas, s.marks, idx.to_u32(), scale.factor())
+    s.paint_link_hover(mut canvas, idx, s.media.height, scale.factor())
     s.image_base_w = canvas.width.to_f32()
     s.image_base_h = canvas.height.to_f32()
     let rotated = rotate_canvas(move canvas, s.rotation)
@@ -810,6 +821,8 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
         }
     }
     paint_marks(mut canvas, s.marks, idx.to_u32(), scale.factor())
+    let link_h = if idx < s.page_sizes.len() { s.page_sizes[idx].height } else { s.media.height }
+    s.paint_link_hover(mut canvas, idx, link_h, scale.factor())
     let rotated = rotate_canvas(move canvas, s.rotation)
     let old = s.page_images[idx].image
     let image = sh.replace_image(old, rotated.rgba.view_of(), rotated.width, rotated.height)

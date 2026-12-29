@@ -1,0 +1,188 @@
+namespace tsuro
+
+fn links_rect(x: f32, y: f32, w: f32, h: f32) -> sumi.Rect { sumi.Rect { x, y, w, h } }
+
+fn links_screen() -> Screen {
+    let s = sel_screen()
+    s.pages = 2u64
+    s.media = MediaBox { width: 300.0, height: 200.0 }
+    s.page_sizes.push(sumi.PageSize { width: 300.0, height: 200.0 })
+    s.page_sizes.push(sumi.PageSize { width: 300.0, height: 200.0 })
+    let first = Vec.new<sumi.PageLink>()
+    first.push(sumi.PageLink { rect: links_rect(10.0, 20.0, 30.0, 40.0), target: sumi.LinkTarget.Page(1u64) })
+    let second = Vec.new<sumi.PageLink>()
+    second.push(sumi.PageLink { rect: links_rect(100.0, 20.0, 30.0, 40.0), target: sumi.LinkTarget.Uri("https://example.com/page1".clone()) })
+    s.link_pages.push(first)
+    s.link_pages.push(second)
+    s.link_loaded.push(true)
+    s.link_loaded.push(true)
+    s
+}
+
+fn links_full_screen() -> Screen {
+    let s = links_screen()
+    let full = Vec.new<sumi.PageLink>()
+    full.push(sumi.PageLink { rect: links_rect(0.0, 0.0, 300.0, 200.0), target: sumi.LinkTarget.Page(1u64) })
+    s.link_pages[0u64] = full
+    s
+}
+
+fn links_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(sel_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(sel_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>"))
+    objs.push(sel_obj("<< /Type /Annot /Subtype /Link /Rect [10 20 40 60] /A << /S /URI /URI (https://example.com/tsuru) >> >>"))
+    sel_pdf(objs)
+}
+
+test "link rects map through rotation and hit test" {
+    let media = MediaBox { width: 200.0, height: 100.0 }
+    let rect = sumi.Rect { x: 10.0, y: 20.0, w: 30.0, h: 40.0 }
+    let r0 = link_rect_display(rect, media, 2.0, 0u32)
+    assert r0.x == 20.0 && r0.y == 80.0 && r0.w == 60.0 && r0.h == 80.0
+    let r1 = link_rect_display(rect, media, 2.0, 1u32)
+    assert r1.x == 40.0 && r1.y == 20.0 && r1.w == 80.0 && r1.h == 60.0
+    let r2 = link_rect_display(rect, media, 2.0, 2u32)
+    assert r2.x == 320.0 && r2.y == 40.0 && r2.w == 60.0 && r2.h == 80.0
+    let r3 = link_rect_display(rect, media, 2.0, 3u32)
+    assert r3.x == 80.0 && r3.y == 320.0 && r3.w == 80.0 && r3.h == 60.0
+    let links = Vec.new<sumi.PageLink>()
+    links.push(sumi.PageLink { rect, target: sumi.LinkTarget.Page(1u64) })
+    assert hit_link(links, media, 2.0, 0u32, 50.0, 120.0) is .Some(0u64)
+    assert hit_link(links, media, 2.0, 0u32, 10.0, 120.0) is .None
+    assert hit_link(links, media, 2.0, 1u32, 80.0, 50.0) is .Some(0u64)
+    assert hit_link(links, media, 2.0, 1u32, 39.0, 50.0) is .None
+    assert hit_link(links, media, 2.0, 2u32, 350.0, 80.0) is .Some(0u64)
+    assert hit_link(links, media, 2.0, 3u32, 120.0, 350.0) is .Some(0u64)
+}
+
+test "ensure_links_for extracts link annotations and caches them" {
+    let s = bare_screen()
+    s.adopt_document("links.pdf", links_doc(), 1u64, PageLabels.empty())
+    s.ensure_links_for(0u64)
+    assert s.link_loaded[0u64]
+    assert s.link_pages[0u64].len() == 1u64
+    let r = s.link_pages[0u64][0u64].rect
+    assert r.x == 10.0 && r.y == 20.0 && r.w == 30.0 && r.h == 40.0
+    match link_target_uri(s.link_pages[0u64][0u64].target) {
+        .Some(url) => assert url == "https://example.com/tsuru",
+        .None => assert false,
+    }
+}
+
+test "hover tracks the link and invalidates only on change" {
+    let s = links_screen()
+    s.update_link_hover(0u64, 25.0, 160.0)
+    match s.link_hover {
+        .Some(hover) => assert hover.page == 0u64 && hover.index == 0u64,
+        .None => assert false,
+    }
+    assert s.take_dirty()
+    s.update_link_hover(0u64, 25.0, 160.0)
+    assert !s.take_dirty()
+    s.update_link_hover(0u64, 100.0, 20.0)
+    assert s.link_hover is .None
+    assert s.take_dirty()
+}
+
+test "moving over and off a link drives hover in the scene" {
+    let s = links_screen()
+    let w = sel_scene(s)
+    let page = sel_page_rect(w)
+    w.input(mut s, ui.Input.Move { x: page.x + 25.0, y: page.y + 160.0 })
+    match s.link_hover {
+        .Some(hover) => assert hover.page == 0u64 && hover.index == 0u64,
+        .None => assert false,
+    }
+    w.input(mut s, ui.Input.Move { x: page.x + 100.0, y: page.y + 20.0 })
+    assert s.link_hover is .None
+}
+
+test "clicking an internal link navigates and enters history" {
+    let s = links_screen()
+    s.restore_reading("doc.pdf")
+    let w = sel_scene(s)
+    let page = sel_page_rect(w)
+    w.input(mut s, ui.Input.Down { x: page.x + 25.0, y: page.y + 160.0 })
+    w.input(mut s, ui.Input.Up { x: page.x + 25.0, y: page.y + 160.0 })
+    assert s.page.index() == 1u32
+    assert s.history.len() == 2u64
+    s.history_back()
+    assert s.page.index() == 0u32
+}
+
+test "clicking an external link requests opening the URL" {
+    let s = links_screen()
+    s.page = PageNo.from_index(1)
+    let w = sel_scene(s)
+    let page = sel_page_rect(w)
+    w.input(mut s, ui.Input.Down { x: page.x + 115.0, y: page.y + 160.0 })
+    w.input(mut s, ui.Input.Up { x: page.x + 115.0, y: page.y + 160.0 })
+    assert s.page.index() == 1u32
+    match s.take_open_url_request() {
+        .Some(url) => assert url == "https://example.com/page1",
+        .None => assert false,
+    }
+    assert s.take_open_url_request() is .None
+}
+
+test "clicking outside a link changes nothing" {
+    let s = links_screen()
+    let w = sel_scene(s)
+    let page = sel_page_rect(w)
+    w.input(mut s, ui.Input.Down { x: page.x + 100.0, y: page.y + 20.0 })
+    w.input(mut s, ui.Input.Up { x: page.x + 100.0, y: page.y + 20.0 })
+    assert s.page.index() == 0u32
+    assert s.open_url_request is .None
+    assert s.selection is .None
+}
+
+test "dragging text inside a link selects it instead of opening the link" {
+    let s = links_full_screen()
+    let w = sel_scene(s)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let chars = ex.chars
+    let (first, last) = sel_visible_bounds(chars)
+    sel_drag_range(mut w, mut s, chars, first, last)
+    assert s.page.index() == 0u32
+    assert s.open_url_request is .None
+    assert s.selection is .Some(_)
+    assert s.selected_text() == "Hello World\nSecond Line"
+}
+
+test "continuous hit test uses the page under the pointer" {
+    let s = links_screen()
+    s.view_mode = ViewMode.Continuous
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.0))
+    s.viewport = Viewport { width: 1000.0, height: 700.0 }
+    s.pages_open = false
+    let media = MediaBox { width: 300.0, height: 200.0 }
+    let factor = s.page_factor(1u64)
+    let r = link_rect_display(sumi.Rect { x: 100.0, y: 20.0, w: 30.0, h: 40.0 }, media, factor, 0u32)
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    assert s.link_hit_index(1u64, x, y) is .Some(0u64)
+    assert s.link_hit_index(0u64, x, y) is .None
+}
+
+test "changing document or tab clears link hover and cache" {
+    let s = links_screen()
+    s.update_link_hover(0u64, 25.0, 160.0)
+    assert s.link_hover is .Some(_)
+    s.adopt_document("next.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
+    assert s.link_hover is .None
+    assert s.link_pages.is_empty() && s.link_loaded.is_empty()
+    let t = links_screen()
+    t.add_tab()
+    t.activate_tab(0u64)
+    let links = Vec.new<sumi.PageLink>()
+    links.push(sumi.PageLink { rect: links_rect(10.0, 20.0, 30.0, 40.0), target: sumi.LinkTarget.Page(1u64) })
+    t.link_pages.push(links)
+    t.link_loaded.push(true)
+    t.update_link_hover(0u64, 25.0, 160.0)
+    assert t.link_hover is .Some(_)
+    t.activate_tab(1u64)
+    assert t.link_hover is .None
+    assert t.link_pages.is_empty() && t.link_loaded.is_empty()
+}

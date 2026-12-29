@@ -698,3 +698,36 @@ int tsuro_native_set_default_reader(void) {
                                 SW_SHOWNORMAL);
     return ((intptr_t)r > 32) ? 4 : -1;
 }
+
+static int open_url_scheme(const unsigned char *url, size_t len, const char *scheme) {
+    size_t n = strlen(scheme);
+    if (len <= n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if (c != (unsigned char)scheme[i]) return 0;
+    }
+    return 1;
+}
+
+static int open_url_scheme_ok(const unsigned char *url, size_t len) {
+    return open_url_scheme(url, len, "http:") ||
+           open_url_scheme(url, len, "https:") ||
+           open_url_scheme(url, len, "mailto:") ||
+           open_url_scheme(url, len, "tel:");
+}
+
+int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
+    if (!url || url_len == 0 || url_len > 2048) return -2;
+    if (!open_url_scheme_ok(url, url_len)) return -2;
+    for (size_t i = 0; i < url_len; i++) {
+        unsigned char c = url[i];
+        if (c < 0x20 || c == 0x7f) return -2;
+    }
+    WCHAR *target = wide_from_utf8(url, url_len);
+    if (!target) return -1;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", target, NULL, NULL, SW_SHOWNORMAL);
+    free(target);
+    if ((intptr_t)r > 32) return 0;
+    return -1;
+}

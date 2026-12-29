@@ -151,3 +151,7 @@ fn pair(hi: u8, lo: u8) -> u8 { nibble(hi) * 16u8 + nibble(lo) }
 fn nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
 }
+
+pub fn rgba_hex(hex: str, alpha: u8) -> sumi.Rgba {
+    sumi.Rgba { r: pair(hex.byte(1u64), hex.byte(2u64)), g: pair(hex.byte(3u64), hex.byte(4u64)), b: pair(hex.byte(5u64), hex.byte(6u64)), a: alpha }
+}
