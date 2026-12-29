@@ -374,10 +374,13 @@ test "dragging across link text selects and does not open the link" {
     let chars = ex.chars
     let first = chars[0u64].rect
     let last = chars[9u64].rect
+    let back = chars[2u64].rect
     let x0 = page.x + first.x + first.w * 0.5
     let y0 = page.y + first.y + first.h * 0.5
     let x1 = page.x + last.x + last.w * 0.5
     let y1 = page.y + last.y + last.h * 0.5
+    let xb = page.x + back.x + back.w * 0.5
+    let yb = page.y + back.y + back.h * 0.5
     w.input(mut s, ui.Input.Down { x: x0, y: y0 })
     w.input(mut s, ui.Input.Move { x: x1, y: y1 })
     assert s.link_hover is .None
@@ -386,9 +389,9 @@ test "dragging across link text selects and does not open the link" {
         .None => assert false,
     }
     // Returning over the link while the drag is still active does not re-light it.
-    w.input(mut s, ui.Input.Move { x: x0, y: y0 })
+    w.input(mut s, ui.Input.Move { x: xb, y: yb })
     assert s.link_hover is .None
-    w.input(mut s, ui.Input.Up { x: x0, y: y0 })
+    w.input(mut s, ui.Input.Up { x: xb, y: yb })
     assert s.take_link_url_request() is .None
     assert s.selected_text() != ""
     // After release, hovering works again.
