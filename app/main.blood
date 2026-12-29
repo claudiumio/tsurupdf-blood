@@ -432,7 +432,7 @@ fn service_session(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
-fn unique_export_target(path: str) needs { std.sys.Fs } {
+fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
     let out = path.clone()
     let _ = loop (n: u64 = 1u64) {
         let taken = try { std.sys.Fs.exists(out)? } catch { _ => false }
