@@ -289,7 +289,7 @@ pub fn Screen.finish_link_release(mut s: Screen) {
         .Some(cached) => {
             if cached.index().to_u64() != p.page { return }
         },
-        .None => return,
+        .None => { return },
     }
     if p.index >= s.link_cache.len() { return }
     let still = match s.link_index_at(p.page, p.release_x, p.release_y) {
