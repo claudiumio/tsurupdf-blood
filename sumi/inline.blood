@@ -336,11 +336,17 @@ fn inline_expected_len(entries: [(Token, Token)]) -> Option<u64> {
 
 // Size cap for one EI candidate probe: when the expected sample count is
 // known, a payload that expands far beyond it cannot be the image anyway.
-fn inline_probe_limit(expected: Option<u64>, limit: u64) -> u64 {
+// DCT decodes grayscale JPEGs to three RGB bytes per pixel, so its cap counts
+// the decoder output layout instead of the stored sample size.
+fn inline_probe_limit(entries: [(Token, Token)], expected: Option<u64>, limit: u64) -> u64 {
     match expected {
         .Some(need) => {
-            if need > limit || need > limit / 2u64 { return limit }
-            let cap = need * 2u64 + 4096u64
+            let decoded = need
+            if inline_uses_dct(entries) {
+                decoded = if need > limit / 3u64 { limit } else { need * 3u64 }
+            }
+            if decoded > limit || decoded > limit / 2u64 { return limit }
+            let cap = decoded * 2u64 + 4096u64
             if cap < limit { cap } else { limit }
         },
         .None => limit,
@@ -350,7 +356,7 @@ fn inline_probe_limit(expected: Option<u64>, limit: u64) -> u64 {
 fn inline_candidate_ok(
     entries: [(Token, Token)], raw: [u8], expected: Option<u64>, limit: u64,
 ) -> bool {
-    let probe = inline_probe_limit(expected, limit)
+    let probe = inline_probe_limit(entries, expected, limit)
     let ok = try {
         let decoded = inline_decode(entries, raw, probe)?
         match expected {
@@ -414,22 +420,25 @@ fn parse_inline_image(data: [u8], p0: u64, limit: u64) -> Option<InlineImage> {
         }
         let (key_opt, kp) = value_at(data, q)
         let .Some(key_tok) = key_opt else { break 0u64 }
+        let key_name_opt: Option<str> = match key_tok {
+            .Name(nm) => Option.Some(nm),
+            _ => Option.None,
+        }
+        // A non-name key means this BI is malformed, not a dictionary: stop
+        // here so repeated BI markers cost a constant amount each instead of
+        // rescanning the rest of the stream at every marker.
+        let .Some(key_name) = key_name_opt else { break 0u64 }
         let (val_opt, vp) = value_at(data, kp)
         let .Some(val) = val_opt else { break 0u64 }
-        match key_tok {
-            .Name(name) => {
-                let k = inline_key(name)
-                let v = if k == "Filter" {
-                    inline_norm_filter(move val)
-                } else if k == "ColorSpace" {
-                    inline_norm_colorspace(move val)
-                } else {
-                    val
-                }
-                entries.push((Token.Name(k), v))
-            },
-            _ => {}
+        let k = inline_key(key_name)
+        let v = if k == "Filter" {
+            inline_norm_filter(move val)
+        } else if k == "ColorSpace" {
+            inline_norm_colorspace(move val)
+        } else {
+            val
         }
+        entries.push((Token.Name(k), v))
         continue(vp)
     }
     if after_id == 0u64 { return .None }

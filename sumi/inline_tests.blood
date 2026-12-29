@@ -326,14 +326,14 @@ test "fixed length inline images need EI at the sample end to accept the slice" 
     assert toks.len() == 11u64
     match toks[0] {
         .InlineImage(img) => {
-            assert img.data.len() == 1u64 && img.data[0] == 0x41u8
+            assert img.data.len() == 0u64
         }
         _ => assert false
     }
     assert toks[1] == Token.Int(1)
     assert toks[2] == Token.Int(0)
     assert toks[3] == Token.Int(0)
-    assert toks[4] == Token.Name("rg")
+    assert toks[4] == Token.Op("rg")
     assert toks[9] == Token.Op("re")
     assert toks[10] == Token.Op("f")
 }
@@ -395,4 +395,54 @@ test "inline image geometry clamps oversized real numbers" {
         _ => assert false
     }
     assert toks[1] == Token.Op("q")
+}
+
+// 128x128 grayscale JPEG (16384 pixels) whose COM segment holds " EI "
+// before the scan data. dct_decode returns three RGB bytes per pixel
+// (49152 decoded bytes), more than the 16384 stored samples the geometry
+// predicts, so the probe cap has to count the decoder output layout.
+const IL_GRAY_JPEG_HEX: str = "ffd8ffe000104a46494600010100000100010000fffe000620454920ffdb0043000d090a0b0a080d0b0a0b0e0e0d0f13201513121213271c1e17202e2931302e292d2c333a4a3e333646372c2d405741464c4e525352323e5a615a50604a51524fffc0000b080080008001011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00e828a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28affd9"
+
+test "inline DCT grayscale JPEG larger than 4096 pixels keeps its data" {
+    let jpg = dct_hex_bytes(IL_GRAY_JPEG_HEX)?
+    let stream = il_stream("BI /W 128 /H 128 /BPC 8 /CS /G /F /DCT ID ", jpg.view_of(), " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == jpg.len()
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 200_000u64)?
+            assert samples.len() == 49152u64
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+test "malformed inline dictionary stops at a non-name key" {
+    let stream = std.bytes.of_str("BI (junk) /W 2 /H 1 /BPC 8 /CS /G ID A EI Tj")
+    let toks = parse_tokens(stream.view_of())
+    assert toks[0] == Token.Op("BI")
+    match toks[1] {
+        .Str(s) => assert std.text.from_utf8_lossy(s.view_of()) == "junk",
+        _ => assert false
+    }
+    assert toks[toks.len() - 1u64] == Token.Op("Tj")
+    for t in toks {
+        match t {
+            .InlineImage(_) => assert false,
+            _ => {}
+        }
+    }
+}
+
+test "repeated BI markers without ID parse linearly" {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..20000u64 { out.push_str("BI ") }
+    out.push_str("Tj")
+    let toks = parse_tokens(out.view_of())
+    assert toks.len() == 20001u64
+    assert toks[0] == Token.Op("BI")
+    assert toks[19999] == Token.Op("BI")
+    assert toks[20000] == Token.Op("Tj")
 }
