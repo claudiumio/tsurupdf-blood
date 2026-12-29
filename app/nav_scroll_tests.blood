@@ -60,3 +60,65 @@ test "other scroll re-anchoring actions after wheel zoom also drop the stale tar
     assert s2.take_navigation_scroll() is .Some(0u64)
     assert s2.zoom_scroll_target is .None
 }
+
+/// One loop pass in the order main.blood uses: apply the pending scroll step,
+/// paint/layout the scene, then apply the pending zoom scroll after presenting.
+fn nav_loop_pass(mut w: ui.Scene<Msg>, mut s: Screen) -> bool {
+    let window = s.viewport
+    s.apply_pending_scroll(mut w, window, true)
+    w.invalidate()
+    app_step(mut w, s)
+    let moved = scroll_zoom_to_target(mut w, mut s)
+    if moved { app_step(mut w, s) }
+    moved
+}
+
+test "loop pass lands on the jumped page after a wheel zoom" {
+    let s = cont_screen()
+    let w = ui.Scene.open<Msg>(128u64, 1000.0, 700.0)
+    app_step(mut w, s)
+    let stage = stage_scroll_id()
+    assert w.rect_of(stage) is .Some(_)
+    s.scroll_top = 0.0
+    // Ctrl+wheel zooms (dy -20 is a small zoom-in that still fits both layouts)...
+    assert s.apply_wheel_zoom(-20.0, 350.0, 0u64)
+    assert s.zoom_scroll_target is .Some(_)
+    // ...and Home/End, the pager or the outline jumps in the same event batch.
+    s.go_page(PageNo.from_index(1))
+    assert !nav_loop_pass(mut w, mut s)
+    let expected = continuous_scroll_target(s.page_layouts(), 1u64)
+    assert expected > 0.0
+    assert s.zoom_scroll_target is .None
+    assert (ui.Scene.scroll_of(w, stage) - expected).abs() < 0.5
+}
+
+test "loop pass applies a later wheel zoom after navigating" {
+    let s = cont_screen()
+    let w = ui.Scene.open<Msg>(128u64, 1000.0, 700.0)
+    app_step(mut w, s)
+    let stage = stage_scroll_id()
+    s.go_page(PageNo.from_index(1))
+    assert !nav_loop_pass(mut w, mut s)
+    let page_one = continuous_scroll_target(s.page_layouts(), 1u64)
+    assert (ui.Scene.scroll_of(w, stage) - page_one).abs() < 0.5
+    let .Some(plan) = s.wheel_zoom_plan(-20.0, 300.0, 1u64) else {
+        assert false
+        return
+    }
+    assert s.apply_wheel_zoom(-20.0, 300.0, 1u64)
+    assert nav_loop_pass(mut w, mut s)
+    assert (ui.Scene.scroll_of(w, stage) - plan.scroll).abs() < 0.5
+}
+
+test "loop pass keeps the page jump when navigation precedes the wheel zoom" {
+    let s = cont_screen()
+    let w = ui.Scene.open<Msg>(128u64, 1000.0, 700.0)
+    app_step(mut w, s)
+    let stage = stage_scroll_id()
+    s.scroll_top = 0.0
+    s.go_page(PageNo.from_index(1))
+    assert s.apply_wheel_zoom(-20.0, 350.0, 0u64)
+    assert !nav_loop_pass(mut w, mut s)
+    let expected = continuous_scroll_target(s.page_layouts(), 1u64)
+    assert (ui.Scene.scroll_of(w, stage) - expected).abs() < 0.5
+}
