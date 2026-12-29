@@ -609,6 +609,7 @@ pub fn Screen.sync_continuous(mut s: Screen, scroll_top: f32, viewport: Viewport
     let page = continuous_page_at(layouts, top, area.height)
     let current = s.page.index().to_u64()
     let moved = (s.scroll_top - top).abs() > 0.5
+    if moved && s.link_press is .Some(_) { s.link_press = .None }
     s.scroll_top = top
     s.factor = layouts[std.num.min(page, layouts.len() - 1u64)].factor
     if page != current {

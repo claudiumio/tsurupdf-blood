@@ -244,6 +244,18 @@ pub fn Screen.release_link_press(mut s: Screen, page: u64, x: f32, y: f32) {
     }
 }
 
+/// Records the stage scroll offset seen by the main loop. When the content
+/// scrolled while a link press is pending (wheel or trackpad between press and
+/// release), the press is cancelled: the ui moves a scroll container at paint
+/// time, so the pointer coordinates of a later Up still refer to the old page
+/// position and cannot be trusted to re-check the link.
+pub fn Screen.note_stage_scroll(mut s: Screen, top: f32) {
+    if (top - s.scroll_top).abs() > 0.5 && s.link_press is .Some(_) {
+        s.link_press = .None
+    }
+    s.scroll_top = top
+}
+
 /// Consumes the URI queued by the last activated link, if any.
 pub fn Screen.take_link_url_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.link_url_request, .None)

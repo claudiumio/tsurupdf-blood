@@ -123,7 +123,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
                 screen.sync_continuous(top, window)
             }
             if screen.view_mode is ViewMode.Single && layout_stable && screen.zoom_scroll_target is .None {
-                screen.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
+                screen.note_stage_scroll(ui.Scene.scroll_of(scene, stage_scroll_id()))
             }
         }
         follow_list_selection(mut scene, mut screen)

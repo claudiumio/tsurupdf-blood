@@ -434,7 +434,28 @@ test "scrolling between a link press and release does not open the link" {
     })
     let top1 = ui.Scene.scroll_of(w, scroll_id)
     assert top1 > top0 + 50.0
+    // The main loop records the stage scroll each pass; the scroll cancels the
+    // pending link press (the ui scrolls at paint time, so the pointer
+    // coordinates relative to the page frame are still the pre-scroll ones).
+    s.note_stage_scroll(top1)
+    assert !s.link_press_active()
     w.input(mut s, ui.Input.Up { x, y })
     assert s.take_link_url_request() is .None
+}
+
+test "a stage scroll cancels a pending link press" {
+    let s = link_screen()
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    assert s.link_press_active()
+    // A sub-half-point change is not a scroll.
+    s.note_stage_scroll(0.2)
+    assert s.link_press_active()
+    assert s.scroll_top == 0.2
+    // A real scroll cancels the press and still records the offset.
+    s.note_stage_scroll(120.0)
     assert !s.link_press_active()
+    assert s.scroll_top == 120.0
+    // Without a press the offset is still tracked.
+    s.note_stage_scroll(30.0)
+    assert s.scroll_top == 30.0
 }
