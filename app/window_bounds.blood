@@ -34,7 +34,8 @@ pub fn parse_window_bounds(text: str) -> Option<WindowBounds> {
     for line in text.lines() {
         let item = line.trim()
         if !item.starts_with("window=") { continue }
-        let fields = item[7u64..item.len()].split(",")
+        let raw_fields = item[7u64..item.len()].clone()
+        let fields = raw_fields.split(",")
         if fields.len() != 2u64 && fields.len() != 4u64 { continue }
         let .Some(w) = parse_bounds_float(fields[0u64]) else { continue }
         let .Some(h) = parse_bounds_float(fields[1u64]) else { continue }

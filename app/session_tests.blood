@@ -68,6 +68,7 @@ test "screen session body stores paths only, skips blank tabs and remembers chan
     s.filename = "b.pdf".clone()
     s.path = "/docs/b.pdf".clone()
     s.pages = 2u64
+    s.remember_session()
     assert s.session_body() == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n"
     match s.take_session_request() {
         .Some(text) => assert text == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\n",
