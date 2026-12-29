@@ -39,20 +39,23 @@ fn pr_flatten_rgb(move canvas: Canvas) -> Vec<u8> {
     for p in 0..n {
         let i = p * 4u64
         let d = p * 3u64
+        let r = buf[i]
+        let g = buf[i + 1u64]
+        let b = buf[i + 2u64]
         let a = buf[i + 3u64].to_u32()
         if a == 255u32 {
-            buf[d] = buf[i]
-            buf[d + 1u64] = buf[i + 1u64]
-            buf[d + 2u64] = buf[i + 2u64]
+            buf[d] = r
+            buf[d + 1u64] = g
+            buf[d + 2u64] = b
         } else if a == 0u32 {
             buf[d] = 255u8
             buf[d + 1u64] = 255u8
             buf[d + 2u64] = 255u8
         } else {
             let inv = 255u32 - a
-            buf[d] = ((buf[i].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
-            buf[d + 1u64] = ((buf[i + 1u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
-            buf[d + 2u64] = ((buf[i + 2u64].to_u32() * a + 255u32 * inv) / 255u32).to_u8()
+            buf[d] = ((r.to_u32() * a + 255u32 * inv) / 255u32).to_u8()
+            buf[d + 1u64] = ((g.to_u32() * a + 255u32 * inv) / 255u32).to_u8()
+            buf[d + 2u64] = ((b.to_u32() * a + 255u32 * inv) / 255u32).to_u8()
         }
     }
     buf.truncate(n * 3u64)
