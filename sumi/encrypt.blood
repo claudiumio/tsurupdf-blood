@@ -1140,6 +1140,7 @@ fn enc_load_xstream(
                 let idx = first + i
                 if entries[idx].kind == 0u8 {
                     if f1 == 1u64 {
+                        if f2 >= data.len() || f2 > 0xFFFF_FFFFu64 { fail .InvalidXref { at: off } }
                         let g = if f3 > 65535u64 { 65535u64 } else { f3 }
                         entries[idx] = EncXE { kind: 2u8, off: f2, field: g.to_u32() }
                     } else if f1 == 2u64 {
