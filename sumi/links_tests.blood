@@ -1,0 +1,244 @@
+namespace sumi
+
+fn lt_obj(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn lt_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1000000000u64
+    let v = off
+    for _ in 0..10 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn lt_pdf(objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        lt_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Two pages; page 0 carries URI, direct-array, legacy /Dests, name-tree,
+/// indirect action, GoTo, invalid-rect, GoToR and self-kid annotations.
+fn lt_doc() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R /Dests 14 0 R /Names 16 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [110 40 10 20] /A << /S /URI /URI (https://example.com/a) >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [0 0 50 20] /Dest [4 0 R /XYZ 0 0 null] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [0 30 50 50] /Dest (legado) >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [0 60 50 80] /A 13 0 R >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [1 2 3] /A << /S /URI /URI (https://invalid.example) >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [100 60 150 80] /A << /S /GoTo /D [3 0 R /Fit] >> >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [200 0 250 20] /Kids [11 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect [200 30 250 50] /A << /S /GoToR /F (other.pdf) /D [0 /Fit] >> >>"))
+    objs.push(lt_obj("<< /S /GoTo /D (arvore) >>"))
+    objs.push(lt_obj("<< /legado [4 0 R /Fit] >>"))
+    objs.push(lt_obj("<< /Names [(arvore) [3 0 R /XYZ 0 0 0]] >>"))
+    objs.push(lt_obj("<< /Dests 15 0 R >>"))
+    lt_pdf(objs)
+}
+
+test "page links return URI and internal destinations" {
+    let doc = lt_doc()
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 5u64
+    assert links[0].rect.x == 10.0 && links[0].rect.y == 20.0
+    assert links[0].rect.w == 100.0 && links[0].rect.h == 20.0
+    match links[0].target {
+        .Uri(u) => assert u == "https://example.com/a",
+        _ => assert false
+    }
+    match links[1].target {
+        .Page(p) => assert p == 1u64,
+        _ => assert false
+    }
+    assert links[1].rect.x == 0.0 && links[1].rect.y == 0.0
+    match links[2].target {
+        .Page(p) => assert p == 1u64,
+        _ => assert false
+    }
+    match links[3].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    match links[4].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    assert links[4].rect.x == 100.0 && links[4].rect.w == 50.0
+}
+
+test "page without links is empty, out of range and broken files fail" {
+    let doc = lt_doc()
+    assert page_links(doc.view_of(), 1u64)?.is_empty()
+    let broken = try {
+        let _ = page_links("not a pdf", 0u64)?
+        true
+    } catch { _ => false }
+    assert !broken
+    let out_of_range = try {
+        let _ = page_links(doc.view_of(), 2u64)?
+        true
+    } catch { _ => false }
+    assert !out_of_range
+}
+
+test "link annotations under Kids inherit rect, subtype and destination" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [10 100 60 120] /Dest [3 0 R /Fit] /Kids [5 0 R 6 0 R] >>"))
+    objs.push(lt_obj("<< /Rect [70 100 120 120] >>"))
+    objs.push(lt_obj("<< /Rect [130 100 180 120] /A << /S /URI /URI (https://kid.example) >> >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 3u64
+    match links[0].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    assert links[0].rect.x == 10.0 && links[0].rect.w == 50.0
+    match links[1].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+    assert links[1].rect.x == 70.0 && links[1].rect.w == 50.0
+    match links[2].target {
+        .Uri(u) => assert u == "https://kid.example",
+        _ => assert false
+    }
+    assert links[2].rect.x == 130.0 && links[2].rect.w == 50.0
+}
+
+test "link annotations inherited from an ancestor pages node are found" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [6 0 R] /Count 2 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 200] >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 200] >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://inherited.example) >> >>"))
+    objs.push(lt_obj("<< /Type /Pages /Parent 2 0 R /Kids [3 0 R 4 0 R] /Count 2 /Annots [5 0 R] >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 1u64
+    match links[0].target {
+        .Uri(u) => assert u == "https://inherited.example",
+        _ => assert false
+    }
+    assert links[0].rect.w == 10.0 && links[0].rect.h == 10.0
+}
+
+test "link rectangles, actions and destinations may be indirect references" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>"))
+    objs.push(lt_obj("<< /Type /Annot /Subtype /Link /Rect 5 0 R /A 6 0 R >>"))
+    objs.push(lt_obj("[10 10 30 30]"))
+    objs.push(lt_obj("<< /S /GoTo /D 7 0 R >>"))
+    objs.push(lt_obj("[3 0 R /Fit]"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 1u64
+    assert links[0].rect.x == 10.0 && links[0].rect.y == 10.0
+    assert links[0].rect.w == 20.0 && links[0].rect.h == 20.0
+    match links[0].target {
+        .Page(p) => assert p == 0u64,
+        _ => assert false
+    }
+}
+
+test "malformed child rect is skipped instead of inheriting the parent rect" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [10 10 60 30] /Dest [3 0 R /Fit] /Kids [5 0 R 6 0 R] >>"))
+    objs.push(lt_obj("<< /Rect [1 2 3] >>"))
+    objs.push(lt_obj("<< /Rect [70 10 120 30] >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 2u64
+    assert links[0].rect.x == 10.0 && links[0].rect.w == 50.0
+    assert links[1].rect.x == 70.0 && links[1].rect.w == 50.0
+}
+
+test "link URI targets keep only navigable schemes" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (javascript:alert(1)) >> >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI (file:///etc/passwd) >> >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 40 10 50] /A << /S /URI /URI (HTTPS://Example.com/x) >> >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 60 10 70] /A << /S /URI /URI (mailto:a@example.com) >> >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 80 10 90] /A << /S /URI /URI (tel:+5511999999999) >> >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 100 10 110] /A << /S /URI /URI (data:text/html,x) >> >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.len() == 3u64
+    match links[0].target {
+        .Uri(u) => assert u == "HTTPS://Example.com/x",
+        _ => assert false
+    }
+    match links[1].target {
+        .Uri(u) => assert u == "mailto:a@example.com",
+        _ => assert false
+    }
+    match links[2].target {
+        .Uri(u) => assert u == "tel:+5511999999999",
+        _ => assert false
+    }
+}
+
+test "skipped annotations and repeated kids count against the page visit budget" {
+    // One parent whose /Kids lists the same empty leaf 8300 times: every visit
+    // spends budget even though the leaf emits nothing, so the valid link after
+    // the parent is never reached.
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(lt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(lt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(lt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >>"))
+    objs.push(lt_obj("<< /Kids 5 0 R >>"))
+    let kids = std.bytes.Bytes.new()
+    kids.push_str("[")
+    for _ in 0..8300u64 { kids.push_str("6 0 R ") }
+    kids.push_str("]")
+    objs.push(kids.into_vec())
+    objs.push(lt_obj("<< >>"))
+    objs.push(lt_obj("<< /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://late.example) >> >>"))
+    let doc = lt_pdf(objs)
+    let links = page_links(doc.view_of(), 0u64)?
+    assert links.is_empty()
+}

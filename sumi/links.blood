@@ -1,0 +1,271 @@
+namespace sumi
+
+// Link annotations (/Subtype /Link, ISO 32000-1 12.5.6.5) per page. The
+// rectangle is normalised in PDF user space, like Annotation.rect. Internal
+// destinations (/Dest or /A /GoTo /D) resolve direct arrays and names through
+// the same /Dests and /Names tree as the outline. /GoToR, /Launch, /Named,
+// JavaScript and other actions are ignored, and a malformed rectangle or
+// target only drops that annotation. URI targets keep only the http, https,
+// mailto and tel schemes so the app never opens an attacker-chosen scheme.
+// A page-wide visit budget bounds the work on hostile /Kids graphs.
+
+@derive(Eq)
+pub enum LinkTarget {
+    Page(u64)
+    Uri(str)
+}
+
+pub struct PageLink {
+    pub rect: Rect,
+    pub target: LinkTarget,
+}
+
+const LK_MAX_LINKS: u64 = 4096u64
+const LK_MAX_KID_DEPTH: u64 = 4u64
+const LK_MAX_DEST_DEPTH: u64 = 4u64
+// Total annotation visits per page, including annotations that emit nothing
+// and every /Kids entry visited, so hostile /Kids graphs stay bounded.
+const LK_MAX_VISITS: u64 = 4096u64
+
+fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
+    for s in seen {
+        if s == id { return true }
+    }
+    seen.push(id)
+    false
+}
+
+fn lk_scheme_is(uri: str, scheme: str) -> bool {
+    let sl = scheme.len()
+    if uri.len() <= sl { return false }
+    if uri.byte(sl) != ':' { return false }
+    for i in 0..sl {
+        let b = uri.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if lower != scheme.byte(i) { return false }
+    }
+    true
+}
+
+// Only navigable schemes reach the app: http, https, mailto and tel.
+fn lk_uri_allowed(uri: str) -> bool {
+    if lk_scheme_is(uri, "http") { return true }
+    if lk_scheme_is(uri, "https") { return true }
+    if lk_scheme_is(uri, "mailto") { return true }
+    lk_scheme_is(uri, "tel")
+}
+
+// Resolves a destination object to a 0-based page index: an array whose first
+// element is a page reference or number, a named destination, or a
+// destination dictionary with /D.
+fn lk_dest_page(
+    data: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, names: Vec<(str, pdf.ObjId)>,
+    page_nums: Vec<u32>, page_count: u64, depth: u64,
+) -> Option<u64> fails { pdf.Error } {
+    if depth > LK_MAX_DEST_DEPTH { return .None }
+    let dest = pdf.resolve_obj(data, mut doc, raw)?
+    match pdf.arena_get(doc.arena, dest) {
+        .Array { .. } => ol_array_dest(data, mut doc, dest, page_nums, page_count)?,
+        .Str(sp) | .Name(sp) => {
+            let name = pdf_span_text(data, doc, sp)
+            for entry in names {
+                if entry.0 == name {
+                    return lk_dest_page(data, mut doc, entry.1, names, page_nums, page_count, depth + 1u64)?
+                }
+            }
+            .None
+        },
+        .Dict { .. } => {
+            match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dest, "D") {
+                .Some(d) => lk_dest_page(data, mut doc, d, names, page_nums, page_count, depth + 1u64)?,
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+fn lk_target(
+    data: [u8], mut doc: pdf.Doc, dest: Option<pdf.ObjId>, action: Option<pdf.ObjId>,
+    names: Vec<(str, pdf.ObjId)>, page_nums: Vec<u32>, page_count: u64,
+) -> Option<LinkTarget> fails { pdf.Error } {
+    if dest is .Some(raw) {
+        let page = lk_dest_page(data, mut doc, raw, names, page_nums, page_count, 0u64)?
+        if page is .Some(p) {
+            if p < page_count { return .Some(LinkTarget.Page(p)) }
+        }
+        return .None
+    }
+    let .Some(a_raw) = action else { return .None }
+    let act = pdf.resolve_obj(data, mut doc, a_raw)?
+    let is_dict = match pdf.arena_get(doc.arena, act) {
+        .Dict { .. } => true,
+        _ => false,
+    }
+    if !is_dict { return .None }
+    let kind_opt = dict_name(data, mut doc, act, "S")?
+    let .Some(kind) = kind_opt else { return .None }
+    if kind == "GoTo" {
+        let d_opt = ol_key(data, doc, act, "D")
+        let .Some(d_raw) = d_opt else { return .None }
+        let page = lk_dest_page(data, mut doc, d_raw, names, page_nums, page_count, 0u64)?
+        if page is .Some(p) {
+            if p < page_count { return .Some(LinkTarget.Page(p)) }
+        }
+        return .None
+    }
+    if kind == "URI" {
+        let u_opt = ol_key(data, doc, act, "URI")
+        let .Some(u_raw) = u_opt else { return .None }
+        let u = pdf.resolve_obj(data, mut doc, u_raw)?
+        match pdf.arena_get(doc.arena, u) {
+            .Str(sp) | .Name(sp) => {
+                let uri = pdf_span_text(data, doc, sp)
+                if !uri.is_empty() && lk_uri_allowed(uri) { return .Some(LinkTarget.Uri(uri)) }
+            },
+            _ => {}
+        }
+    }
+    .None
+}
+
+// Walks one annotation and its /Kids. Returns the remaining visit budget.
+// Children inherit /Rect, /Subtype, /Dest and /A only for fields they omit:
+// a malformed own field is never replaced by the parent's value, and an own
+// /Dest or /A replaces both inherited target fields.
+fn lk_walk(
+    data: [u8], mut doc: pdf.Doc, item: pdf.ObjId,
+    inherit_rect: Option<Rect>, inherit_link: bool,
+    inherit_dest: Option<pdf.ObjId>, inherit_action: Option<pdf.ObjId>,
+    names: Vec<(str, pdf.ObjId)>, page_nums: Vec<u32>, page_count: u64,
+    depth: u64, mut seen: Vec<pdf.ObjId>, budget: u64, mut out: Vec<PageLink>,
+) -> u64 fails { pdf.Error } {
+    if depth > LK_MAX_KID_DEPTH || budget == 0u64 || out.len() >= LK_MAX_LINKS { return budget }
+    let left = budget - 1u64
+    let rid = pdf.resolve_obj(data, mut doc, item)?
+    match pdf.arena_get(doc.arena, rid) {
+        .Dict { .. } => {},
+        _ => return left,
+    }
+    if lk_seen(mut seen, rid) { return left }
+    let rect_opt: Option<Rect> = inherit_rect
+    if ol_key(data, doc, rid, "Rect") is .Some(_) {
+        rect_opt = an_dict_rect(data, mut doc, rid, "Rect")?
+    }
+    let is_link = inherit_link
+    if ol_key(data, doc, rid, "Subtype") is .Some(_) {
+        let sub_opt = an_dict_text(data, mut doc, rid, "Subtype")?
+        is_link = false
+        if sub_opt is .Some(sub) {
+            is_link = sub == "Link"
+        }
+    }
+    let dest_opt: Option<pdf.ObjId> = inherit_dest
+    let action_opt: Option<pdf.ObjId> = inherit_action
+    if ol_key(data, doc, rid, "Dest") is .Some(d) {
+        dest_opt = Option.Some(d)
+        action_opt = Option.None
+    } else {
+        if ol_key(data, doc, rid, "A") is .Some(a) {
+            action_opt = Option.Some(a)
+            dest_opt = Option.None
+        }
+    }
+    if is_link && out.len() < LK_MAX_LINKS {
+        if rect_opt is .Some(rect) {
+            let target_opt = lk_target(data, mut doc, dest_opt, action_opt, names, page_nums, page_count)?
+            if target_opt is .Some(target) {
+                out.push(PageLink { rect, target })
+            }
+        }
+    }
+    // Some producers nest annotations under /Kids; children inherit the
+    // parent's /Rect, /Subtype, /Dest and /A when they omit their own.
+    if depth < LK_MAX_KID_DEPTH && out.len() < LK_MAX_LINKS && left > 0u64 {
+        let kids_opt = ol_key(data, doc, rid, "Kids")
+        if kids_opt is .Some(kids_raw) {
+            let kids = pdf.resolve_obj(data, mut doc, kids_raw)?
+            match pdf.arena_get(doc.arena, kids) {
+                .Array { start, len } => {
+                    let s = start.to_u64()
+                    let k_n = len.to_u64()
+                    let total = doc.arena.items().len()
+                    if s <= total && k_n <= total - s {
+                        let cap = if k_n > LK_MAX_LINKS { LK_MAX_LINKS } else { k_n }
+                        let b = left
+                        for k in 0..cap {
+                            if b > 0u64 {
+                                let kid = doc.arena.items()[s + k]
+                                let before = b
+                                b = try {
+                                    let next_budget = lk_walk(
+                                        data, mut doc, kid, rect_opt, is_link, dest_opt, action_opt,
+                                        names, page_nums, page_count, depth + 1u64, mut seen, before, mut out,
+                                    )?
+                                    next_budget
+                                } catch { _ => before }
+                            }
+                        }
+                        return b
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    left
+}
+
+fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
+    let out = Vec.new<PageLink>()
+    let page = an_find_page(data, mut doc, page_index)?
+    let page_id = pdf.get_obj(data, mut doc, page.obj_num)?
+    let annots_raw = an_find_annots(data, mut doc, page_id)?
+    let .Some(annots_id) = annots_raw else { return out }
+    let rid = pdf.resolve_obj(data, mut doc, annots_id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, rid) else { return out }
+    let s = start.to_u64()
+    let n = len.to_u64()
+    let total = doc.arena.items().len()
+    if s > total || n > total - s { return out }
+
+    let pages = pdf.collect_pages(data, mut doc)?
+    let page_count = pages.len()
+    let page_nums: Vec<u32> = []
+    for p in pages { page_nums.push(p.obj_num) }
+
+    let names: Vec<(str, pdf.ObjId)> = []
+    match doc.root_ref {
+        .Some((root_num, _gen)) => {
+            let root_id = pdf.get_obj(data, mut doc, root_num)?
+            let root = pdf.resolve_obj(data, mut doc, root_id)?
+            ol_collect_names(data, mut doc, root, mut names)?
+        },
+        .None => {}
+    }
+
+    let seen: Vec<pdf.ObjId> = []
+    let no_rect: Option<Rect> = .None
+    let no_ref: Option<pdf.ObjId> = .None
+    let count = if n > LK_MAX_LINKS { LK_MAX_LINKS } else { n }
+    let budget = LK_MAX_VISITS
+    for i in 0..count {
+        if budget > 0u64 {
+            let item = doc.arena.items()[s + i]
+            let before = budget
+            budget = try {
+                let left = lk_walk(
+                    data, mut doc, item, no_rect, false, no_ref, no_ref,
+                    names, page_nums, page_count, 0u64, mut seen, before, mut out,
+                )?
+                left
+            } catch { _ => before }
+        }
+    }
+    out
+}
+
+pub fn page_links(data: [u8], page_index: u64) -> Vec<PageLink> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    lk_page(data, mut doc, page_index)?
+}
