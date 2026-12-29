@@ -25,7 +25,7 @@ const LK_MAX_KID_DEPTH: u64 = 4u64
 const LK_MAX_DEST_DEPTH: u64 = 4u64
 // Total annotation visits per page, including annotations that emit nothing
 // and every /Kids entry visited, so hostile /Kids graphs stay bounded.
-const LK_MAX_VISITS: u64 = 8192u64
+const LK_MAX_VISITS: u64 = 4096u64
 
 fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
     for s in seen {
