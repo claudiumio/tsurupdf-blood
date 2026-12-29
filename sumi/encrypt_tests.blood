@@ -242,10 +242,17 @@ fn enc_t_title(data: [u8]) -> str fails { pdf.Error } {
     }
 }
 
+fn enc_t_unlock_ok(doc: [u8], pw: str) -> Vec<u8> fails { pdf.Error } {
+    try { unlock(doc, pw)? } catch {
+        UnlockError.Invalid { error } => fail error,
+        _ => fail .Unsupported { what: "unlock failed" },
+    }
+}
+
 fn enc_t_works(kind: u64, pw: str) -> bool {
     try {
         let doc = enc_t_build(kind, pw)
-        let plain = unlock(doc.view_of(), pw)?
+        let plain = enc_t_unlock_ok(doc.view_of(), pw)?
         let text = extract_text(plain.view_of(), 0u64)?
         let links = page_links(plain.view_of(), 0u64)?
         let links_ok = if links.len() == 1u64 {
@@ -309,7 +316,7 @@ test "non-empty user password returns NeedsPassword until the right password is 
     let doc = enc_t_build(2u64, "segredo")
     assert enc_t_unlock_msg(doc, "") == "needs"
     assert enc_t_unlock_msg(doc, "errada") == "invalid"
-    let plain = unlock(doc.view_of(), "segredo")?
+    let plain = enc_t_unlock_ok(doc.view_of(), "segredo")?
     assert extract_text(plain.view_of(), 0u64)?.text == "Hi"
     let count_err = try {
         let _ = page_count(doc.view_of())?
