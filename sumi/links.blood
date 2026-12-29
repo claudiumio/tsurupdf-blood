@@ -196,13 +196,14 @@ fn lk_walk(
                         for k in 0..cap {
                             if b > 0u64 {
                                 let kid = doc.arena.items()[s + k]
+                                let before = b
                                 b = try {
                                     let next_budget = lk_walk(
                                         data, mut doc, kid, rect_opt, is_link, dest_opt, action_opt,
-                                        names, page_nums, page_count, depth + 1u64, mut seen, b, mut out,
+                                        names, page_nums, page_count, depth + 1u64, mut seen, before, mut out,
                                     )?
                                     next_budget
-                                } catch { _ => b }
+                                } catch { _ => before }
                             }
                         }
                         return b
@@ -251,13 +252,14 @@ fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails
     for i in 0..count {
         if budget > 0u64 {
             let item = doc.arena.items()[s + i]
+            let before = budget
             budget = try {
                 let left = lk_walk(
                     data, mut doc, item, no_rect, false, no_ref, no_ref,
-                    names, page_nums, page_count, 0u64, mut seen, budget, mut out,
+                    names, page_nums, page_count, 0u64, mut seen, before, mut out,
                 )?
                 left
-            } catch { _ => budget }
+            } catch { _ => before }
         }
     }
     out
