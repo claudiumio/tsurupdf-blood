@@ -87,3 +87,23 @@ test "screen session body stores paths only, skips blank tabs and remembers chan
         .None => assert false,
     }
 }
+
+test "session body keeps the stored position when the active path repeats" {
+    let s = sel_screen()
+    s.filename = "a.pdf".clone()
+    s.path = "/docs/a.pdf".clone()
+    s.pages = 1u64
+    s.add_tab()
+    s.filename = "b.pdf".clone()
+    s.path = "/docs/b.pdf".clone()
+    s.pages = 1u64
+    s.add_tab()
+    s.filename = "c.pdf".clone()
+    s.path = "/docs/c.pdf".clone()
+    s.pages = 1u64
+    s.add_tab()
+    s.filename = "b.pdf".clone()
+    s.path = "/docs/b.pdf".clone()
+    s.pages = 1u64
+    assert s.session_body() == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\ntab=/docs/c.pdf\n"
+}
