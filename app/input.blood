@@ -141,9 +141,24 @@ pub fn Screen.apply_wheel_zoom(mut s: Screen, dy: f32, y: f32, page: u64) -> boo
     true
 }
 
-/// Consumes the scroll offset requested by the last wheel zoom, if any.
+/// Consumes the scroll offset requested by the last wheel zoom, if any. A
+/// pending page-jump request supersedes it, so its stale target is dropped.
 pub fn Screen.take_zoom_scroll(mut s: Screen) -> Option<f32> {
     let out = s.zoom_scroll_target
     s.zoom_scroll_target = .None
+    if s.scroll_page_request is .Some(_) { return .None }
     out
+}
+
+/// Consumes the pending page-jump scroll request, used by the main loop to
+/// re-anchor the stage. A page jump supersedes any earlier wheel-zoom anchor,
+/// so the pending zoom scroll target is cleared with it.
+pub fn Screen.take_navigation_scroll(mut s: Screen) -> Option<u64> {
+    match std.mem.replace(mut s.scroll_page_request, .None) {
+        .Some(page) => {
+            s.zoom_scroll_target = .None
+            .Some(page)
+        },
+        .None => .None,
+    }
 }
