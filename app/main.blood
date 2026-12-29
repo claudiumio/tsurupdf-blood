@@ -12,45 +12,6 @@ fn empty_event() -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 }
 
-/// Routes `n` polled host events in arrival order with the same step the ui
-/// uses inside `poll_inputs`. Before routing each event, a wheel/scroll event
-/// cancels a pending link press: a polled batch is routed against the last
-/// presented frame (pointer hit-test frozen until the next normal step), so an
-/// Up later in the same batch would otherwise still release on the pre-scroll
-/// link.
-fn route_host_batch(
-    mut sh: ui.Window,
-    evs: [ui.engine.HostEvent],
-    n: u64,
-    mut scene: ui.Scene<Msg>,
-    mut screen: Screen,
-) -> bool needs { ui.WindowHost } {
-    for i in 0..n {
-        let ev = evs[i]
-        screen.note_host_scroll(ev)
-        if !ui.engine.route_event_step(mut sh, ev, mut scene, mut screen) { return false }
-    }
-    true
-}
-
-/// Mirrors `ui.Window.poll_inputs` so the polled batch goes through
-/// `route_host_batch`, which cancels a link press when a wheel arrives between
-/// the press and its release in the same batch.
-fn poll_host_batch(
-    mut sh: ui.Window,
-    mut ev_buf: buf<ui.engine.HostEvent>,
-    mut scene: ui.Scene<Msg>,
-    mut screen: Screen,
-    wait_ms: u64,
-) -> bool needs { ui.WindowHost } {
-    let n = {
-        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
-        sh.poll_window(wait_ms, mut into, mut scene, ui.OutlineText {})
-    }
-    let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
-    route_host_batch(mut sh, evs, n, mut scene, mut screen)
-}
-
 fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, tsuro.native.Native } {
     let prefs_raw = read_prefs()
     let saved_bounds = parse_window_bounds(prefs_raw)
@@ -180,7 +141,10 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         if scroll_settings_to_update(mut scene, mut screen) {
             present(mut sh, mut scene, screen)
         }
-        let open = poll_host_batch(mut sh, mut ev_buf, mut scene, mut screen, POLL_MS)
+        let open = {
+            let evs: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, EV_CAP)
+            sh.poll_inputs(POLL_MS, mut evs, mut scene, mut screen, ui.OutlineText {})
+        }
         if !open || !sh.is_open() {
             close_update(mut screen, move job)
             break 0u8
