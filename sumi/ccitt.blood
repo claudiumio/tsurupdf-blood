@@ -504,20 +504,19 @@ fn ccitt_params(data: [u8], mut doc: pdf.Doc, parms_opt: Option<pdf.ObjId>) -> C
     }
 }
 
-// Decodes a CCITTFaxDecode stream into 1-bit MSB-first samples, padded to the
-// byte. Internally 1 = black, 0 = white; /BlackIs1 false inverts the output.
-// When this is the final filter, missing rows up to the image /Height are
-// filled with white so a truncated scan still renders the rows it decoded.
-fn ccitt_decode(
-    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, parms_opt: Option<pdf.ObjId>,
-    raw: [u8], limit: u64, is_last: bool,
+// Decodes CCITTFaxDecode bytes from explicit parameters; shared by stream
+// /DecodeParms dictionaries and inline image /DP dictionaries. Image samples
+// are 1-bit MSB-first rows padded to the byte. Internally 1 = black,
+// 0 = white; /BlackIs1 false inverts the output. Missing rows up to
+// image_height are filled with white so a truncated scan still renders the
+// rows it decoded.
+fn ccitt_decode_params(
+    p: CcittParams, image_height: i64, raw: [u8], limit: u64,
 ) -> Vec<u8> fails { pdf.Error } {
-    let p = ccitt_params(data, mut doc, parms_opt)?
     if p.columns == 0u64 || p.columns > CCITT_MAX_COLUMNS {
         fail .BadDecompress { msg: "CCITTFaxDecode: invalid Columns" }
     }
     let stride = (p.columns + 7u64) / 8u64
-    let image_height = if is_last { ccitt_dict_int(data, mut doc, dict, "Height", 0i64)? } else { 0i64 }
     let target_rows = if image_height > 0i64 { image_height.to_u64() } else { p.rows }
     if target_rows > limit / stride { fail .LimitExceeded { what: "stream decoded size" } }
     let white = ccitt_white_table()
@@ -600,4 +599,17 @@ fn ccitt_decode(
         }
     }
     out
+}
+
+// Decodes a CCITTFaxDecode stream into 1-bit MSB-first samples, padded to the
+// byte. Internally 1 = black, 0 = white; /BlackIs1 false inverts the output.
+// When this is the final filter, missing rows up to the image /Height are
+// filled with white so a truncated scan still renders the rows it decoded.
+fn ccitt_decode(
+    data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, parms_opt: Option<pdf.ObjId>,
+    raw: [u8], limit: u64, is_last: bool,
+) -> Vec<u8> fails { pdf.Error } {
+    let p = ccitt_params(data, mut doc, parms_opt)?
+    let image_height = if is_last { ccitt_dict_int(data, mut doc, dict, "Height", 0i64)? } else { 0i64 }
+    ccitt_decode_params(p, image_height, raw, limit)
 }
