@@ -32,9 +32,9 @@ test "render draws an ASCIIHex inline image" {
 test "render keeps inline image pixels when data contains EI and draws following content" {
     let data = [0x20u8, 0x45u8, 0x49u8, 0x20u8, 0x00u8, 0xFFu8]
     let content = il_stream(
-        "10 0 0 5 0 5 cm BI /W 2 /H 1 /BPC 8 /CS /RGB ID ",
+        "q 10 0 0 5 0 5 cm BI /W 2 /H 1 /BPC 8 /CS /RGB ID ",
         data,
-        " EI 0 0 1 rg 0 0 10 5 re f",
+        " EI Q 0 0 1 rg 0 0 10 5 re f",
     )
     let pdf = il_test_pdf(content.view_of())
     let c = render_page(pdf.view_of(), 0u64, 1.0)?
@@ -53,9 +53,9 @@ test "render keeps inline image pixels when data contains EI and draws following
 test "render draws a RunLength inline image with an internal EI and following content" {
     let encoded = [0x05u8, 0x20u8, 0x45u8, 0x49u8, 0x20u8, 0x00u8, 0xFFu8, 0x80u8]
     let content = il_stream(
-        "10 0 0 5 0 5 cm BI /W 2 /H 1 /BPC 8 /CS /RGB /F /RL ID ",
+        "q 10 0 0 5 0 5 cm BI /W 2 /H 1 /BPC 8 /CS /RGB /F /RL ID ",
         encoded,
-        " EI 0 0 1 rg 0 0 10 5 re f",
+        " EI Q 0 0 1 rg 0 0 10 5 re f",
     )
     let pdf = il_test_pdf(content.view_of())
     let c = render_page(pdf.view_of(), 0u64, 1.0)?
