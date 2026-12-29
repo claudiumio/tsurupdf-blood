@@ -191,11 +191,21 @@ test "dragging a text selection clears the link hover instead of tinting it" {
     s.select_dragging = true
     s.selection = .Some(Selection { page: 0u32, anchor: 1u64, focus: 1u64 })
     s.begin_link_press(0u64, 60.0, 35.0, false)
-    s.move_link_pointer(0u64, 61.0, 36.0)
+    s.move_link_pointer(0u64, 60.5, 35.5)
     assert s.link_hover is .Some(_)
-    // Once the drag extends the selection, the hover clears and the press cannot activate.
-    s.selection = .Some(Selection { page: 0u32, anchor: 1u64, focus: 4u64 })
-    s.move_link_pointer(0u64, 62.0, 37.0)
+    // A tiny drift that crosses a character boundary hides the hover, but the
+    // press keeps its four-point allowance and still activates the link.
+    s.selection = .Some(Selection { page: 0u32, anchor: 1u64, focus: 2u64 })
+    s.move_link_pointer(0u64, 60.5, 35.5)
+    assert s.link_hover is .None
+    s.release_link_press(0u64, 60.5, 35.5)
+    assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
+
+    // Dragging past the slop while selecting keeps the hover hidden and cancels the press.
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    s.select_dragging = true
+    s.selection = .Some(Selection { page: 0u32, anchor: 1u64, focus: 5u64 })
+    s.move_link_pointer(0u64, 72.0, 35.0)
     assert s.link_hover is .None
     // Returning over the link during the drag does not re-light it.
     s.move_link_pointer(0u64, 60.0, 35.0)
