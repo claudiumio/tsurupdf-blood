@@ -6,7 +6,7 @@ namespace sumi
 // one spelling with image XObjects. Image data is kept encoded; callers run
 // inline_decode with the same limit they use for stream data.
 
-pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64;
+pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64
 
 @derive(Eq)
 pub struct InlineImage {
@@ -25,7 +25,7 @@ fn inline_key(name: str) -> str {
     if name == "IM" { return "ImageMask" }
     if name == "I" { return "Interpolate" }
     if name == "W" { return "Width" }
-    name
+    name.clone()
 }
 
 fn inline_filter_key(name: str) -> str {
@@ -36,7 +36,7 @@ fn inline_filter_key(name: str) -> str {
     if name == "RL" { return "RunLengthDecode" }
     if name == "CCF" { return "CCITTFaxDecode" }
     if name == "DCT" { return "DCTDecode" }
-    name
+    name.clone()
 }
 
 fn inline_cs_key(name: str) -> str {
@@ -44,7 +44,7 @@ fn inline_cs_key(name: str) -> str {
     if name == "RGB" { return "DeviceRGB" }
     if name == "CMYK" { return "DeviceCMYK" }
     if name == "I" { return "Indexed" }
-    name
+    name.clone()
 }
 
 fn inline_word_at(data: [u8], q: u64, word: str) -> bool {
@@ -174,7 +174,7 @@ fn inline_entry_name(entries: [(Token, Token)], key: str) -> str {
             .Name(k) => {
                 if k == key {
                     match entries[i].1 {
-                        .Name(v) => return v,
+                        .Name(v) => return v.clone(),
                         _ => return "",
                     }
                 }
