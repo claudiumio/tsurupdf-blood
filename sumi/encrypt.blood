@@ -101,10 +101,13 @@ fn enc_aes_expand_rk(key: [u8; 16]) -> [u8; 176] {
         let t: [u8; 4] = [rk[i - 4u64], rk[i - 3u64], rk[i - 2u64], rk[i - 1u64]]
         if w % 4u64 == 0u64 {
             let r0 = sb[t[1].to_u64()] ^ rc[(w / 4u64 - 1u64).to_u64()]
+            let r1 = sb[t[2].to_u64()]
+            let r2 = sb[t[3].to_u64()]
+            let r3 = sb[t[0u64].to_u64()]
             t[0] = r0
-            t[1] = sb[t[2].to_u64()]
-            t[2] = sb[t[3].to_u64()]
-            t[3] = sb[t[0u64].to_u64()]
+            t[1] = r1
+            t[2] = r2
+            t[3] = r3
         }
         for k in 0..4u64 {
             rk[i + k] = rk[i - 16u64 + k] ^ t[k]
@@ -309,7 +312,6 @@ fn enc_check_owner(padded_owner: [u8; 32], info: EncInfo, id0: [u8]) -> Option<V
     }
     let okey = Vec.with_capacity<u8>(n)
     for i in 0..n { okey.push(cur[i]) }
-    let o_dec: Vec<u8> = enc_bytes_copy(info.o[0..32u64])
     let o_out: Vec<u8> = if info.r == 2u64 {
         enc_rc4(okey.view_of(), info.o[0..32u64])
     } else {
@@ -326,7 +328,6 @@ fn enc_check_owner(padded_owner: [u8; 32], info: EncInfo, id0: [u8]) -> Option<V
     if o_out.len() < 32u64 { return .None }
     let upad: [u8; 32] = [0; 32]
     for i in 0..32u64 { upad[i] = o_out[i] }
-    let _ = o_dec
     enc_check_user(upad, info, id0)
 }
 
@@ -458,7 +459,7 @@ fn enc_hex_val(c: u8) -> i64 {
 }
 
 fn enc_skip_ws(data: [u8], pos0: u64, end: u64) -> u64 {
-    let _ = loop (i: u64 = pos0) {
+    loop (i: u64 = pos0) {
         if i >= end { break i }
         let c = data[i]
         if enc_is_ws(c) { continue(i + 1u64) }
@@ -586,18 +587,14 @@ fn enc_parse_hex(data: [u8], pos: u64, end: u64) -> (Vec<u8>, u64) fails { pdf.E
 fn enc_try_ref_tail(data: [u8], pos: u64, end: u64) -> Option<(u16, u64)> {
     let p = enc_skip_ws(data, pos, end)
     if p >= end { return .None }
-    let start = p
-    let gen = 0u64
-    let stop = loop (i: u64 = p, v: u64 = 0u64, cnt: u64 = 0u64) {
+    let (at, gen) = loop (i: u64 = p, v: u64 = 0u64, cnt: u64 = 0u64) {
         if i >= end { break (i, v) }
         let c = data[i]
         if c < 48u8 || c > 57u8 { break (i, v) }
         if cnt >= 5u64 { break (i, 999999u64) }
         continue(i + 1u64, v * 10u64 + (c - 48u8).to_u64(), cnt + 1u64)
     }
-    gen = stop.1
-    let at = stop.0
-    if at == start || gen > 65535u64 { return .None }
+    if at == p || gen > 65535u64 { return .None }
     if at < end && enc_is_regular(data[at]) { return .None }
     let rpos = enc_skip_ws(data, at, end)
     if rpos >= end || data[rpos] != 82u8 { return .None }
@@ -722,7 +719,7 @@ fn enc_parse_value(data: [u8], pos: u64, end: u64, mut arena: EncArena, depth: u
 
 fn enc_dict_get_bytes(a: EncArena, node: u32, key: [u8]) -> Option<u32> {
     match enc_obj(a, node) {
-        .Dict { st: st, ln: ln } => {
+        .Dict { st, ln } => {
             let pool = a.pool.view_of()
             let s = st.to_u64()
             let n = ln.to_u64()
@@ -744,7 +741,7 @@ fn enc_dict_get_bytes(a: EncArena, node: u32, key: [u8]) -> Option<u32> {
 
 fn enc_dict_get(a: EncArena, node: u32, key: str) -> Option<u32> {
     match enc_obj(a, node) {
-        .Dict { st: st, ln: ln } => {
+        .Dict { st, ln } => {
             let pool = a.pool.view_of()
             let s = st.to_u64()
             let n = ln.to_u64()
@@ -756,7 +753,7 @@ fn enc_dict_get(a: EncArena, node: u32, key: str) -> Option<u32> {
                 let ks = e.kst.to_u64()
                 let kl = e.kln.to_u64()
                 if kl == klen && ks <= pool.len() && kl <= pool.len() - ks {
-                    let mut same = true
+                    let same = true
                     for j in 0..klen {
                         if pool[ks + j] != key.byte(j) { same = false; break }
                     }
@@ -800,11 +797,11 @@ fn enc_node_bool(a: EncArena, idx: u32) -> Option<bool> {
 }
 
 fn enc_node_name_bytes(a: EncArena, idx: u32) -> Option<Vec<u8>> {
-    match enc_obj(a, idx) { .Name { st: st, ln: ln } => .Some(enc_span_copy(a, st, ln)), _ => .None }
+    match enc_obj(a, idx) { .Name { st, ln } => .Some(enc_span_copy(a, st, ln)), _ => .None }
 }
 
 fn enc_node_str_bytes(a: EncArena, idx: u32) -> Option<Vec<u8>> {
-    match enc_obj(a, idx) { .Str { st: st, ln: ln } => .Some(enc_span_copy(a, st, ln)), _ => .None }
+    match enc_obj(a, idx) { .Str { st, ln } => .Some(enc_span_copy(a, st, ln)), _ => .None }
 }
 
 fn enc_dict_int(a: EncArena, dict: u32, key: str, def: i64) -> i64 {
@@ -827,7 +824,7 @@ fn enc_dict_uint(a: EncArena, dict: u32, key: str, def: u64) -> u64 {
 fn enc_node_type_is(a: EncArena, node: u32, lit: str) -> bool {
     match enc_dict_get(a, node, "Type") {
         .Some(tn) => match enc_obj(a, tn) {
-            .Name { st: st, ln: ln } => enc_span_eq(a, st, ln, lit),
+            .Name { st, ln } => enc_span_eq(a, st, ln, lit),
             _ => false,
         },
         .None => false,
@@ -836,7 +833,7 @@ fn enc_node_type_is(a: EncArena, node: u32, lit: str) -> bool {
 
 fn enc_array_int(a: EncArena, node: u32, idx: u64) -> Option<i64> {
     match enc_obj(a, node) {
-        .Array { st: st, ln: ln } => {
+        .Array { st, ln } => {
             if idx >= ln.to_u64() { return .None }
             let s = st.to_u64()
             if s + idx >= a.items.len().to_u64() { return .None }
@@ -847,11 +844,11 @@ fn enc_array_int(a: EncArena, node: u32, idx: u64) -> Option<i64> {
 }
 
 fn enc_array_len(a: EncArena, node: u32) -> u64 {
-    match enc_obj(a, node) { .Array { ln: ln, .. } => ln.to_u64(), _ => 0u64 }
+    match enc_obj(a, node) { .Array { ln, .. } => ln.to_u64(), _ => 0u64 }
 }
 
 fn enc_ref_pair(a: EncArena, node: u32) -> Option<(u32, u16)> {
-    match enc_obj(a, node) { .Ref { num: num, gen: gen } => .Some((num, gen)), _ => .None }
+    match enc_obj(a, node) { .Ref { num, gen } => .Some((num, gen)), _ => .None }
 }
 
 fn enc_bytes_of(lit: [u8]) -> Vec<u8> {
@@ -976,11 +973,10 @@ fn enc_limit_copy(raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
 }
 
 fn enc_decode_filtered(a: EncArena, dict: u32, raw: [u8], limit: u64) -> Vec<u8> fails { pdf.Error } {
-    let out = enc_limit_copy(raw, limit)?
-    let cur = out
+    let cur = enc_limit_copy(raw, limit)?
     match enc_dict_get(a, dict, "Filter") {
         .Some(fnode) => match enc_obj(a, fnode) {
-            .Name { st: st, ln: ln } => {
+            .Name { st, ln } => {
                 if !(enc_span_eq(a, st, ln, "FlateDecode") || enc_span_eq(a, st, ln, "Fl")) {
                     let nm = enc_span_str(a, st, ln)
                     fail .Unsupported { what: "stream filter /$nm" }
@@ -995,9 +991,9 @@ fn enc_decode_filtered(a: EncArena, dict: u32, raw: [u8], limit: u64) -> Vec<u8>
                 for i in 0..aln.to_u64() {
                     let inode = a.items[items_s + i]
                     match enc_obj(a, inode) {
-                        .Name { st: st, ln: ln } => {
-                            if !(enc_span_eq(a, st, ln, "FlateDecode") || enc_span_eq(a, st, ln, "Fl")) {
-                                let nm = enc_span_str(a, st, ln)
+                        .Name { st: st2, ln: ln2 } => {
+                            if !(enc_span_eq(a, st2, ln2, "FlateDecode") || enc_span_eq(a, st2, ln2, "Fl")) {
+                                let nm = enc_span_str(a, st2, ln2)
                                 fail .Unsupported { what: "stream filter /$nm" }
                             }
                             cur = enc_inflate(cur.view_of(), limit)?
@@ -1083,7 +1079,6 @@ fn enc_load_xstream(
         .Some(idx_node) => {
             let il = enc_array_len(arena, idx_node)
             if il == 0u64 || (il & 1u64) != 0u64 { fail .InvalidXref { at: off } }
-            let mut_i = 0u64
             let _ = loop (k: u64 = 0u64) {
                 if k >= il { break k }
                 match enc_array_int(arena, idx_node, k) {
@@ -1108,31 +1103,32 @@ fn enc_load_xstream(
         if first > pdf.MAX_XREF_SIZE || count > pdf.MAX_XREF_SIZE - first {
             fail .LimitExceeded { what: "xref stream range" }
         }
-        if count == 0u64 { continue }
-        let pos_cur = pos_in
-        if pos_cur > dv.len() || count > (dv.len() - pos_cur) / stride { fail .InvalidXref { at: off } }
-        enc_ensure_len(mut entries, first + count)?
-        let _ = loop (i: u64 = 0u64) {
-            if i >= count { break i }
-            let at = pos_cur + i * stride
-            let f1 = if w1 == 0u64 { 1u64 } else { enc_read_be(dv, at, w1) }
-            let f2 = enc_read_be(dv, at + w1, w2)
-            let f3 = enc_read_be(dv, at + w1 + w2, w3)
-            let idx = first + i
-            if entries[idx].kind == 0u8 {
-                if f1 == 1u64 {
-                    let g = if f3 > 65535u64 { 65535u64 } else { f3 }
-                    entries[idx] = EncXE { kind: 2u8, off: f2, field: g.to_u32() }
-                } else if f1 == 2u64 {
-                    let g = if f3 > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { f3 }
-                    entries[idx] = EncXE { kind: 3u8, off: f2, field: g.to_u32() }
-                } else {
-                    entries[idx] = EncXE { kind: 1u8, off: 0u64, field: 0u32 }
+        if count > 0u64 {
+            let pos_cur = pos_in
+            if pos_cur > dv.len() || count > (dv.len() - pos_cur) / stride { fail .InvalidXref { at: off } }
+            enc_ensure_len(mut entries, first + count)?
+            let _ = loop (i: u64 = 0u64) {
+                if i >= count { break i }
+                let at = pos_cur + i * stride
+                let f1 = if w1 == 0u64 { 1u64 } else { enc_read_be(dv, at, w1) }
+                let f2 = enc_read_be(dv, at + w1, w2)
+                let f3 = enc_read_be(dv, at + w1 + w2, w3)
+                let idx = first + i
+                if entries[idx].kind == 0u8 {
+                    if f1 == 1u64 {
+                        let g = if f3 > 65535u64 { 65535u64 } else { f3 }
+                        entries[idx] = EncXE { kind: 2u8, off: f2, field: g.to_u32() }
+                    } else if f1 == 2u64 {
+                        let g = if f3 > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { f3 }
+                        entries[idx] = EncXE { kind: 3u8, off: f2, field: g.to_u32() }
+                    } else {
+                        entries[idx] = EncXE { kind: 1u8, off: 0u64, field: 0u32 }
+                    }
                 }
+                continue(i + 1u64)
             }
-            continue(i + 1u64)
+            pos_in = pos_cur + count * stride
         }
-        pos_in = pos_cur + count * stride
     }
     let prev: Option<u64> = .None
     match enc_dict_get(arena, node, "Prev") {
@@ -1177,24 +1173,24 @@ fn enc_scan(data: [u8]) -> EncScanOut fails { pdf.Error } {
             prev_opt = pv
         }
         match enc_dict_get(tr_arena, tnode, "Encrypt") {
-            .Some(v) => if encrypt_node is .None { encrypt_node = .Some(v) },
+            .Some(v) => { if encrypt_node is .None { encrypt_node = .Some(v) } },
             .None => {}
         }
         match enc_dict_get(tr_arena, tnode, "ID") {
-            .Some(v) => if id_node is .None { id_node = .Some(v) },
+            .Some(v) => { if id_node is .None { id_node = .Some(v) } },
             .None => {}
         }
         match enc_dict_get(tr_arena, tnode, "Root") {
-            .Some(v) => if root_node is .None { root_node = .Some(v) },
+            .Some(v) => { if root_node is .None { root_node = .Some(v) } },
             .None => {}
         }
         match enc_dict_get(tr_arena, tnode, "Info") {
-            .Some(v) => if info_node is .None { info_node = .Some(v) },
+            .Some(v) => { if info_node is .None { info_node = .Some(v) } },
             .None => {}
         }
         match enc_dict_get(tr_arena, tnode, "Size") {
             .Some(sn) => match enc_node_int(tr_arena, sn) {
-                .Some(sv) => if sv > 0i64 { let vu = sv.to_u64(); if vu > size { size = vu } },
+                .Some(sv) => { if sv > 0i64 { let vu = sv.to_u64(); if vu > size { size = vu } } },
                 .None => {}
             },
             .None => {}
@@ -1237,7 +1233,10 @@ fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fa
         fail .Unsupported { what: "crypt filter /$nstr is missing from /CF" }
     }
     let method: u8
-    match enc_node_name_bytes(a, fn_) {
+    let .Some(cnode) = enc_dict_get(a, fn_, "CFM") else {
+        fail .Unsupported { what: "crypt filter /$nstr missing /CFM" }
+    }
+    match enc_node_name_bytes(a, cnode) {
         .Some(cfm) => {
             if enc_bytes_eq(cfm.view_of(), b"V2") {
                 method = 1u8
@@ -1252,16 +1251,18 @@ fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fa
                 fail .Unsupported { what: "crypt filter /$cs" }
             }
         },
-        .None => fail .Unsupported { what: "crypt filter /$nstr missing /CFM" },
+        .None => fail .Unsupported { what: "crypt filter /$nstr /CFM is not a name" },
     }
     let len_opt: Option<u64> = .None
     let li = enc_dict_int(a, fn_, "Length", 0i64)
     if li > 0i64 {
         let raw = li.to_u64()
-        let mut bytes = if raw <= 32u64 { raw } else { (raw + 7u64) / 8u64 }
-        if bytes < 5u64 { bytes = 5u64 }
-        if bytes > 16u64 { bytes = 16u64 }
-        len_opt = .Some(bytes)
+        let bytes = if raw <= 32u64 { raw } else { (raw + 7u64) / 8u64 }
+        if bytes >= 5u64 {
+            if bytes <= 16u64 { len_opt = .Some(bytes) } else { len_opt = .Some(16u64) }
+        } else {
+            len_opt = .Some(5u64)
+        }
     }
     (method, len_opt)
 }
@@ -1300,7 +1301,7 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
     let em = true
     match enc_dict_get(a, dict, "EncryptMetadata") {
         .Some(emn) => match enc_node_bool(a, emn) {
-            .Some(b) => em = b,
+            .Some(b) => { em = b },
             .None => fail .Unsupported { what: "encryption /EncryptMetadata is not a boolean" },
         },
         .None => {}
@@ -1329,18 +1330,18 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
             fail .Unsupported { what: "encryption dictionary missing /CF" }
         }
         match enc_obj(a, cf_node) { .Dict { .. } => {}, _ => fail .Unsupported { what: "encryption /CF is not a dictionary" } }
-        let mut stn = enc_bytes_of(b"Identity")
+        let stn = enc_bytes_of(b"Identity")
         match enc_dict_get(a, dict, "StmF") {
             .Some(sn) => match enc_node_name_bytes(a, sn) {
-                .Some(nb) => stn = nb,
+                .Some(nb) => { stn = nb },
                 .None => fail .Unsupported { what: "/StmF is not a name" },
             },
             .None => {}
         }
-        let mut strn = enc_bytes_of(b"Identity")
+        let strn = enc_bytes_of(b"Identity")
         match enc_dict_get(a, dict, "StrF") {
             .Some(sn) => match enc_node_name_bytes(a, sn) {
-                .Some(nb) => strn = nb,
+                .Some(nb) => { strn = nb },
                 .None => fail .Unsupported { what: "/StrF is not a name" },
             },
             .None => {}
@@ -1358,10 +1359,8 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
         } else {
             let tl = enc_dict_int(a, dict, "Length", 0i64)
             if tl > 0i64 {
-                let mut nb = tl.to_u64() / 8u64
-                if nb < 5u64 { nb = 5u64 }
-                if nb > 16u64 { nb = 16u64 }
-                n = nb
+                let nb = tl.to_u64() / 8u64
+                if nb < 5u64 { n = 5u64 } else if nb > 16u64 { n = 16u64 } else { n = nb }
             } else if m1 == 2u8 || m2 == 2u8 {
                 n = 16u64
             } else {
@@ -1372,10 +1371,8 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
         n = 5u64
     } else {
         let tl = enc_dict_int(a, dict, "Length", 40i64)
-        let mut nb = if tl > 0i64 { tl.to_u64() / 8u64 } else { 5u64 }
-        if nb < 5u64 { nb = 5u64 }
-        if nb > 16u64 { nb = 16u64 }
-        n = nb
+        let nb = if tl > 0i64 { tl.to_u64() / 8u64 } else { 5u64 }
+        if nb < 5u64 { n = 5u64 } else if nb > 16u64 { n = 16u64 } else { n = nb }
     }
     EncInfo {
         v: v,
@@ -1477,7 +1474,7 @@ fn enc_load_objstm(
     data: [u8], mut job: EncJob, stm_num: u32, stm_off: u64, stm_gen: u16, depth: u64,
 ) -> u64 fails { pdf.Error } {
     for i in 0..job.objstm_cache.len() {
-        if job.objstm_cache[i].num == stm_num { return i }
+        if i < job.objstm_cache.len() && job.objstm_cache[i].num == stm_num { return i }
     }
     let raw = enc_read_inuse(data, mut job, stm_num, stm_off, depth)?
     if !raw.has_stream { fail .InvalidStream { obj_num: stm_num.to_u64() } }
@@ -1496,15 +1493,13 @@ fn enc_load_objstm(
     if n > pdf.MAX_OBJSTM_N || first > body_bytes.len() { fail .LimitExceeded { what: "object stream entries" } }
     let slots: Vec<(u32, u64)> = []
     let dv = body_bytes.view_of()
-    let pos = 0u64
-    let _ = loop (i: u64 = 0u64) {
-        if i >= n { break i }
+    let _ = loop (i: u64 = 0u64, pos: u64 = 0u64) {
+        if i >= n { break pos }
         let .Some((on_u, p1)) = enc_read_uint(dv, pos, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
         let .Some((oo_u, p2)) = enc_read_uint(dv, p1, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
         if on_u > 0xFFFF_FFFFu64 || oo_u > body_bytes.len() { fail .InvalidStream { obj_num: stm_num.to_u64() } }
         slots.push((on_u.to_u32(), oo_u))
-        pos = p2
-        continue(i + 1u64)
+        continue(i + 1u64, p2)
     }
     let idx = job.objstm_cache.len()
     job.objstm_cache.push(EncStmBody { num: stm_num, first: first, data: body_bytes, slots: slots })
@@ -1616,15 +1611,15 @@ fn enc_write_value(mut out: std.bytes.Bytes, a: EncArena, idx: u32, dec: EncDec,
         .Null => out.push_str("null"),
         .Bool(v) => out.push_str(if v { "true" } else { "false" }),
         .Int(v) => out.push_i64(v),
-        .Real { st: st, ln: ln } => {
+        .Real { st, ln } => {
             let pool = a.pool.view_of()
             let s = st.to_u64()
             let n = ln.to_u64()
             if s <= pool.len() && n <= pool.len() - s { out.push_bytes(pool[s..(s + n)]) }
         },
-        .Str { st: st, ln: ln } => enc_write_str(mut out, a, st, ln, dec)?,
-        .Name { st: st, ln: ln } => enc_write_name_span(mut out, a, st, ln),
-        .Array { st: st, ln: ln } => {
+        .Str { st, ln } => enc_write_str(mut out, a, st, ln, dec)?,
+        .Name { st, ln } => enc_write_name_span(mut out, a, st, ln),
+        .Array { st, ln } => {
             out.push_byte(91u8)
             let s = st.to_u64()
             let n = ln.to_u64()
@@ -1637,11 +1632,11 @@ fn enc_write_value(mut out: std.bytes.Bytes, a: EncArena, idx: u32, dec: EncDec,
             }
             out.push_byte(93u8)
         },
-        .Dict { st: st, ln: ln } => {
+        .Dict { st, ln } => {
             enc_write_dict_entries(mut out, a, st, ln, dec, depth, false)?
             out.push_str(" >>")
         },
-        .Ref { num: num, gen: gen } => {
+        .Ref { num, gen } => {
             out.push_u64(num.to_u64())
             out.push_byte(32u8)
             out.push_u64(gen.to_u64())
@@ -1660,11 +1655,14 @@ fn enc_write_dict_entries(
     if s <= total && n <= total - s {
         for i in 0..n {
             let e = a.entries[s + i]
-            if skip_length && enc_span_eq(a, e.kst, e.kln, "Length") { continue }
-            out.push_byte(32u8)
-            enc_write_name_span(mut out, a, e.kst, e.kln)
-            out.push_byte(32u8)
-            enc_write_value(mut out, a, e.val, dec, depth + 1u64)?
+            if skip_length && enc_span_eq(a, e.kst, e.kln, "Length") {
+                // omit the old /Length; the stream writer appends the new one
+            } else {
+                out.push_byte(32u8)
+                enc_write_name_span(mut out, a, e.kst, e.kln)
+                out.push_byte(32u8)
+                enc_write_value(mut out, a, e.val, dec, depth + 1u64)?
+            }
         }
     }
 }
@@ -1672,15 +1670,15 @@ fn enc_write_dict_entries(
 fn enc_filter_has_crypt(a: EncArena, dict: u32) -> bool {
     match enc_dict_get(a, dict, "Filter") {
         .Some(fn_) => match enc_obj(a, fn_) {
-            .Name { st: st, ln: ln } => enc_span_eq(a, st, ln, "Crypt"),
-            .Array { st: st, ln: ln } => {
+            .Name { st, ln } => enc_span_eq(a, st, ln, "Crypt"),
+            .Array { st, ln } => {
                 let s = st.to_u64()
                 let n = ln.to_u64()
                 let total = a.items.len().to_u64()
                 if s > total || n > total - s { return false }
                 for i in 0..n {
                     match enc_obj(a, a.items[s + i]) {
-                        .Name { st: ist, ln: iln } => if enc_span_eq(a, ist, iln, "Crypt") { return true },
+                        .Name { st: ist, ln: iln } => { if enc_span_eq(a, ist, iln, "Crypt") { return true } },
                         _ => {}
                     }
                 }
@@ -1727,9 +1725,7 @@ fn enc_rewrite(data: [u8], mut job: EncJob) -> Vec<u8> fails { pdf.Error } {
             let e = job.entries[num_u]
             if e.kind == 2u8 {
                 let raw = enc_read_inuse(data, mut job, num, e.off, 0u64)?
-                let skip = (job.ctx.has_encrypt_obj && num == job.ctx.encrypt_obj_num)
-                    || enc_node_type_is(raw.arena, raw.node, "ObjStm")
-                    || enc_node_type_is(raw.arena, raw.node, "XRef")
+                let skip = (job.ctx.has_encrypt_obj && num == job.ctx.encrypt_obj_num) || enc_node_type_is(raw.arena, raw.node, "ObjStm") || enc_node_type_is(raw.arena, raw.node, "XRef")
                 if !skip {
                     if raw.has_stream {
                         if enc_filter_has_crypt(raw.arena, raw.node) {
@@ -1746,7 +1742,7 @@ fn enc_rewrite(data: [u8], mut job: EncJob) -> Vec<u8> fails { pdf.Error } {
                         out.push_u64(gen.to_u64())
                         out.push_str(" obj\n")
                         match enc_obj(raw.arena, raw.node) {
-                            .Dict { st: st, ln: ln } => enc_write_dict_entries(mut out, raw.arena, st, ln, strdec, 0u64, true)?,
+                            .Dict { st, ln } => enc_write_dict_entries(mut out, raw.arena, st, ln, strdec, 0u64, true)?,
                             _ => fail .InvalidStream { obj_num: num.to_u64() },
                         }
                         out.push_str(" /Length ")
@@ -1849,7 +1845,7 @@ fn enc_find_marker(data: [u8], lit: str) -> bool {
 
 fn enc_id0_of(a: EncArena, node: u32) -> Option<Vec<u8>> {
     match enc_obj(a, node) {
-        .Array { st: st, ln: ln } => {
+        .Array { st, ln } => {
             if ln == 0u32 { return .None }
             let s = st.to_u64()
             if s >= a.items.len().to_u64() { return .None }
@@ -1870,8 +1866,6 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     if !enc_find_marker(data, "/Encrypt") { return data.to_vec() }
     let sc = try { enc_scan(data)? } catch { e => fail .Invalid { error: e } }
     let .Some(enc_node) = sc.encrypt_node else { return data.to_vec() }
-    let info = 0u32
-    let info_ok = false
     let info_val = EncInfo {
         v: 0u64, r: 0u64, key_len: 0u64, o: [0; 32], u: [0; 32], p: 0i64,
         stmf: 0u8, strf: 0u8, encrypt_metadata: true,
@@ -1879,24 +1873,21 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     let enc_num = 0u32
     let has_enc_num = false
     match enc_obj(sc.tr_arena, enc_node) {
-        .Ref { num: num, gen: gen } => {
+        .Ref { num, gen } => {
             let idx = num.to_u64()
             if idx >= sc.entries.len() { fail .Invalid { error: .InvalidTrailer } }
             let e = sc.entries[idx]
             if e.kind != 2u8 || e.field.to_u16() != gen { fail .Unsupported { what: "encryption dictionary not in main file" } }
             let (arena, node, _np) = try { enc_parse_object_value(data, e.off, num)? } catch { err => fail .Invalid { error: err } }
             info_val = enc_parse_info(arena, node)?
-            info_ok = true
             enc_num = num
             has_enc_num = true
         },
         .Dict { .. } => {
             info_val = enc_parse_info(sc.tr_arena, enc_node)?
-            info_ok = true
         },
         _ => fail .Unsupported { what: "encryption dictionary is not a dictionary" },
     }
-    let _ = info_ok
     let .Some(id_node) = sc.id_node else { fail .Unsupported { what: "encryption trailer missing /ID" } }
     let .Some(id0) = enc_id0_of(sc.tr_arena, id_node) else { fail .Unsupported { what: "encryption /ID has no string" } }
     if id0.len() == 0u64 { fail .Unsupported { what: "encryption /ID is empty" } }
