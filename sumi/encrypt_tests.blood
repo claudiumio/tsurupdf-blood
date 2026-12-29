@@ -241,6 +241,71 @@ fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
     enc_t_pdf(objs, 3u32, id0)
 }
 
+// Minimal plaintext PDF whose classic xref offset is computed from the real
+// length of the prefix, so only /Size changes between the control and the
+// oversized trailer.
+fn enc_t_boundary_pdf(size: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let obj1_at = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+    let xref_at = out.len()
+    out.push_str("xref\n0 2\n0000000000 65535 f \n")
+    enc_t_push_off10(mut out, obj1_at)
+    out.push_str(" 00000 n \n")
+    out.push_str("trailer\n<< /Size ")
+    out.push_str(size)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+// Encrypted AES-128 fixture with a valid outer xref and trailer, varying one
+// reachable object: 0 = truncated catalog dict, 1 = stream /Length past EOF,
+// 2 = non-numeric /Length, 3 = valid control.
+fn enc_t_malformed(kind: u64) -> Vec<u8> {
+    let info = enc_t_info(2u64)
+    let oo = enc_t_owner_o("dono", "", info)
+    info.o = oo
+    let id0 = enc_t_id0()
+    let fk = enc_file_key_from_padded(enc_password_padded(""), info, id0[0..16u64], info.r, info.key_len, true)
+    let uu = enc_t_u(info, fk.view_of(), id0)
+    info.u = uu
+    let objs = Vec.new<Vec<u8>>()
+    if kind == 0u64 {
+        objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R"))
+    } else {
+        objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
+    }
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(enc_t_bytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>"))
+    let content = enc_t_bytes("BT ET")
+    let stream_data = enc_t_enc_bytes(info, fk.view_of(), 4u32, 0u16, content.view_of())
+    let sb = std.bytes.Bytes.new()
+    if kind == 1u64 {
+        sb.push_str("<< /Length 999999 >>\nstream\n")
+        sb.push_bytes(stream_data.view_of())
+        sb.push_str("\nendstream")
+    } else if kind == 2u64 {
+        sb.push_str("<< /Length /Bad >>\nstream\n")
+        sb.push_bytes(stream_data.view_of())
+        sb.push_str("\nendstream")
+    } else {
+        sb.push_str("<< /Length ")
+        sb.push_u64(stream_data.len())
+        sb.push_str(" >>\nstream\n")
+        sb.push_bytes(stream_data.view_of())
+        sb.push_str("\nendstream")
+    }
+    objs.push(sb.into_vec())
+    objs.push(enc_t_bytes("<< >>"))
+    objs.push(enc_t_bytes("<< >>"))
+    objs.push(enc_t_bytes("<< >>"))
+    objs.push(enc_t_encrypt_dict(info, 2u64))
+    enc_t_pdf(objs, 8u32, id0)
+}
+
 fn enc_t_title(data: [u8]) -> str fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     let .Some((inum, _igen)) = doc.info_ref else { return "" }
@@ -297,6 +362,22 @@ fn enc_t_unlock_msg(doc: Vec<u8>, pw: str) -> str {
         UnlockError.InvalidPassword => "invalid",
         UnlockError.Unsupported { what } => what.clone(),
         UnlockError.Invalid { .. } => "invalid-pdf",
+    }
+}
+
+fn enc_t_unlock_error(doc: Vec<u8>) -> str {
+    try {
+        let _ = unlock(doc.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.Syntax { .. } => "syntax",
+            pdf.Error.InvalidStream { obj_num } => if obj_num == 4u64 { "invalid-stream-4" } else { "invalid-stream-other" },
+            _ => "wrong-pdf-error",
+        },
+        UnlockError.NeedsPassword => "needs-password",
+        UnlockError.InvalidPassword => "invalid-password",
+        UnlockError.Unsupported { what } => what.clone(),
     }
 }
 
@@ -382,7 +463,7 @@ test "malformed encrypted input and numeric overflow fail cleanly" {
         .Some(_) => assert false,
     }
 
-    let malformed = enc_t_bytes("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 999999999 /Root 1 0 R >>\nstartxref\n40\n%%EOF\n")
+    let malformed = enc_t_boundary_pdf("999999999")
     let size_err = try {
         let _ = unlock(malformed.view_of(), "")?
         "ok"
@@ -394,4 +475,18 @@ test "malformed encrypted input and numeric overflow fail cleanly" {
         _ => "wrong-unlock-error",
     }
     assert size_err == "xref table size"
+
+    let valid = enc_t_boundary_pdf("2")
+    let plain = unlock(valid.view_of(), "")?
+    assert enc_bytes_eq(plain.view_of(), valid.view_of())
+}
+
+test "malformed objects with a valid xref report specific errors" {
+    assert enc_t_unlock_error(enc_t_malformed(0u64)) == "syntax"
+    assert enc_t_unlock_error(enc_t_malformed(1u64)) == "invalid-stream-4"
+    assert enc_t_unlock_error(enc_t_malformed(2u64)) == "invalid-stream-4"
+
+    let valid = enc_t_malformed(3u64)
+    let plain = unlock(valid.view_of(), "")?
+    assert page_count(plain.view_of())? == 1u64
 }
