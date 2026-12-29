@@ -256,6 +256,16 @@ pub fn Screen.note_stage_scroll(mut s: Screen, top: f32) {
     s.scroll_top = top
 }
 
+/// Cancels a pending link press when a wheel/scroll host event is about to be
+/// routed. A polled batch is routed against the last presented frame (pointer
+/// hit-test frozen until the next normal step), so a wheel followed by an Up
+/// in the same batch would otherwise still release on the pre-scroll link.
+pub fn Screen.note_host_scroll(mut s: Screen, ev: ui.engine.HostEvent) {
+    if ev.kind == ui.engine.EV_SCROLL && (ev.a != 0 || ev.b != 0) && s.link_press is .Some(_) {
+        s.link_press = .None
+    }
+}
+
 /// Consumes the URI queued by the last activated link, if any.
 pub fn Screen.take_link_url_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.link_url_request, .None)
