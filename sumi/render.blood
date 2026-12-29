@@ -1803,11 +1803,20 @@ fn inline_decode_array(entries: [(Token, Token)], components: u64, indexed_bits:
 
 // Image colour space for an inline image dictionary: device spaces by name,
 // or an Indexed array whose lookup is the hex/string token in the entries.
-fn inline_image_space(entries: [(Token, Token)]) -> Option<ImageSpace> {
+fn inline_image_space(
+    entries: [(Token, Token)],
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+) -> Option<ImageSpace> fails { pdf.Error } {
     let cs_name = inline_entry_name(entries, "ColorSpace")
     if cs_name == "DeviceGray" { return .Some(ImageSpace { format: .Gray, palette: Vec.new<u8>() }) }
     if cs_name == "DeviceRGB" { return .Some(ImageSpace { format: .Rgb, palette: Vec.new<u8>() }) }
     if cs_name == "DeviceCMYK" { return .Some(ImageSpace { format: .Cmyk, palette: Vec.new<u8>() }) }
+    if cs_name != "" {
+        let .Some(cs_id) = resource_entry(data, mut doc, resources, "ColorSpace", cs_name)? else { return .None }
+        return space_of_obj(data, mut doc, cs_id)?
+    }
     for i in 0..entries.len() {
         match entries[i].0 {
             .Name(k) => {
@@ -1877,7 +1886,13 @@ fn inline_image_space(entries: [(Token, Token)]) -> Option<ImageSpace> {
 
 // Builds ImageData for a BI/ID/EI inline image from the normalised entries
 // and encoded payload, mirroring load_image's checks and sample layout.
-fn load_inline_image(entries: [(Token, Token)], raw: [u8]) -> Option<ImageData> fails { pdf.Error } {
+fn load_inline_image(
+    entries: [(Token, Token)],
+    raw: [u8],
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+) -> Option<ImageData> fails { pdf.Error } {
     let w = inline_entry_int(entries, "Width", 0i64)
     let h = inline_entry_int(entries, "Height", 0i64)
     if w <= 0i64 || h <= 0i64 { return .None }
@@ -1903,7 +1918,7 @@ fn load_inline_image(entries: [(Token, Token)], raw: [u8]) -> Option<ImageData> 
         if !img.valid() { return .None }
         return .Some(img)
     }
-    let .Some(space) = inline_image_space(entries) else { return .None }
+    let .Some(space) = inline_image_space(entries, data, mut doc, resources)? else { return .None }
     let format = space.format
     let bpc = inline_entry_int(entries, "BitsPerComponent", if format == .Indexed { 1i64 } else { 8i64 })
     if format == .Indexed {
@@ -3301,7 +3316,7 @@ fn run_stream(
             },
             .InlineImage(img) => {
                 let inline_opt = try {
-                    load_inline_image(img.entries.view_of(), img.data.view_of())?
+                    load_inline_image(img.entries.view_of(), img.data.view_of(), data, mut doc, resources)?
                 } catch { _ => Option<ImageData>.None }
                 if inline_opt is .Some(inline_img) {
                     if inline_img.valid() {
