@@ -624,7 +624,8 @@ test "a pass that skips the scroll sync still cancels the stale link click" {
     // A pending zoom target makes the loop pass skip the normal scroll sync;
     // the real stage offset must still cancel the queued click before it resolves.
     s.zoom_scroll_target = .Some(0.0)
-    s.apply_pending_scroll(mut w, s.viewport, true)
+    let vp = s.viewport
+    s.apply_pending_scroll(mut w, vp, true)
     s.zoom_scroll_target = .None
     s.finish_link_release()
     assert !s.link_press_active()
