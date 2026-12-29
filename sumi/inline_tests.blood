@@ -212,8 +212,8 @@ test "inline image masks use one bit per pixel for data length" {
     match toks[0] {
         .InlineImage(img) => {
             assert img.data.len() == 1u64 && img.data[0] == 0x80u8
-            assert img.entries[0].0 == Token.Name("ImageMask")
-            assert img.entries[0].1 == Token.Bool(true)
+            assert img.entries[2].0 == Token.Name("ImageMask")
+            assert img.entries[2].1 == Token.Bool(true)
         }
         _ => assert false
     }
