@@ -6,7 +6,7 @@ namespace sumi
 // one spelling with image XObjects. Image data is kept encoded; callers run
 // inline_decode with the same limit they use for stream data.
 
-pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64
+pub const MAX_INLINE_IMAGE_BYTES: u64 = 134_217_728u64;
 
 @derive(Eq)
 pub struct InlineImage {
