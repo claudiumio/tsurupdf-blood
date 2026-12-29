@@ -432,7 +432,7 @@ fn service_session(mut s: Screen) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// First `<name>-marcacoes.md`, `<name>-marcacoes-2.md`… that does not exist yet.
-fn unique_export_target(path: str) -> str needs { std.sys.Fs } {
+fn unique_export_target(path: str) needs { std.sys.Fs } {
     let out = path.clone()
     let _ = loop (n: u64 = 1u64) {
         let taken = try { std.sys.Fs.exists(out)? } catch { _ => false }
@@ -681,7 +681,7 @@ fn scroll_settings_to_update(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
 fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
     if s.zoom_scroll_target is .None { return false }
     let id = stage_scroll_id()
-    let .Some(area) = ui.Scene.rect_of(scene, id) else { return false }
+    if ui.Scene.rect_of(scene, id) is .None { return false }
     let .Some(target) = s.take_zoom_scroll() else { return false }
     let current = ui.Scene.scroll_of(scene, id)
     let delta = target - current
