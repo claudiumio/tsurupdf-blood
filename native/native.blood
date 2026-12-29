@@ -10,6 +10,7 @@ pub extern service Native {
     fn verify_cms(der: [u8], content: [u8], mut out: [u8]) -> i32 = "tsuro_native_verify_cms"
     fn prefers_dark() -> i32 = "tsuro_native_prefers_dark"
     fn set_default_reader() -> i32 = "tsuro_native_set_default_reader"
+    fn open_url(url: [u8]) -> i32 = "tsuro_native_open_url"
     fn sha256(data: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256"
     fn sha256_file(path: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256_file"
 }
@@ -233,5 +234,36 @@ pub fn sha256_file(path: str) -> Option<str> needs { Native } {
         let n = Native.sha256_file(path_bytes.view_of(), mut out)
         if n != 64i32 { return .None }
         .Some(output_text(out, n))
+    }
+}
+
+fn url_has_scheme(url: str, scheme: str) -> bool {
+    let sl = scheme.len()
+    if url.len() <= sl + 1u64 { return false }
+    if url.byte(sl) != ':' { return false }
+    for i in 0..sl {
+        let b = url.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if lower != scheme.byte(i) { return false }
+    }
+    true
+}
+
+/// Only http, https, mailto and tel URLs may be handed to the system opener.
+pub fn url_scheme_allowed(url: str) -> bool {
+    if url_has_scheme(url, "http") { return true }
+    if url_has_scheme(url, "https") { return true }
+    if url_has_scheme(url, "mailto") { return true }
+    url_has_scheme(url, "tel")
+}
+
+/// Opens an allowed URL with the system handler (open on macOS, xdg-open on
+/// Linux, ShellExecute on Windows). A disallowed scheme is refused here and
+/// never reaches the native layer, which checks the scheme again.
+pub fn open_url(url: str) -> bool needs { Native } {
+    if !url_scheme_allowed(url) { return false }
+    provide { std.mem.Arena } {
+        let bytes = std.bytes.of_str(url)
+        Native.open_url(bytes.view_of()) == 0i32
     }
 }

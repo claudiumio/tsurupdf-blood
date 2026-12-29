@@ -630,6 +630,93 @@ int tsuro_native_set_default_reader(void) {
 }
 #endif
 
+/* --- Opening external links (http, https, mailto, tel only). --- */
+
+static int url_scheme_allowed(const char *url, size_t len) {
+    static const char *const schemes[] = {"http:", "https:", "mailto:", "tel:"};
+    if (!url || len == 0 || len > 4096 || memchr(url, 0, len) != NULL) return 0;
+    for (size_t s = 0; s < sizeof(schemes) / sizeof(schemes[0]); s++) {
+        size_t n = strlen(schemes[s]);
+        if (len <= n) continue;
+        size_t i = 0;
+        for (; i < n; i++) {
+            unsigned char c = (unsigned char)url[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != (unsigned char)schemes[s][i]) break;
+        }
+        if (i == n) return 1;
+    }
+    return 0;
+}
+
+/* Opens an allowed URL with the system handler (open on macOS, xdg-open on
+   Linux) without a shell, so the URL is never interpreted by a command line.
+   Returns 0 when the opener ran or is still running, -1 on a rejected URL or
+   failure. */
+int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
+    if (!url_scheme_allowed((const char *)url, url_len)) return -1;
+    char buf[4100];
+    if (url_len >= sizeof(buf)) return -1;
+    memcpy(buf, url, url_len);
+    buf[url_len] = 0;
+#ifdef __APPLE__
+    const char *opener = "open";
+#else
+    const char *opener = "xdg-open";
+#endif
+    int fds[2];
+    if (pipe(fds) != 0) return -1;
+    /* Close-on-exec on the write end: a successful exec closes it and the
+       parent reads EOF; a failed exec writes its errno instead. */
+    int fd_flags = fcntl(fds[1], F_GETFD);
+    if (fd_flags >= 0) {
+        int set = fcntl(fds[1], F_SETFD, fd_flags | FD_CLOEXEC);
+        (void)set;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        /* Double fork so the opener is reparented to init and reaped there,
+           never left as a zombie of the app. */
+        pid_t detached = fork();
+        if (detached != 0) {
+            close(fds[1]);
+            _exit(detached < 0 ? 126 : 0);
+        }
+        setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execlp(opener, opener, buf, (char *)NULL);
+        int exec_errno = errno;
+        ssize_t wrote = write(fds[1], &exec_errno, sizeof(exec_errno));
+        (void)wrote;
+        _exit(127);
+    }
+    close(fds[1]);
+    int exec_errno = 0;
+    ssize_t got = 0;
+    do {
+        got = read(fds[0], &exec_errno, sizeof(exec_errno));
+    } while (got < 0 && errno == EINTR);
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) return -1;
+    if (got == (ssize_t)sizeof(exec_errno)) return -1;
+    return 0;
+}
+
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
 
 static int env_prefers_dark(void) {

@@ -321,3 +321,19 @@ test "app version matches the package manifest" {
         assert manifest.contains("version: \"${APP_VERSION}\"")
     }
 }
+
+test "settings lists both fullscreen shortcuts" {
+    let s = sel_screen()
+    s.open_settings(mut ui.Cmds.new<Msg>())
+    let w = sel_scene(s)
+    let body = settings_body_id()
+    let area = anchor_rect(w, body)
+    let x = area.x + area.w * 0.5
+    let y = area.y + area.h * 0.5
+    w.input(mut s, ui.Input.Wheel { x, y, dy: 10000.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    let sh = anchor_step(mut w, s)
+    let row = body.child("settings_shortcuts").child("shortcut_fullscreen")
+    assert w.rect_of(row) is .Some(_)
+    assert anchor_run_text(w, sh, anchor_rect(w, row.child("shortcut_label"))) == "Tela cheia"
+    assert anchor_run_text(w, sh, anchor_rect(w, row.child("shortcut_keys"))) == "F11 · Ctrl+Cmd+F"
+}

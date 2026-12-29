@@ -63,6 +63,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
+        service_open_link(mut screen)
         service_open_requests(mut screen)
         service_save(mut screen)
         service_print(mut screen)
@@ -95,36 +96,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let next_bounds = if toggled { bounds } else { track_window_geometry(mut sh, mut screen, bounds, window) }
         // Wait for the new chrome and window size to be laid out before re-anchoring.
         let layout_stable = !toggled && !resized
-        if screen.page_count() > 0u64 {
-            if layout_stable {
-                if screen.take_scroll_page_request() is .Some(page) {
-                    let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
-                    if screen.view_mode is ViewMode.Continuous && !ready {
-                        screen.scroll_page_request = .Some(page)
-                    } else {
-                        let target = if screen.view_mode is ViewMode.Continuous {
-                            continuous_scroll_target(screen.page_layouts(), page)
-                        } else { 0.0 }
-                        let current = ui.Scene.scroll_of(scene, stage_scroll_id())
-                        let delta = target - current
-                        if delta.abs() > 0.5 {
-                            let area = stage_size_with(window, screen.sidebar_visible(), screen.chrome_visible())
-                            let side = if screen.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
-                            let x = BODY_PAD_X + side + area.width * 0.5
-                            let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
-                            scene.input(mut screen, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
-                        }
-                    }
-                }
-            }
-            if screen.view_mode is ViewMode.Continuous && layout_stable && screen.scroll_page_request is .None && screen.zoom_scroll_target is .None {
-                let top = ui.Scene.scroll_of(scene, stage_scroll_id())
-                screen.sync_continuous(top, window)
-            }
-            if screen.view_mode is ViewMode.Single && layout_stable && screen.zoom_scroll_target is .None {
-                screen.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
-            }
-        }
+        screen.apply_pending_scroll(mut scene, window, layout_stable)
         follow_list_selection(mut scene, mut screen)
         let dirty = screen.take_dirty()
         if dirty || resized {
@@ -306,6 +278,14 @@ fn service_default_reader(mut s: Screen) needs { tsuro.native.Native } {
 fn service_title(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     let .Some(title) = s.take_title_request() else { return }
     let _ = sh.set_title(title)
+}
+
+/// Hands a clicked link URI to the system opener; the scheme is rechecked in native.
+fn service_open_link(mut s: Screen) needs { tsuro.native.Native } {
+    let .Some(url) = s.take_link_url_request() else { return }
+    if !tsuro.native.open_url(url) {
+        s.note_status(s.lang.pick("Não foi possível abrir o link.", "Could not open the link."))
+    }
 }
 
 /// Applies a pending theme to the native window and persists the preference.
@@ -707,6 +687,8 @@ fn scroll_settings_to_update(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
 
 /// Scrolls the stage to the offset requested by a wheel zoom once the new
 /// layout is presented, keeping the document point under the pointer in place.
+/// The synthetic wheel anchors at the presented stage rect, not at the viewport
+/// from the pass start, so a layout change in this pass cannot miss the stage.
 fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
     if s.zoom_scroll_target is .None { return false }
     let id = stage_scroll_id()
@@ -715,9 +697,8 @@ fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
     let current = ui.Scene.scroll_of(scene, id)
     let delta = target - current
     if delta.abs() <= 0.5 { return false }
-    let x = area.x + area.w * 0.5
-    let y = area.y + area.h * 0.5
-    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    let anchor = (area.x + area.w * 0.5, area.y + area.h * 0.5)
+    scroll_stage_by_at(mut scene, mut s, anchor, delta)
     s.scroll_top = target
     true
 }

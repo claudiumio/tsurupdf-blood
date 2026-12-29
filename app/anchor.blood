@@ -72,6 +72,9 @@ pub fn open_list_id() -> ui.Id {
 
 /// Scrolls the visible list to its keyboard selection once it has been laid out.
 pub fn follow_list_selection(mut scene: ui.Scene<Msg>, mut s: Screen) {
+    // Resolve a queued link click after this pass sampled the stage scroll
+    // (single and continuous modes both call this right after scroll sync).
+    s.finish_link_release()
     if !s.list_follow { return }
     if !s.palette_open && !s.open_dialog {
         s.list_follow = false
