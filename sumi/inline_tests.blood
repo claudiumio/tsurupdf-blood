@@ -125,15 +125,17 @@ test "filtered inline images ignore an internal EI marker" {
 }
 
 test "inline images decode Flate and LZW filters" {
+    // zlib.compress(b"hello"): 5 gray samples for a 5x1 8-bit image.
     let z = [0x78u8, 0x9cu8, 0xcbu8, 0x48u8, 0xcdu8, 0xc9u8, 0xc9u8, 0x07u8, 0x00u8, 0x06u8, 0x2cu8, 0x02u8, 0x15u8]
-    let s1 = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G /F /Fl ID ", z, " EI")
+    let s1 = il_stream("BI /W 5 /H 1 /BPC 8 /CS /G /F /Fl ID ", z, " EI")
     let t1 = parse_tokens(s1.view_of())
     assert t1.len() == 1u64
     match t1[0] {
         .InlineImage(img) => {
             let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
-            assert samples.len() == 2u64
-            assert samples[0] == 0x48u8 && samples[1] == 0x69u8
+            assert samples.len() == 5u64
+            assert samples[0] == 0x68u8 && samples[1] == 0x65u8 && samples[2] == 0x6cu8
+            assert samples[3] == 0x6cu8 && samples[4] == 0x6fu8
         }
         _ => assert false
     }
