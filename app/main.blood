@@ -55,9 +55,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         if load_doc(mut screen, DEFAULT_DOC) is .Some(message) { screen.error = .Some(message) }
         screen.remember_session()
     }
-    let scene = ui.Scene.new<Msg>(open_w, open_h)
+    let scene_w = initial_bounds.w.round()
+    let scene_h = initial_bounds.h.round()
+    let scene = ui.Scene.new<Msg>(scene_w, scene_h)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
-    let _ = loop (last_w: f32 = open_w, last_h: f32 = open_h, update_job: Option<std.sys.IoChild> = .None, bounds: WindowBounds = initial_bounds, applied_fullscreen: bool = false) {
+    let _ = loop (last_w: f32 = scene_w, last_h: f32 = scene_h, update_job: Option<std.sys.IoChild> = .None, bounds: WindowBounds = initial_bounds, applied_fullscreen: bool = false) {
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
@@ -86,10 +88,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let resized = vp.w != last_w || vp.h != last_h
         screen.set_viewport(window)
         let next_fullscreen = screen.fullscreen
-        if screen.fullscreen != applied_fullscreen {
+        let toggled = screen.fullscreen != applied_fullscreen
+        if toggled {
             let _ = ui.WindowHost.toggle_fullscreen(sh.host_handle())
         }
-        let next_bounds = track_window_geometry(mut sh, mut screen, bounds, window)
+        let next_bounds = if toggled { bounds } else { track_window_geometry(mut sh, mut screen, bounds, window) }
         if screen.page_count() > 0u64 {
             if screen.take_scroll_page_request() is .Some(page) {
                 let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
@@ -799,7 +802,7 @@ fn present(mut sh: ui.Window, mut scene: ui.Scene<Msg>, screen: Screen) needs { 
         let active = scene.wants_frame()
         let _ = sh.present(mut scene, kind, active)
     }
-}
+    }
 
 fn window_display_area(sh: ui.Window) -> Option<ui.Rect> needs { ui.WindowHost } {
     let handle = sh.host_handle()
@@ -826,9 +829,9 @@ fn apply_window_bounds(mut sh: ui.Window, saved: Option<WindowBounds>) -> Window
             }
             target
         },
-        .None => match saved {
-            .Some(b) => b,
-            .None => default_window_bounds(),
+        .None => {
+            let (w, h) = initial_window_size(saved)
+            WindowBounds { w, h, x: 0.0, y: 0.0, positioned: false }
         },
     }
 }
