@@ -293,7 +293,8 @@ fn enc_check_user(padded: [u8; 32], info: EncInfo, id0: [u8]) -> Option<Vec<u8>>
         let _ = loop (k: u64 = 1u64) {
             if k > 19u64 { break k }
             let xk = enc_xor_key(key.view_of(), k.to_u8())
-            res = enc_rc4(xk.view_of(), res.view_of())
+            let nxt = enc_rc4(xk.view_of(), res.view_of())
+            res = nxt
             continue(k + 1u64)
         }
         enc_bytes_eq(res.view_of(), info.u[0..16u64])
@@ -320,7 +321,8 @@ fn enc_check_owner(padded_owner: [u8; 32], info: EncInfo, id0: [u8]) -> Option<V
             if k >= 20u64 { break k }
             let round = 19u64 - k
             let xk = enc_xor_key(okey.view_of(), round.to_u8())
-            cur_o = enc_rc4(xk.view_of(), cur_o.view_of())
+            let nxt = enc_rc4(xk.view_of(), cur_o.view_of())
+            cur_o = nxt
             continue(k + 1u64)
         }
         cur_o
@@ -755,7 +757,7 @@ fn enc_dict_get(a: EncArena, node: u32, key: str) -> Option<u32> {
                 if kl == klen && ks <= pool.len() && kl <= pool.len() - ks {
                     let same = true
                     for j in 0..klen {
-                        if pool[ks + j] != key.byte(j) { same = false; break }
+                        if pool[ks + j] != key.byte(j) { same = false }
                     }
                     if same { return .Some(e.val) }
                 }
@@ -981,7 +983,8 @@ fn enc_decode_filtered(a: EncArena, dict: u32, raw: [u8], limit: u64) -> Vec<u8>
                     let nm = enc_span_str(a, st, ln)
                     fail .Unsupported { what: "stream filter /$nm" }
                 }
-                cur = enc_inflate(cur.view_of(), limit)?
+                let nxt = enc_inflate(cur.view_of(), limit)?
+                cur = nxt
             },
             .Array { st: ast, ln: aln } => {
                 if aln > 8u32 { fail .LimitExceeded { what: "filter chain length" } }
@@ -996,7 +999,8 @@ fn enc_decode_filtered(a: EncArena, dict: u32, raw: [u8], limit: u64) -> Vec<u8>
                                 let nm = enc_span_str(a, st2, ln2)
                                 fail .Unsupported { what: "stream filter /$nm" }
                             }
-                            cur = enc_inflate(cur.view_of(), limit)?
+                            let nxt = enc_inflate(cur.view_of(), limit)?
+                            cur = nxt
                         },
                         _ => fail .Unsupported { what: "non-name stream filter" },
                     }
@@ -1232,7 +1236,7 @@ fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fa
     let .Some(fn_) = enc_dict_get_bytes(a, cf_node, name) else {
         fail .Unsupported { what: "crypt filter /$nstr is missing from /CF" }
     }
-    let method: u8
+    let method = 0u8
     let .Some(cnode) = enc_dict_get(a, fn_, "CFM") else {
         fail .Unsupported { what: "crypt filter /$nstr missing /CFM" }
     }
@@ -1351,8 +1355,8 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
         stmf = m1
         strf = m2
         match l1 {
-            .Some(x) => cf_len = x,
-            .None => match l2 { .Some(y) => cf_len = y, .None => {} }
+            .Some(x) => { cf_len = x },
+            .None => match l2 { .Some(y) => { cf_len = y }, .None => {} }
         }
         if cf_len > 0u64 {
             n = cf_len
@@ -1470,11 +1474,24 @@ fn enc_read_inuse(data: [u8], mut job: EncJob, num: u32, off: u64, depth: u64) -
     EncRaw { arena: arena, node: node, has_stream: has_stream, stream_start: ss, stream_len: sl }
 }
 
+fn enc_objstm_slots(dv: [u8], first: u64, n: u64, stm_num: u32) -> Vec<(u32, u64)> fails { pdf.Error } {
+    let slots: Vec<(u32, u64)> = []
+    let _ = loop (i: u64 = 0u64, pos: u64 = 0u64) {
+        if i >= n { break pos }
+        let .Some((on_u, p1)) = enc_read_uint(dv, pos, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
+        let .Some((oo_u, p2)) = enc_read_uint(dv, p1, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
+        if on_u > 0xFFFF_FFFFu64 || oo_u > dv.len() { fail .InvalidStream { obj_num: stm_num.to_u64() } }
+        slots.push((on_u.to_u32(), oo_u))
+        continue(i + 1u64, p2)
+    }
+    slots
+}
+
 fn enc_load_objstm(
     data: [u8], mut job: EncJob, stm_num: u32, stm_off: u64, stm_gen: u16, depth: u64,
 ) -> u64 fails { pdf.Error } {
     for i in 0..job.objstm_cache.len() {
-        if i < job.objstm_cache.len() && job.objstm_cache[i].num == stm_num { return i }
+        if job.objstm_cache[i].num == stm_num { return i }
     }
     let raw = enc_read_inuse(data, mut job, stm_num, stm_off, depth)?
     if !raw.has_stream { fail .InvalidStream { obj_num: stm_num.to_u64() } }
@@ -1491,16 +1508,7 @@ fn enc_load_objstm(
     let n = n_i.to_u64()
     let first = f_i.to_u64()
     if n > pdf.MAX_OBJSTM_N || first > body_bytes.len() { fail .LimitExceeded { what: "object stream entries" } }
-    let slots: Vec<(u32, u64)> = []
-    let dv = body_bytes.view_of()
-    let _ = loop (i: u64 = 0u64, pos: u64 = 0u64) {
-        if i >= n { break pos }
-        let .Some((on_u, p1)) = enc_read_uint(dv, pos, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
-        let .Some((oo_u, p2)) = enc_read_uint(dv, p1, first) else { fail .InvalidStream { obj_num: stm_num.to_u64() } }
-        if on_u > 0xFFFF_FFFFu64 || oo_u > body_bytes.len() { fail .InvalidStream { obj_num: stm_num.to_u64() } }
-        slots.push((on_u.to_u32(), oo_u))
-        continue(i + 1u64, p2)
-    }
+    let slots = enc_objstm_slots(body_bytes.view_of(), first, n, stm_num)?
     let idx = job.objstm_cache.len()
     job.objstm_cache.push(EncStmBody { num: stm_num, first: first, data: body_bytes, slots: slots })
     idx.to_u64()
@@ -1656,7 +1664,6 @@ fn enc_write_dict_entries(
         for i in 0..n {
             let e = a.entries[s + i]
             if skip_length && enc_span_eq(a, e.kst, e.kln, "Length") {
-                // omit the old /Length; the stream writer appends the new one
             } else {
                 out.push_byte(32u8)
                 enc_write_name_span(mut out, a, e.kst, e.kln)
@@ -1893,12 +1900,9 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     if id0.len() == 0u64 { fail .Unsupported { what: "encryption /ID is empty" } }
     let padded = enc_password_padded(password)
     let key_opt = enc_check_user(padded, info_val, id0.view_of())
-    let key_final: Option<Vec<u8>> = if key_opt is .Some(_) {
-        key_opt
-    } else if password.len() > 0u64 {
-        enc_check_owner(padded, info_val, id0.view_of())
-    } else {
-        .None
+    let key_final: Option<Vec<u8>> = match key_opt {
+        .Some(k) => .Some(k),
+        .None => if password.len() > 0u64 { enc_check_owner(padded, info_val, id0.view_of()) } else { .None },
     }
     let key_bytes = match key_final {
         .Some(k) => k,
@@ -1925,6 +1929,7 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
         .None => {}
     }
     let size = std.num.max<u64>(sc.size, sc.entries.len().to_u64())
+    let key_len_final = info_val.key_len
     let ctx = EncCtx { info: info_val, encrypt_obj_num: enc_num, has_encrypt_obj: has_enc_num }
     let job = EncJob {
         entries: sc.entries,
@@ -1937,7 +1942,7 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
         has_info: has_info,
         id0: id0,
         file_key: key_bytes,
-        key_len: info_val.key_len,
+        key_len: key_len_final,
         ctx: ctx,
         objstm_cache: Vec.new<EncStmBody>(),
     }
