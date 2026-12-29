@@ -1,0 +1,49 @@
+namespace tsuro
+
+// Page-render memory budget for large documents: keep GPU textures only around
+// the pages the reader can see, and render sidebar thumbnails only while they
+// are actually on screen.
+
+pub const CONT_KEEP_PAGES: u64 = 2u64;
+
+pub struct PageKeepRange {
+    start: u64
+    end: u64
+}
+
+/// Rendered-page window to keep around the visible range `[first, last)`,
+/// expanded by `margin` pages and clamped to `[0, total)`.
+pub fn continuous_keep_range(first: u64, last: u64, total: u64, margin: u64) -> PageKeepRange {
+    let start = if first > margin { first - margin } else { 0u64 }
+    let end = if last >= total {
+        total
+    } else {
+        let room = total - last
+        last + std.num.min(margin, room)
+    }
+    PageKeepRange { start, end }
+}
+
+/// Indices of ready page renders outside the keep window, so the loop can
+/// release their textures and re-render them only if they scroll back in.
+pub fn continuous_release_pages(entries: Vec<PageRender>, keep: PageKeepRange) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if entry.ready && (i < keep.start || i >= keep.end) {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// True while a modal overlay owns the screen.
+pub fn Screen.overlay_open(s: Screen) -> bool {
+    s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || (s.pending_open is .Some(_))
+}
+
+/// Thumbnails are rendered one per pass only while the Páginas tab is visible
+/// in the sidebar and no modal covers it.
+pub fn Screen.thumb_work_due(s: Screen) -> bool {
+    s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && s.thumbs.len() < s.pages
+}
