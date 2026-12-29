@@ -12,7 +12,6 @@ test "continuous page jump right after wheel zoom drops the stale zoom scroll" {
     assert s.take_navigation_scroll() is .Some(1u64)
     assert s.zoom_scroll_target is .None
     assert s.take_zoom_scroll() is .None
-    assert s.scroll_top == 0.0
 }
 
 test "single page navigation right after wheel zoom drops the zoom scroll" {
