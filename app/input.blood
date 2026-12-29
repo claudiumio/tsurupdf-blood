@@ -168,7 +168,7 @@ pub fn Screen.take_navigation_scroll(mut s: Screen) -> Option<u64> {
 /// command row or rules, so the stage starts at the window origin.
 pub fn scroll_stage_by(mut scene: ui.Scene<Msg>, mut s: Screen, window: Viewport, delta: f32) {
     let anchor = stage_wheel_anchor(window, s.sidebar_visible(), s.chrome_visible())
-    scene.input(mut s, ui.Input.Wheel { x: anchor.0, y: anchor.1, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    let _ = scene.input(mut s, ui.Input.Wheel { x: anchor.0, y: anchor.1, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
 }
 
 /// Applies a pending page-jump scroll request to the laid-out scene and, once
