@@ -265,6 +265,13 @@ fn enc_t_unlock_ok(doc: [u8], pw: str) -> Vec<u8> fails { pdf.Error } {
     }
 }
 
+fn enc_t_open_count(data: [u8]) -> u64 fails { pdf.Error } {
+    try { open_page_count(data)? } catch {
+        OpenError.Invalid { error } => fail error,
+        OpenError.Encrypted => fail .Unsupported { what: "encrypted PDF" },
+    }
+}
+
 fn enc_t_works(kind: u64, pw: str) -> bool {
     try {
         let doc = enc_t_build(kind, pw)
@@ -327,7 +334,7 @@ test "owner-only encrypted PDFs open for RC4-40, RC4-128 and AES-128" {
 test "page_count and open_page_count auto-open an empty-password PDF" {
     let d = enc_t_build(2u64, "")
     assert page_count(d.view_of())? == 1u64
-    assert open_page_count(d.view_of())? == 1u64
+    assert enc_t_open_count(d.view_of())? == 1u64
 }
 
 test "user password returns NeedsPassword and owner password opens" {
