@@ -95,36 +95,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let next_bounds = if toggled { bounds } else { track_window_geometry(mut sh, mut screen, bounds, window) }
         // Wait for the new chrome and window size to be laid out before re-anchoring.
         let layout_stable = !toggled && !resized
-        if screen.page_count() > 0u64 {
-            if layout_stable {
-                if screen.take_navigation_scroll() is .Some(page) {
-                    let ready = ui.Scene.rect_of(scene, stage_scroll_id()) is .Some(_)
-                    if screen.view_mode is ViewMode.Continuous && !ready {
-                        screen.scroll_page_request = .Some(page)
-                    } else {
-                        let target = if screen.view_mode is ViewMode.Continuous {
-                            continuous_scroll_target(screen.page_layouts(), page)
-                        } else { 0.0 }
-                        let current = ui.Scene.scroll_of(scene, stage_scroll_id())
-                        let delta = target - current
-                        if delta.abs() > 0.5 {
-                            let area = stage_size_with(window, screen.sidebar_visible(), screen.chrome_visible())
-                            let side = if screen.sidebar_visible() { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
-                            let x = BODY_PAD_X + side + area.width * 0.5
-                            let y = TOPBAR_H + COMMAND_H + 2.0 * RULE_H + area.height * 0.5
-                            scene.input(mut screen, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
-                        }
-                    }
-                }
-            }
-            if screen.view_mode is ViewMode.Continuous && layout_stable && screen.scroll_page_request is .None && screen.zoom_scroll_target is .None {
-                let top = ui.Scene.scroll_of(scene, stage_scroll_id())
-                screen.sync_continuous(top, window)
-            }
-            if screen.view_mode is ViewMode.Single && layout_stable && screen.zoom_scroll_target is .None {
-                screen.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
-            }
-        }
+        screen.apply_pending_scroll(mut scene, window, layout_stable)
         follow_list_selection(mut scene, mut screen)
         let dirty = screen.take_dirty()
         if dirty || resized {
