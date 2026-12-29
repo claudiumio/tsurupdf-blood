@@ -1,0 +1,63 @@
+namespace tsuro
+
+test "continuous page jump right after wheel zoom drops the stale zoom scroll" {
+    let s = cont_screen()
+    s.scroll_top = 0.0
+    assert s.apply_wheel_zoom(-50.0, 350.0, 0u64)
+    assert s.zoom_scroll_target is .Some(_)
+    // Home/End, the pager, outline or palette in the same event batch as the wheel.
+    s.go_page(PageNo.from_index(1))
+    // The loop consumes the page request first: the jump owns the scroll and
+    // the old page's zoom anchor must not scroll back after it.
+    assert s.take_navigation_scroll() is .Some(1u64)
+    assert s.zoom_scroll_target is .None
+    assert s.take_zoom_scroll() is .None
+    assert s.scroll_top == 0.0
+}
+
+test "single page navigation right after wheel zoom drops the zoom scroll" {
+    let s = bare_screen()
+    s.adopt_document("doc.pdf", cont_two_page_pdf(), 2u64, PageLabels.empty())
+    s.pages_open = false
+    s.media = MediaBox { width: 300.0, height: 400.0 }
+    s.viewport = Viewport { width: WINDOW_W, height: WINDOW_H }
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.0))
+    s.factor = 1.0
+    s.scroll_page_request = .None
+    assert s.apply_wheel_zoom(-100.0, 250.0, 0u64)
+    assert s.zoom_scroll_target is .Some(_)
+    s.go_page(PageNo.from_index(1))
+    assert s.page.index() == 1u32
+    assert s.take_navigation_scroll() is .Some(0u64)
+    assert s.zoom_scroll_target is .None
+    assert s.take_zoom_scroll() is .None
+}
+
+test "pending page request blocks consuming the zoom scroll before the loop pass" {
+    let s = cont_screen()
+    s.scroll_top = 0.0
+    assert s.apply_wheel_zoom(-50.0, 350.0, 0u64)
+    s.go_page(PageNo.from_index(1))
+    // Even if the zoom scroll were consumed first (e.g. a deferred layout pass),
+    // a pending page request wins and the target is discarded.
+    assert s.take_zoom_scroll() is .None
+    assert s.scroll_page_request is .Some(1u64)
+    assert s.take_navigation_scroll() is .Some(1u64)
+    assert s.zoom_scroll_target is .None
+}
+
+test "other scroll re-anchoring actions after wheel zoom also drop the stale target" {
+    let s = cont_screen()
+    s.scroll_top = 0.0
+    assert s.apply_wheel_zoom(-50.0, 350.0, 0u64)
+    s.go_zoom(Zoom.Width)
+    assert s.take_navigation_scroll() is .Some(0u64)
+    assert s.zoom_scroll_target is .None
+
+    let s2 = cont_screen()
+    s2.scroll_top = 0.0
+    assert s2.apply_wheel_zoom(-50.0, 350.0, 0u64)
+    s2.toggle_view_mode()
+    assert s2.take_navigation_scroll() is .Some(0u64)
+    assert s2.zoom_scroll_target is .None
+}
