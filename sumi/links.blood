@@ -23,8 +23,9 @@ pub struct PageLink {
 const LK_MAX_LINKS: u64 = 4096u64
 const LK_MAX_KID_DEPTH: u64 = 4u64
 const LK_MAX_DEST_DEPTH: u64 = 4u64
-// Total annotation visits per page, including annotations that emit nothing
-// and every /Kids entry visited, so hostile /Kids graphs stay bounded.
+// Total annotation visits per page, including annotations that emit nothing,
+// every /Kids entry visited and attempts that fail to resolve, so hostile
+// /Kids graphs stay bounded.
 const LK_MAX_VISITS: u64 = 4096u64
 
 fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
@@ -33,6 +34,12 @@ fn lk_seen(mut seen: Vec<pdf.ObjId>, id: pdf.ObjId) -> bool {
     }
     seen.push(id)
     false
+}
+
+// A failed visit still spends one unit of the page budget, so a hostile
+// graph of /Kids entries that fail to resolve cannot reclaim the budget.
+fn lk_failed_visit(budget: u64) -> u64 {
+    if budget > 0u64 { budget - 1u64 } else { 0u64 }
 }
 
 fn lk_scheme_is(uri: str, scheme: str) -> bool {
@@ -203,7 +210,7 @@ fn lk_walk(
                                         names, page_nums, page_count, depth + 1u64, mut seen, before, mut out,
                                     )?
                                     next_budget
-                                } catch { _ => before }
+                                } catch { _ => lk_failed_visit(before) }
                             }
                         }
                         return b
@@ -259,7 +266,7 @@ fn lk_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> Vec<PageLink> fails
                     names, page_nums, page_count, 0u64, mut seen, before, mut out,
                 )?
                 left
-            } catch { _ => before }
+            } catch { _ => lk_failed_visit(before) }
         }
     }
     out
