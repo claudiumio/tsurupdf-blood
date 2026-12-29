@@ -1,0 +1,716 @@
+namespace sumi
+
+fn enc_t_bytes(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn enc_t_hex_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    for b in bytes {
+        let hi = (b >> 4u8) & 15u8
+        let lo = b & 15u8
+        out.push_byte(if hi < 10u8 { 48u8 + hi } else { 87u8 + hi })
+        out.push_byte(if lo < 10u8 { 48u8 + lo } else { 87u8 + lo })
+    }
+}
+
+fn enc_t_hex_string(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_byte(60u8)
+    enc_t_hex_bytes(mut out, bytes)
+    out.push_byte(62u8)
+}
+
+fn enc_t_push_off10(mut out: std.bytes.Bytes, off: u64) {
+    let div = 1_000_000_000u64
+    let v = off
+    for _ in 0..10u64 {
+        let d = v / div
+        out.push_byte(48u8 + d.to_u8())
+        v = v % div
+        div = div / 10u64
+    }
+}
+
+fn enc_t_push_be64(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte(((v >> 56u64) & 255u64).to_u8())
+    out.push_byte(((v >> 48u64) & 255u64).to_u8())
+    out.push_byte(((v >> 40u64) & 255u64).to_u8())
+    out.push_byte(((v >> 32u64) & 255u64).to_u8())
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte((v & 255u64).to_u8())
+}
+
+fn enc_t_push_xe(mut out: std.bytes.Bytes, f1: u8, f2: u64, f3: u8) {
+    out.push_byte(f1)
+    enc_t_push_be64(mut out, f2)
+    out.push_byte(f3)
+}
+
+fn enc_t_id0() -> [u8; 16] {
+    [0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8, 0xCDu8, 0xEFu8, 0xFEu8, 0xDCu8, 0xBAu8, 0x98u8, 0x76u8, 0x54u8, 0x32u8, 0x10u8]
+}
+
+fn enc_t_iv() -> [u8; 16] {
+    [0x10u8, 0x21u8, 0x32u8, 0x43u8, 0x54u8, 0x65u8, 0x76u8, 0x87u8, 0x98u8, 0xA9u8, 0xBAu8, 0xCBu8, 0xDCu8, 0xEDu8, 0xFEu8, 0x0Fu8]
+}
+
+fn enc_t_info(kind: u64) -> EncInfo {
+    let o: [u8; 32] = [0; 32]
+    let z: [u8; 32] = [0; 32]
+    if kind == 0u64 {
+        EncInfo { v: 1u64, r: 2u64, key_len: 5u64, o: o, u: z, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
+    } else if kind == 1u64 {
+        EncInfo { v: 2u64, r: 3u64, key_len: 16u64, o: o, u: z, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
+    } else {
+        EncInfo { v: 4u64, r: 4u64, key_len: 16u64, o: o, u: z, p: -4i64, stmf: 2u8, strf: 2u8, encrypt_metadata: true }
+    }
+}
+
+fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 32] {
+    let opad = enc_password_padded(owner_pw)
+    let upad = enc_password_padded(user_pw)
+    let cur: [u8; 16] = std.crypto.md5(opad[0..32u64])
+    if info.r >= 3u64 {
+        for _ in 0..50u64 {
+            let nxt = std.crypto.md5(cur[0..16u64])
+            for i in 0..16u64 { cur[i] = nxt[i] }
+        }
+    }
+    let n = info.key_len
+    let okey = Vec.with_capacity<u8>(n)
+    for i in 0..n { okey.push(cur[i]) }
+    let base = enc_rc4(okey.view_of(), upad[0..32u64])
+    let enc: Vec<u8> = if info.r >= 3u64 {
+        enc_u_rounds(okey.view_of(), base.view_of(), 1u64)
+    } else {
+        enc_bytes_copy(base.view_of())
+    }
+    let o: [u8; 32] = [0; 32]
+    for i in 0..32u64 { o[i] = enc[i] }
+    o
+}
+
+fn enc_t_u(info: EncInfo, fk: [u8], id0: [u8; 16]) -> [u8; 32] {
+    let u: [u8; 32] = [0; 32]
+    if info.r == 2u64 {
+        let uv = enc_rc4(fk, ENC_PAD[0..32u64])
+        for i in 0..32u64 { u[i] = uv[i] }
+    } else {
+        let buf = std.bytes.Bytes.new()
+        buf.push_bytes(ENC_PAD[0..32u64])
+        buf.push_bytes(id0[0..16u64])
+        let d = std.crypto.md5(buf.view_of())
+        let res = enc_u_rounds(fk, d[0..16u64], 0u64)
+        for i in 0..16u64 { u[i] = res[i] }
+        for i in 0..16u64 { u[16u64 + i] = ENC_PAD[i] }
+    }
+    u
+}
+
+fn enc_t_enc_bytes(info: EncInfo, fk: [u8], num: u32, gen: u16, plain: [u8]) -> Vec<u8> {
+    let method = info.strf
+    let ok = enc_obj_key(fk, info.key_len, num, gen, method)
+    if method == 1u8 {
+        return enc_rc4(ok.key[0..ok.len], plain)
+    }
+    let k16: [u8; 16] = [0; 16]
+    for i in 0..16u64 { k16[i] = ok.key[i] }
+    let iv = enc_t_iv()
+    enc_aes_cbc_encrypt(k16, iv, plain)
+}
+
+fn enc_t_hex_enc(mut out: std.bytes.Bytes, info: EncInfo, fk: [u8], num: u32, gen: u16, plain: [u8]) {
+    let enc = enc_t_enc_bytes(info, fk, num, gen, plain)
+    out.push_byte(60u8)
+    enc_t_hex_bytes(mut out, enc.view_of())
+    out.push_byte(62u8)
+}
+
+fn enc_t_encrypt_dict(info: EncInfo, kind: u64) -> Vec<u8> {
+    let eb = std.bytes.Bytes.new()
+    eb.push_str("<< /Filter /Standard /V ")
+    eb.push_u64(info.v)
+    eb.push_str(" /R ")
+    eb.push_u64(info.r)
+    eb.push_str(" /Length ")
+    let tl = if kind == 0u64 { 40u64 } else { 128u64 }
+    eb.push_u64(tl)
+    eb.push_str(" /P -4 /O ")
+    enc_t_hex_string(mut eb, info.o[0..32u64])
+    eb.push_str(" /U ")
+    enc_t_hex_string(mut eb, info.u[0..32u64])
+    if kind == 2u64 {
+        eb.push_str(" /CF << /StdCF << /CFM /AESV2 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF")
+    }
+    eb.push_str(" >>")
+    eb.into_vec()
+}
+
+fn enc_t_pdf(objs: Vec<Vec<u8>>, encrypt_num: u32, id0: [u8; 16]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offsets = Vec.new<u64>()
+    for i in 0..objs.len() {
+        offsets.push(out.len())
+        out.push_u64(i + 1u64)
+        out.push_str(" 0 obj\n")
+        out.push_bytes(objs[i].view_of())
+        out.push_str("\nendobj\n")
+    }
+    let xref_at = out.len()
+    let total = objs.len() + 1u64
+    out.push_str("xref\n0 ")
+    out.push_u64(total)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        enc_t_push_off10(mut out, offsets[i])
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total)
+    out.push_str(" /Root 1 0 R /Info 6 0 R /Encrypt ")
+    out.push_u64(encrypt_num.to_u64())
+    out.push_str(" 0 R /ID [")
+    enc_t_hex_string(mut out, id0[0..16u64])
+    out.push_byte(32u8)
+    enc_t_hex_string(mut out, id0[0..16u64])
+    out.push_str("] >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn enc_t_build(kind: u64, password: str) -> Vec<u8> {
+    let info = enc_t_info(kind)
+    let oo = enc_t_owner_o("dono", password, info)
+    info.o = oo
+    let id0 = enc_t_id0()
+    let fk = enc_file_key_from_padded(enc_password_padded(password), info, id0[0..16u64], info.r, info.key_len, true)
+    let uu = enc_t_u(info, fk.view_of(), id0)
+    info.u = uu
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(enc_t_bytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"))
+    let content = enc_t_bytes("BT /F1 12 Tf 10 40 Td (Hi) Tj ET")
+    let stream_data = enc_t_enc_bytes(info, fk.view_of(), 4u32, 0u16, content.view_of())
+    let sb = std.bytes.Bytes.new()
+    sb.push_str("<< /Length ")
+    sb.push_u64(stream_data.len())
+    sb.push_str(" >>\nstream\n")
+    sb.push_bytes(stream_data.view_of())
+    sb.push_str("\nendstream")
+    objs.push(sb.into_vec())
+    let uri = enc_t_bytes("https://example.com/a")
+    let ab = std.bytes.Bytes.new()
+    ab.push_str("<< /Type /Annot /Subtype /Link /Rect [10 10 60 30] /A << /S /URI /URI ")
+    enc_t_hex_enc(mut ab, info, fk.view_of(), 5u32, 0u16, uri.view_of())
+    ab.push_str(" >> >>")
+    objs.push(ab.into_vec())
+    let title = enc_t_bytes("Titulo")
+    let ib = std.bytes.Bytes.new()
+    ib.push_str("<< /Title ")
+    enc_t_hex_enc(mut ib, info, fk.view_of(), 6u32, 0u16, title.view_of())
+    ib.push_str(" >>")
+    objs.push(ib.into_vec())
+    objs.push(enc_t_bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    objs.push(enc_t_encrypt_dict(info, kind))
+    enc_t_pdf(objs, 8u32, id0)
+}
+
+fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
+    let id0 = enc_t_id0()
+    let zeros: [u8; 32] = [0; 32]
+    let eb = std.bytes.Bytes.new()
+    if kind == 0u64 {
+        eb.push_str("<< /Filter /Acme /V 1 /R 2 /Length 40 /P -4 /O ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" /U ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" >>")
+    } else if kind == 1u64 {
+        let z48: [u8; 48] = [0; 48]
+        eb.push_str("<< /Filter /Standard /V 5 /R 6 /Length 256 /O ")
+        enc_t_hex_string(mut eb, z48[0..48u64])
+        eb.push_str(" /U ")
+        enc_t_hex_string(mut eb, z48[0..48u64])
+        eb.push_str(" >>")
+    } else if kind == 2u64 {
+        eb.push_str("<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /P -4 /O ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" /U ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" /EncryptMetadata false >>")
+    } else {
+        eb.push_str("<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /Identity /StrF /Identity /P -4 /O ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" /U ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
+        eb.push_str(" >>")
+    }
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [] /Count 0 >>"))
+    objs.push(eb.into_vec())
+    enc_t_pdf(objs, 3u32, id0)
+}
+
+fn enc_t_title(data: [u8]) -> str fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let .Some((inum, _igen)) = doc.info_ref else { return "" }
+    let id = pdf.get_obj(data, mut doc, inum)?
+    let dict = pdf.resolve_obj(data, mut doc, id)?
+    let .Some(tn) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Title") else { return "" }
+    let tr = pdf.resolve_obj(data, mut doc, tn)?
+    match pdf.arena_get(doc.arena, tr) {
+        .Str(sp) => {
+            let b = std.bytes.Bytes.new()
+            pdf.push_span(mut b, data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+            std.text.from_utf8_lossy(b.view_of())
+        },
+        _ => "",
+    }
+}
+
+fn enc_t_unlock_ok(doc: [u8], pw: str) -> Vec<u8> fails { pdf.Error } {
+    try { unlock(doc, pw)? } catch {
+        UnlockError.Invalid { error } => fail error,
+        _ => fail .Unsupported { what: "unlock failed" },
+    }
+}
+
+fn enc_t_open_count(data: [u8]) -> u64 fails { pdf.Error } {
+    try { open_page_count(data)? } catch {
+        OpenError.Invalid { error } => fail error,
+        OpenError.Encrypted => fail .Unsupported { what: "encrypted PDF" },
+    }
+}
+
+fn enc_t_works(kind: u64, pw: str) -> bool {
+    try {
+        let doc = enc_t_build(kind, pw)
+        let plain = enc_t_unlock_ok(doc.view_of(), pw)?
+        let text = extract_text(plain.view_of(), 0u64)?
+        let links = page_links(plain.view_of(), 0u64)?
+        let links_ok = if links.len() == 1u64 {
+            match links[0].target {
+                .Uri(u) => u == "https://example.com/a",
+                _ => false,
+            }
+        } else { false }
+        text.text == "Hi" && links_ok && enc_t_title(plain.view_of())? == "Titulo"
+    } catch { _ => false }
+}
+
+fn enc_t_unlock_msg(doc: Vec<u8>, pw: str) -> str {
+    try {
+        let _ = unlock(doc.view_of(), pw)?
+        "ok"
+    } catch {
+        UnlockError.NeedsPassword => "needs",
+        UnlockError.InvalidPassword => "invalid",
+        UnlockError.Unsupported { what } => what.clone(),
+        UnlockError.Invalid { .. } => "invalid-pdf",
+    }
+}
+
+fn enc_t_job() -> EncJob {
+    let ctx = EncCtx { info: enc_t_info(0u64), encrypt_obj_num: 0u32, has_encrypt_obj: false }
+    EncJob {
+        entries: Vec.new<EncXE>(),
+        size: 0u64,
+        root_num: 0u32,
+        root_gen: 0u16,
+        has_root: false,
+        info_num: 0u32,
+        info_gen: 0u16,
+        has_info: false,
+        id0: Vec.new<u8>(),
+        file_key: Vec.new<u8>(),
+        key_len: 0u64,
+        ctx: ctx,
+        objstm_cache: Vec.new<EncStmBody>(),
+    }
+}
+
+fn enc_t_xref_stream_doc(f2: [u8; 8], len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("%PDF-1.5\n")
+    let off = b.len()
+    b.push_str("1 0 obj\n<< /Type /XRef /Size 1 /Index [0 1] /W [1 8 2] /Root 1 0 R /Length ")
+    b.push_u64(len)
+    b.push_str(" >>\nstream\n")
+    b.push_byte(2u8)
+    for i in 0..8u64 { b.push_byte(f2[i]) }
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_str("\nendstream\nendobj\nstartxref\n")
+    b.push_u64(off)
+    b.push_str("\n%%EOF\n")
+    b.into_vec()
+}
+
+fn enc_t_xref_stream_size_doc(size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("%PDF-1.5\n")
+    let off = b.len()
+    b.push_str("1 0 obj\n<< /Type /XRef /Size ")
+    b.push_u64(size)
+    b.push_str(" /W [1 1 1] /Root 1 0 R /Length 3 >>\nstream\nabc\nendstream\nendobj\nstartxref\n")
+    b.push_u64(off)
+    b.push_str("\n%%EOF\n")
+    b.into_vec()
+}
+
+fn enc_t_size_doc(size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size ")
+    b.push_u64(size)
+    b.push_str(" /Root 1 0 R >>\nstartxref\n45\n%%EOF\n")
+    b.into_vec()
+}
+
+fn enc_t_custom(kind: u64, mut objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let info = enc_t_info(kind)
+    let oo = enc_t_owner_o("dono", "", info)
+    info.o = oo
+    let id0 = enc_t_id0()
+    let fk = enc_file_key_from_padded(enc_password_padded(""), info, id0[0..16u64], info.r, info.key_len, true)
+    let uu = enc_t_u(info, fk.view_of(), id0)
+    info.u = uu
+    objs.push(enc_t_encrypt_dict(info, kind))
+    let enc_num = objs.len().to_u32()
+    enc_t_pdf(objs, enc_num, id0)
+}
+
+fn enc_t_encrypted_xref_stream_bad_f2() -> Vec<u8> {
+    let info = enc_t_info(1u64)
+    let oo = enc_t_owner_o("dono", "", info)
+    info.o = oo
+    let id0 = enc_t_id0()
+    let fk = enc_file_key_from_padded(enc_password_padded(""), info, id0[0..16u64], info.r, info.key_len, true)
+    let uu = enc_t_u(info, fk.view_of(), id0)
+    info.u = uu
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.5\n")
+    let off1 = out.len()
+    let body = enc_t_bytes("3 0 << /Type /Catalog >>")
+    let enc_body = enc_t_enc_bytes(info, fk.view_of(), 1u32, 0u16, body.view_of())
+    out.push_str("1 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length ")
+    out.push_u64(enc_body.len())
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(enc_body.view_of())
+    out.push_str("\nendstream\nendobj\n")
+    let off4 = out.len()
+    out.push_str("4 0 obj\n")
+    out.push_bytes(enc_t_encrypt_dict(info, 1u64).view_of())
+    out.push_str("\nendobj\n")
+    let off5 = out.len()
+    let xe = std.bytes.Bytes.new()
+    enc_t_push_xe(mut xe, 0u8, 0u64, 0u8)
+    enc_t_push_xe(mut xe, 1u8, off1, 0u8)
+    enc_t_push_xe(mut xe, 0u8, 0u64, 0u8)
+    enc_t_push_xe(mut xe, 2u8, 0x1_0000_0001u64, 0u8)
+    enc_t_push_xe(mut xe, 1u8, off4, 0u8)
+    enc_t_push_xe(mut xe, 1u8, off5, 0u8)
+    out.push_str("5 0 obj\n<< /Type /XRef /Size 6 /W [1 8 1] /Root 3 0 R /Encrypt 4 0 R /ID [")
+    enc_t_hex_string(mut out, id0[0..16u64])
+    out.push_byte(32u8)
+    enc_t_hex_string(mut out, id0[0..16u64])
+    out.push_str("] /Length ")
+    out.push_u64(xe.len())
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(xe.view_of())
+    out.push_str("\nendstream\nendobj\nstartxref\n")
+    out.push_u64(off5)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+test "rc4 and aes-128 match published vectors" {
+    let k = enc_t_bytes("Key")
+    let p = enc_t_bytes("Plaintext")
+    let rc = enc_rc4(k.view_of(), p.view_of())
+    let rexp: [u8; 9] = [0xBBu8, 0xF3u8, 0x16u8, 0xE8u8, 0xD9u8, 0x40u8, 0xAFu8, 0x0Au8, 0xD3u8]
+    assert enc_bytes_eq(rc.view_of(), rexp[0..9u64])
+
+    let key: [u8; 16] = [0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8]
+    let pt: [u8; 16] = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8]
+    let ct_exp: [u8; 16] = [0x69u8, 0xC4u8, 0xE0u8, 0xD8u8, 0x6Au8, 0x7Bu8, 0x04u8, 0x30u8, 0xD8u8, 0xCDu8, 0xB7u8, 0x80u8, 0x70u8, 0xB4u8, 0xC5u8, 0x5Au8]
+    let rk = enc_aes_expand_rk(key)
+    let sb = enc_aes_sbox()
+    let inv = enc_aes_inv_sbox(sb)
+    let ct = enc_aes_encrypt_block(rk, sb, pt)
+    assert enc_bytes_eq(ct[0..16u64], ct_exp[0..16u64])
+    let back = enc_aes_decrypt_block(rk, inv, ct)
+    assert enc_bytes_eq(back[0..16u64], pt[0..16u64])
+
+    let iv: [u8; 16] = [0; 16]
+    let body = enc_t_bytes("hello world, pdf")
+    let enc = enc_aes_cbc_encrypt(key, iv, body.view_of())
+    let dec = enc_aes_cbc_decrypt(key, enc.view_of())?
+    assert enc_bytes_eq(dec.view_of(), body.view_of())
+}
+
+test "owner-only encrypted PDFs open for RC4-40, RC4-128 and AES-128" {
+    assert enc_t_works(0u64, "")
+    assert enc_t_works(1u64, "")
+    assert enc_t_works(2u64, "")
+}
+
+test "page_count and open_page_count auto-open an empty-password PDF" {
+    let d = enc_t_build(2u64, "")
+    assert page_count(d.view_of())? == 1u64
+    assert enc_t_open_count(d.view_of())? == 1u64
+}
+
+test "user password returns NeedsPassword and owner password opens" {
+    let doc = enc_t_build(2u64, "segredo")
+    assert enc_t_unlock_msg(doc, "") == "needs"
+    assert enc_t_unlock_msg(doc, "errada") == "invalid"
+    let plain = enc_t_unlock_ok(doc.view_of(), "segredo")?
+    assert extract_text(plain.view_of(), 0u64)?.text == "Hi"
+    let owner_plain = enc_t_unlock_ok(doc.view_of(), "dono")?
+    assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
+    let count_err = try {
+        let _ = page_count(doc.view_of())?
+        ""
+    } catch {
+        pdf.Error.Unsupported { what } => what.clone(),
+        _ => "other",
+    }
+    assert count_err == "encrypted PDF"
+}
+
+test "unsupported encryption schemes fail with a clear error" {
+    let unknown = enc_t_unlock_msg(enc_t_simple_pdf(0u64), "")
+    assert unknown.contains("Acme")
+    let v5 = enc_t_unlock_msg(enc_t_simple_pdf(1u64), "")
+    assert v5.contains("AES-256")
+    let meta = enc_t_unlock_msg(enc_t_simple_pdf(2u64), "")
+    assert meta.contains("metadata")
+    let ident = enc_t_unlock_msg(enc_t_simple_pdf(3u64), "")
+    assert ident.contains("Identity")
+}
+
+test "truncated encrypted input fails with MissingStartXref" {
+    let doc = enc_t_build(2u64, "")
+    let cut = doc.len() / 2u64
+    let trunc = doc.view_of()[0..cut].to_vec()
+    let what = try {
+        let _ = unlock(trunc.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.MissingStartXref => "missing-startxref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert what == "missing-startxref"
+}
+
+test "trailer /Size above the xref limit is rejected" {
+    let malformed = enc_t_bytes("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 999999999 /Root 1 0 R >>\nstartxref\n45\n%%EOF\n")
+    let what = try {
+        let _ = unlock(malformed.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.LimitExceeded { what } => what.clone(),
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert what == "xref table size"
+}
+
+test "numeric overflow in an integer token returns None" {
+    let huge = enc_t_bytes("18446744073709551616")
+    match enc_read_uint(huge.view_of(), 0u64, huge.len()) {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+test "xref stream object stream entries above u32 are rejected" {
+    let small: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8]
+    let valid = enc_t_xref_stream_doc(small, 11u64)
+    let copy = enc_t_unlock_ok(valid.view_of(), "")?
+    assert copy.len() == valid.len()
+
+    let big: [u8; 8] = [0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 5u8]
+    let bad = enc_t_xref_stream_doc(big, 11u64)
+    let err = try {
+        let _ = unlock(bad.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.InvalidXref { .. } => "invalid-xref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert err == "invalid-xref"
+}
+
+test "truncated objects and invalid stream lengths fail cleanly" {
+    let no_body = enc_t_bytes("1 0 obj\n")
+    let obj_err = try {
+        let _ = enc_parse_object_value(no_body.view_of(), 0u64, 1u32)?
+        "ok"
+    } catch {
+        pdf.Error.UnexpectedEof { .. } => "eof",
+        _ => "other",
+    }
+    assert obj_err == "eof"
+
+    let neg = enc_t_bytes("1 0 obj\n<< /Length -5 >>\nstream\nx\nendstream\nendobj")
+    let job1 = enc_t_job()
+    let neg_err = try {
+        let _ = enc_read_inuse(neg.view_of(), mut job1, 1u32, 0u64, 0u64)?
+        false
+    } catch {
+        pdf.Error.InvalidStream { obj_num } => obj_num == 1u64,
+        _ => false,
+    }
+    assert neg_err
+
+    let long = enc_t_bytes("1 0 obj\n<< /Length 999 >>\nstream\nab\nendstream\nendobj")
+    let job2 = enc_t_job()
+    let long_err = try {
+        let _ = enc_read_inuse(long.view_of(), mut job2, 1u32, 0u64, 0u64)?
+        false
+    } catch {
+        pdf.Error.InvalidStream { obj_num } => obj_num == 1u64,
+        _ => false,
+    }
+    assert long_err
+
+    let small: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8]
+    let cut_stream = enc_t_xref_stream_doc(small, 99u64)
+    let len_err = try {
+        let _ = unlock(cut_stream.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.InvalidXref { .. } => "invalid-xref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert len_err == "invalid-xref"
+}
+
+test "encrypted xref stream field 2 above u32 fails with InvalidXref" {
+    let doc = enc_t_encrypted_xref_stream_bad_f2()
+    let outcome = try {
+        let _ = unlock(doc.view_of(), "")?
+        "opened"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.InvalidXref { .. } => "invalid-xref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert outcome == "invalid-xref"
+}
+
+test "truncated stream, dictionary and xref fail with specific errors" {
+    let cut_stream = enc_t_bytes("1 0 obj\n<< /Length 10 >>\nstream\nabc")
+    let job = enc_t_job()
+    let stream_err = try {
+        let _ = enc_read_inuse(cut_stream.view_of(), mut job, 1u32, 0u64, 0u64)?
+        false
+    } catch {
+        pdf.Error.InvalidStream { obj_num } => obj_num == 1u64,
+        _ => false,
+    }
+    assert stream_err
+
+    let dict_cut = enc_t_bytes("<< /Type /Page /Parent")
+    let darena = enc_arena_new()
+    let dict_err = try {
+        let _ = enc_parse_value(dict_cut.view_of(), 0u64, dict_cut.len(), mut darena, 0u64)?
+        "ok"
+    } catch {
+        pdf.Error.UnexpectedEof { at } => if at == dict_cut.len() { "eof" } else { "other" },
+        _ => "other",
+    }
+    assert dict_err == "eof"
+
+    let xref_cut = enc_t_bytes("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n45\n%%EOF\n")
+    let xref_err = try {
+        let _ = unlock(xref_cut.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.InvalidXref { .. } => "invalid-xref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert xref_err == "invalid-xref"
+}
+
+test "giant and wrong stream lengths return specific errors" {
+    let giant = enc_t_bytes("1 0 obj\n<< /Length 999999999999 >>\nstream\nabc")
+    let jobg = enc_t_job()
+    let giant_err = try {
+        let _ = enc_read_inuse(giant.view_of(), mut jobg, 1u32, 0u64, 0u64)?
+        false
+    } catch {
+        pdf.Error.InvalidStream { obj_num } => obj_num == 1u64,
+        _ => false,
+    }
+    assert giant_err
+
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [] /Count 0 >>"))
+    objs.push(enc_t_bytes("<< /Length 5 >>\nstream\n0123456789abcdef0123456789\nendstream"))
+    let wrong_doc = enc_t_custom(2u64, mut objs)
+    let wrong_err = try {
+        let _ = unlock(wrong_doc.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.BadDecompress { .. } => "bad-decompress",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert wrong_err == "bad-decompress"
+}
+
+test "sizes above pdf.MAX_XREF_SIZE are rejected with specific errors" {
+    let classic = enc_t_size_doc(pdf.MAX_XREF_SIZE + 1u64)
+    let classic_err = try {
+        let _ = unlock(classic.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.LimitExceeded { what } => what.clone(),
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert classic_err == "xref table size"
+
+    let xstream = enc_t_xref_stream_size_doc(pdf.MAX_XREF_SIZE + 1u64)
+    let xstream_err = try {
+        let _ = unlock(xstream.view_of(), "")?
+        "ok"
+    } catch {
+        UnlockError.Invalid { error } => match error {
+            pdf.Error.InvalidXref { .. } => "invalid-xref",
+            _ => "other",
+        },
+        _ => "other",
+    }
+    assert xstream_err == "invalid-xref"
+}
