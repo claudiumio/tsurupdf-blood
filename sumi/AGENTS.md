@@ -27,7 +27,7 @@ Blood package `sumi` (墨, ink): our pure-Blood PDF engine. It wraps Blood's `pd
 - `render.blood` — page renderer: content tokens, graphics state, paths, text, forms, images, clipping.
 - `geometry.blood` — `Point`, `Rect`, `Matrix` and the page matrix.
 - `path.blood` — `Pt`, `PathSeg`, `Bounds`, `Path`, `Subpath`; bounds and adaptive cubic flattening.
-- `content.blood` — `Token` and the pure content-stream tokenizer (`parse_tokens`), which turns `BI ... ID ... BI` into `Token.InlineImage`; a malformed `BI` emits `Token.Op("BI")` and parsing continues.
+- `content.blood` — `Token` and the pure content-stream tokenizer (`parse_tokens`), which turns `BI ... ID ... EI` into `Token.InlineImage`; a malformed `BI` emits `Token.Op("BI")` and parsing continues.
 - `raster.blood` — `Rgba`, `Canvas`, `FillRule`, `fill`, `stroke` and `rotate_canvas` (clockwise quarter-turn RGBA rotation shared with the app).
 - `render.blood` — page rasterizer, font bank, text/graphics/annotation drawing entry points; `PageSize` and `page_sizes(data)` report every page's rotated media/crop dimensions from one document parse alongside `page_size`.
 - `print.blood` — standalone print selection PDF builder: `PRINT_DPI = 200.0`, `MAX_PRINT_COPIES = 99`, `PrintOrientation { Auto, Portrait, Landscape }`, `print_scale`, `print_clamp_copies`, `print_orientation_turns` and `print_pdf(data, pages, copies, orientation, fallback_regular, fallback_bold)`; renders each unique selected page once at 200 DPI, applies orientation, flattens RGBA over white to RGB, deflates it and writes a PDF 1.4 with one image XObject per unique page and repeated page/content slots for copies. Tests live in `print_tests.blood`.
