@@ -30,26 +30,6 @@ pub const LINK_DRAG_SLOP: f32 = 4.0
 /// Alpha of the accent tint painted over the link under the pointer.
 pub const LINK_HOVER_ALPHA: f32 = 0.16
 
-fn lk_link_scheme_is(uri: str, scheme: str) -> bool {
-    let sl = scheme.len()
-    if uri.len() <= sl + 1u64 { return false }
-    if uri.byte(sl) != ':' { return false }
-    for i in 0..sl {
-        let b = uri.byte(i)
-        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
-        if lower != scheme.byte(i) { return false }
-    }
-    true
-}
-
-/// Only navigable schemes reach the system opener: http, https, mailto and tel.
-pub fn link_uri_allowed(uri: str) -> bool {
-    if lk_link_scheme_is(uri, "http") { return true }
-    if lk_link_scheme_is(uri, "https") { return true }
-    if lk_link_scheme_is(uri, "mailto") { return true }
-    lk_link_scheme_is(uri, "tel")
-}
-
 /// True when the display-space point `p` falls inside the normalized link rect.
 pub fn link_rect_hit(r: sumi.Rect, p: sumi.Point) -> bool {
     p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
@@ -304,10 +284,20 @@ pub fn Screen.finish_link_release(mut s: Screen) {
         },
         .Uri(uri) => {
             let url = uri.clone()
-            if link_uri_allowed(url) {
+            if tsuro.native.url_scheme_allowed(url) {
                 s.link_url_request = .Some(url)
             }
         },
+    }
+}
+
+/// Cancels a pending link press or release when the real stage scroll no
+/// longer matches the last sampled offset. Passes that skip the normal scroll
+/// sync (unstable layout, pending zoom or page jump) call this so the deferred
+/// release never compares against a stale offset.
+pub fn Screen.cancel_link_on_stage_scroll(mut s: Screen, top: f32) {
+    if (top - s.scroll_top).abs() > 0.5 && s.link_press is .Some(_) {
+        s.link_press = .None
     }
 }
 
@@ -317,9 +307,7 @@ pub fn Screen.finish_link_release(mut s: Screen) {
 /// container at paint time, so the pointer coordinates of a later Up still
 /// refer to the old page position and cannot be trusted to re-check the link.
 pub fn Screen.note_stage_scroll(mut s: Screen, top: f32) {
-    if (top - s.scroll_top).abs() > 0.5 && s.link_press is .Some(_) {
-        s.link_press = .None
-    }
+    s.cancel_link_on_stage_scroll(top)
     s.scroll_top = top
 }
 

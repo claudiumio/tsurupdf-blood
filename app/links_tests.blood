@@ -188,21 +188,6 @@ test "link rect screen clamps oversized rects to the page" {
     assert (chuge.x - 20.0).abs() < 0.001 && (chuge.w - 280.0).abs() < 0.001
 }
 
-test "only navigable URI schemes are allowed" {
-    assert link_uri_allowed("https://example.com/a")
-    assert link_uri_allowed("http://example.com")
-    assert link_uri_allowed("HTTPS://Example.com")
-    assert link_uri_allowed("mailto:someone@example.com")
-    assert link_uri_allowed("tel:+5511999999999")
-    assert !link_uri_allowed("javascript:alert(1)")
-    assert !link_uri_allowed("file:///etc/passwd")
-    assert !link_uri_allowed("data:text/html,hi")
-    assert !link_uri_allowed("https")
-    assert !link_uri_allowed("https:")
-    assert !link_uri_allowed("mailto")
-    assert !link_uri_allowed("")
-}
-
 test "a short click on a URI link queues the URL and a drag does not" {
     let s = link_screen()
     // Display rect of the URI link: x 20..120, y 20..50.
@@ -614,6 +599,35 @@ test "a wheel and up in the same input batch do not open the stale link" {
     // Next pass: the scroll bookkeeping cancels the pending click before it resolves.
     s.note_stage_scroll(top1)
     s.finish_link_release()
+    assert s.take_link_url_request() is .None
+}
+
+test "a pass that skips the scroll sync still cancels the stale link click" {
+    let s = links_tall_text_screen()
+    let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+    sel_step(mut w, s)
+    let page = sel_page_rect(w)
+    let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+    let r = ex.chars[0u64].rect
+    let x = page.x + r.x + r.w * 0.5
+    let y = page.y + r.y + r.h * 0.5
+    let scroll_id = stage_scroll_id()
+    let top0 = ui.Scene.scroll_of(w, scroll_id)
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Wheel {
+        x, y, dy: 120.0, dx: 0.0,
+        phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false,
+    })
+    w.input(mut s, ui.Input.Up { x, y })
+    let top1 = ui.Scene.scroll_of(w, scroll_id)
+    assert top1 > top0 + 50.0
+    // A pending zoom target makes the loop pass skip the normal scroll sync;
+    // the real stage offset must still cancel the queued click before it resolves.
+    s.zoom_scroll_target = .Some(0.0)
+    s.apply_pending_scroll(mut w, s.viewport, true)
+    s.zoom_scroll_target = .None
+    s.finish_link_release()
+    assert !s.link_press_active()
     assert s.take_link_url_request() is .None
 }
 
