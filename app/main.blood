@@ -117,9 +117,12 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
                     }
                 }
             }
-            if screen.view_mode is ViewMode.Continuous && layout_stable && screen.scroll_page_request is .None {
+            if screen.view_mode is ViewMode.Continuous && layout_stable && screen.scroll_page_request is .None && screen.zoom_scroll_target is .None {
                 let top = ui.Scene.scroll_of(scene, stage_scroll_id())
                 screen.sync_continuous(top, window)
+            }
+            if screen.view_mode is ViewMode.Single && layout_stable && screen.zoom_scroll_target is .None {
+                screen.scroll_top = ui.Scene.scroll_of(scene, stage_scroll_id())
             }
         }
         follow_list_selection(mut scene, mut screen)
@@ -131,6 +134,9 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
             scene.invalidate()
         }
         present(mut sh, mut scene, screen)
+        if scroll_zoom_to_target(mut scene, mut screen) {
+            present(mut sh, mut scene, screen)
+        }
         if scroll_settings_to_update(mut scene, mut screen) {
             present(mut sh, mut scene, screen)
         }
@@ -696,6 +702,23 @@ fn scroll_settings_to_update(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
     let y = area.y + area.h * 0.5
     scene.input(mut s, ui.Input.Wheel { x, y, dy: 10000.0, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
     s.settings_scroll_update = false
+    true
+}
+
+/// Scrolls the stage to the offset requested by a wheel zoom once the new
+/// layout is presented, keeping the document point under the pointer in place.
+fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
+    if s.zoom_scroll_target is .None { return false }
+    let id = stage_scroll_id()
+    let .Some(area) = ui.Scene.rect_of(scene, id) else { return false }
+    let .Some(target) = s.take_zoom_scroll() else { return false }
+    let current = ui.Scene.scroll_of(scene, id)
+    let delta = target - current
+    if delta.abs() <= 0.5 { return false }
+    let x = area.x + area.w * 0.5
+    let y = area.y + area.h * 0.5
+    scene.input(mut s, ui.Input.Wheel { x, y, dy: delta, dx: 0.0, phase: ui.ScrollPhase.None, momentum_phase: ui.ScrollPhase.None, precise: false })
+    s.scroll_top = target
     true
 }
 

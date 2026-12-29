@@ -375,6 +375,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     s.view_mode = ViewMode.Single
     s.scroll_top = 0.0
     s.scroll_page_request = .None
+    s.zoom_scroll_target = .None
     s.find_open = false
     s.find_current = 0u64
     s.select_dragging = false
@@ -414,6 +415,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     } else if s.view_mode is ViewMode.Continuous {
         .Some(s.page.index().to_u64())
     } else { .Some(0u64) }
+    s.zoom_scroll_target = .None
     s.find_open = t.find_open
     s.find_field = t.find_field
     s.find_hits = t.find_hits

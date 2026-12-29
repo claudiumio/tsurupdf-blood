@@ -150,6 +150,7 @@ pub enum Msg {
     HistoryForward
     ZoomIn
     ZoomOut
+    WheelZoom { dy: f32, y: f32, page: u64 }
     FitPage
     FitWidth
     Rotate
@@ -234,6 +235,7 @@ pub struct Screen {
     page_images: Vec<PageRender>
     scroll_top: f32
     scroll_page_request: Option<u64>
+    zoom_scroll_target: Option<f32>
     viewport: Viewport
     dirty: bool
     open_dialog: bool
@@ -374,6 +376,7 @@ pub fn Screen.new(
         page_images: Vec.new<PageRender>(),
         scroll_top: 0.0,
         scroll_page_request: .None,
+        zoom_scroll_target: .None,
         viewport: Viewport { width: WINDOW_W, height: WINDOW_H },
         dirty: false,
         open_dialog: false,
@@ -757,6 +760,9 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ZoomOut => {
             let current = if s.factor > 0.0 { s.factor } else { 1.0 }
             s.go_zoom(Zoom.Manual(zoom_out(current)))
+        }
+        .WheelZoom { dy, y, page } => {
+            let _ = s.apply_wheel_zoom(dy, y, page)
         }
         .FitPage => s.go_zoom(Zoom.Page),
         .FitWidth => s.go_zoom(Zoom.Width),
@@ -1702,6 +1708,7 @@ pub fn Screen.adopt_document(
     for _ in 0..pages { s.page_images.push(empty_page_render()) }
     s.scroll_top = 0.0
     s.scroll_page_request = if pages > 0u64 { .Some(0u64) } else { .None }
+    s.zoom_scroll_target = .None
     s.page = PageNo.first()
     s.media = MediaBox { width: 612.0, height: 792.0 }
     s.factor = 0.0
@@ -1908,6 +1915,10 @@ fn page_input(move e: ui.InputEvent, dragging: bool, page: u64) -> ui.Reply<Msg>
         .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
         .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
         .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },
+        .Wheel { dy, .. } => match wheel_zoom_message(e.mods, dy, y, page) {
+            .Some(msg) => .Send(msg),
+            .None => .Pass,
+        },
         _ => .Pass,
     }
 }
@@ -3821,6 +3832,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
                     let page = i
                     v.on_input(|move e| page_input(move e, dragging, page))
                 }
+                v.on_input(|move e| continuous_frame_input(move e, i))
             }
             let used = layouts[last - 1u64].top + layouts[last - 1u64].height
             let bottom_h = total_h - used
