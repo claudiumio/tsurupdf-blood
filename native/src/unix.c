@@ -667,6 +667,11 @@ int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        /* Double fork so the opener is reparented to init and reaped there,
+           never left as a zombie of the app. */
+        pid_t detached = fork();
+        if (detached != 0) _exit(detached < 0 ? 126 : 0);
+        setsid();
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
@@ -676,25 +681,10 @@ int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
         execlp(opener, opener, buf, (char *)NULL);
         _exit(127);
     }
-    /* Bound the check for an immediate exec failure; a running opener is left alone. */
     int status = 0;
-    int done = 0;
-    int elapsed_ms = 0;
-    while (!done && elapsed_ms < 200) {
-        pid_t waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid) {
-            done = 1;
-            break;
-        }
-        if (waited < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        struct timespec pause = { 0, 10 * 1000 * 1000 };
-        if (nanosleep(&pause, NULL) < 0 && errno != EINTR) return -1;
-        elapsed_ms += 10;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
     }
-    if (!done) return 0;
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
     return -1;
 }

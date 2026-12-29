@@ -719,13 +719,13 @@ static int url_scheme_allowed(const char *url, size_t len) {
 }
 
 /* Hands an allowed URL to the Windows shell opener; never reaches a command
-   interpreter. Returns 0 on success, -1 on a rejected URL or shell failure. */
+   interpreter. The UTF-8 bytes are widened so non-ASCII URLs survive. Returns
+   0 on success, -1 on a rejected URL or shell failure. */
 int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
     if (!url_scheme_allowed((const char *)url, url_len)) return -1;
-    char buf[4100];
-    if (url_len >= sizeof(buf)) return -1;
-    memcpy(buf, url, url_len);
-    buf[url_len] = 0;
-    HINSTANCE r = ShellExecuteA(NULL, "open", buf, NULL, NULL, SW_SHOWNORMAL);
+    WCHAR *target = wide_from_utf8(url, url_len);
+    if (!target) return -1;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", target, NULL, NULL, SW_SHOWNORMAL);
+    free(target);
     return ((intptr_t)r > 32) ? 0 : -1;
 }
