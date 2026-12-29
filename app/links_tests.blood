@@ -459,3 +459,52 @@ test "a stage scroll cancels a pending link press" {
     s.note_stage_scroll(30.0)
     assert s.scroll_top == 30.0
 }
+
+test "a host scroll event cancels a pending link press" {
+    let s = link_screen()
+    s.begin_link_press(0u64, 60.0, 35.0, false)
+    assert s.link_press_active()
+    // Non-scroll events and empty scrolls leave the press alone.
+    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    assert s.link_press_active()
+    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    assert s.link_press_active()
+    // A wheel with a delta cancels it before the rest of the batch is routed.
+    s.note_host_scroll(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: -1920, t_ns: 0u64 })
+    assert !s.link_press_active()
+}
+
+test "a wheel and release in the same host batch does not open the link" {
+    provide { ui.WindowHost } {
+        let s = links_tall_text_screen()
+        let hsh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)
+        let _ = w.step_host_with(s, mut hsh, { st, mut v => Screen.paint(st, mut v) })
+        let page = sel_page_rect(w)
+        let ex = sumi.extract_text(s.data.view_of(), 0u64)?
+        let r = ex.chars[0u64].rect
+        let x = page.x + r.x + r.w * 0.5
+        let y = page.y + r.y + r.h * 0.5
+        let ax = (x * 16.0).round().to_i32()
+        let ay = (y * 16.0).round().to_i32()
+        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ax, b: ay, t_ns: 0u64 }
+        let press: [ui.engine.HostEvent; 1] = [down]
+        assert route_host_batch(mut hsh, press, 1u64, mut w, mut s)
+        assert s.link_press_active()
+        // Let the main loop present the pending press before the next poll batch.
+        let _ = w.step_host_with(s, mut hsh, { st, mut v => Screen.paint(st, mut v) })
+        assert s.link_press_active()
+        let scroll_id = stage_scroll_id()
+        let top0 = ui.Scene.scroll_of(w, scroll_id)
+        // Wheel and Up in one polled batch: the ui routes both against the last
+        // presented frame, so the Up still carries the pre-scroll page point.
+        let wheel = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0, b: -1920, t_ns: 0u64 }
+        let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ax, b: ay, t_ns: 0u64 }
+        let batch: [ui.engine.HostEvent; 2] = [wheel, up]
+        assert route_host_batch(mut hsh, batch, 2u64, mut w, mut s)
+        // The wheel still scrolled the stage, and the frozen Up did not open the link.
+        assert ui.Scene.scroll_of(w, scroll_id) > top0 + 50.0
+        assert s.take_link_url_request() is .None
+        assert !s.link_press_active()
+    }
+}
