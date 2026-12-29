@@ -901,14 +901,17 @@ fn enc_read_uint(data: [u8], pos: u64, end: u64) -> Option<(u64, u64)> {
     if p >= end { return .None }
     let c0 = data[p]
     if c0 < 48u8 || c0 > 57u8 { return .None }
-    let (stop, val) = loop (i: u64 = p, v: u64 = 0u64) {
-        if i >= end { break (i, v) }
+    let (stop, val, bad) = loop (i: u64 = p, v: u64 = 0u64, over: bool = false) {
+        if i >= end { break (i, v, over) }
         let c = data[i]
-        if c < 48u8 || c > 57u8 { break (i, v) }
+        if c < 48u8 || c > 57u8 { break (i, v, over) }
         let d = (c - 48u8).to_u64()
-        if v > 1_844_674_407_370_955_161u64 || (v == 1_844_674_407_370_955_161u64 && d > 5u64) { return .None }
-        continue(i + 1u64, v * 10u64 + d)
+        if over || v > 1_844_674_407_370_955_161u64 || (v == 1_844_674_407_370_955_161u64 && d > 5u64) {
+            continue(i + 1u64, v, true)
+        }
+        continue(i + 1u64, v * 10u64 + d, false)
     }
+    if bad { return .None }
     if stop < end && enc_is_regular(data[stop]) { return .None }
     .Some((val, stop))
 }
@@ -1513,8 +1516,14 @@ fn enc_objstm_slots(dv: [u8], first: u64, n: u64, stm_num: u32) -> Vec<(u32, u64
 fn enc_load_objstm(
     data: [u8], mut job: EncJob, stm_num: u32, stm_off: u64, stm_gen: u16, depth: u64,
 ) -> u64 fails { pdf.Error } {
-    for i in 0..job.objstm_cache.len() {
-        if job.objstm_cache[i].num == stm_num { return i }
+    let existing: Option<u64> = loop (i: u64 = 0u64) {
+        if i >= job.objstm_cache.len() { break Option.None }
+        if job.objstm_cache[i].num == stm_num { break Option.Some(i) }
+        continue(i + 1u64)
+    }
+    match existing {
+        .Some(found) => { return found },
+        .None => {}
     }
     let raw = enc_read_inuse(data, mut job, stm_num, stm_off, depth)?
     if !raw.has_stream { fail .InvalidStream { obj_num: stm_num.to_u64() } }
@@ -1706,13 +1715,15 @@ fn enc_filter_has_crypt(a: EncArena, dict: u32) -> bool {
                 let n = ln.to_u64()
                 let total = a.items.len().to_u64()
                 if s > total || n > total - s { return false }
-                for i in 0..n {
+                let found = loop (i: u64 = 0u64) {
+                    if i >= n { break false }
                     match enc_obj(a, a.items[s + i]) {
-                        .Name { st: ist, ln: iln } => { if enc_span_eq(a, ist, iln, "Crypt") { return true } },
+                        .Name { st: ist, ln: iln } => if enc_span_eq(a, ist, iln, "Crypt") { break true },
                         _ => {}
                     }
+                    continue(i + 1u64)
                 }
-                false
+                found
             },
             _ => false,
         },
@@ -1863,14 +1874,13 @@ fn enc_find_marker(data: [u8], lit: str) -> bool {
     let n = lit.len()
     if data.len() < n { return false }
     let last = data.len() - n
-    let _ = loop (i: u64 = 0u64) {
-        if i > last { break i }
+    loop (i: u64 = 0u64) {
+        if i > last { break false }
         if data[i] == lit.byte(0u64) {
-            if enc_match_at(data, i, lit) { return true }
+            if enc_match_at(data, i, lit) { break true }
         }
         continue(i + 1u64)
     }
-    false
 }
 
 fn enc_scan_opt(data: [u8]) -> Option<EncScanOut> {
