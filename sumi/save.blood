@@ -203,19 +203,6 @@ fn sv_value(mut out: std.bytes.Bytes, data: [u8], doc: pdf.Doc, id: pdf.ObjId, d
     }
 }
 
-// Display rect (y down) back to a user-space rect (y up) through the inverse page matrix.
-fn sv_user_rect(inv: Matrix, r: Rect) -> Rect {
-    let p0 = Matrix.apply(inv, Point { x: r.x, y: r.y })
-    let p1 = Matrix.apply(inv, Point { x: r.x + r.w, y: r.y })
-    let p2 = Matrix.apply(inv, Point { x: r.x, y: r.y + r.h })
-    let p3 = Matrix.apply(inv, Point { x: r.x + r.w, y: r.y + r.h })
-    let x0 = std.num.min(std.num.min(p0.x, p1.x), std.num.min(p2.x, p3.x))
-    let x1 = std.num.max(std.num.max(p0.x, p1.x), std.num.max(p2.x, p3.x))
-    let y0 = std.num.min(std.num.min(p0.y, p1.y), std.num.min(p2.y, p3.y))
-    let y1 = std.num.max(std.num.max(p0.y, p1.y), std.num.max(p2.y, p3.y))
-    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
-
 fn sv_page_matrix(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> Option<Matrix> fails { pdf.Error } {
     let media = rect_of(data, mut doc, page.inh_mediabox)? ?? Rect { x: 0.0, y: 0.0, w: 612.0, h: 792.0 }
     let crop = rect_of(data, mut doc, page.inh_cropbox)?
@@ -553,7 +540,7 @@ pub fn save_marks(data: [u8], marks: Vec<SaveMark>) -> Vec<u8> fails { pdf.Error
             if mark.rects.is_empty() { continue }
             if mark.kind is SaveKind.Note {
                 let .Some(marker) = note_marker_rect(mark.rects) else { continue }
-                let user_rect = sv_user_rect(inv, marker)
+                let user_rect = inv.transform_rect(marker)
                 sv_write_note(mut out, next, mut written, mark, user_rect, pages[pi].obj_num, pages[pi].gen, serial)
                 extra.push(next)
                 next = next + 1u64
@@ -561,7 +548,7 @@ pub fn save_marks(data: [u8], marks: Vec<SaveMark>) -> Vec<u8> fails { pdf.Error
                 continue
             }
             let user_rects: Vec<Rect> = []
-            for r in mark.rects { user_rects.push(sv_user_rect(inv, r)) }
+            for r in mark.rects { user_rects.push(inv.transform_rect(r)) }
             if user_rects.is_empty() { continue }
             let bbox = sv_union_rect(user_rects)
             let annot_num = next

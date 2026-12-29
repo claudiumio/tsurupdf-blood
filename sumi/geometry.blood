@@ -90,6 +90,21 @@ pub fn Rect.from_corners(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     Rect { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y }
 }
 
+/// Maps `r` through `m` by transforming its four corners and taking the
+/// normalised axis-aligned bounding box. The matrix direction is kept as
+/// given (display to user with the inverse, user to display with page_matrix).
+pub fn Matrix.transform_rect(m: Matrix, r: Rect) -> Rect {
+    let c0 = m.apply(Point { x: r.x, y: r.y })
+    let c1 = m.apply(Point { x: r.x + r.w, y: r.y })
+    let c2 = m.apply(Point { x: r.x + r.w, y: r.y + r.h })
+    let c3 = m.apply(Point { x: r.x, y: r.y + r.h })
+    let min_x = c0.x.min(c1.x).min(c2.x).min(c3.x)
+    let min_y = c0.y.min(c1.y).min(c2.y).min(c3.y)
+    let max_x = c0.x.max(c1.x).max(c2.x).max(c3.x)
+    let max_y = c0.y.max(c1.y).max(c2.y).max(c3.y)
+    Rect.from_corners(min_x, min_y, max_x, max_y)
+}
+
 /// Retângulo sem área (largura ou altura não positiva).
 pub fn Rect.is_empty(r: Rect) -> bool {
     r.w <= 0.0 || r.h <= 0.0
