@@ -11,7 +11,7 @@ namespace sumi
 // - nomes aceitam `#xx`; `#` invalido vira byte literal;
 // - arrays/dicts/strings sem fechamento terminam no EOF;
 // - delimitadores soltos (`]`, `>>`, `)`, `>`) sao ignorados;
-// - imagens inline BI ... ID ... EI viram Token.InlineImage (8.9.7).
+// - inline images BI ... ID ... EI become Token.InlineImage (8.9.7).
 
 @derive(Eq)
 pub enum Token {
