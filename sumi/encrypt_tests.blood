@@ -67,7 +67,8 @@ fn enc_t_u(info: EncInfo, fk: [u8], id0: [u8; 16]) -> [u8; 32] {
         let _ = loop (k: u64 = 1u64) {
             if k > 19u64 { break k }
             let xk = enc_xor_key(fk, k.to_u8())
-            res = enc_rc4(xk.view_of(), res.view_of())
+            let nxt = enc_rc4(xk.view_of(), res.view_of())
+            res = nxt
             continue(k + 1u64)
         }
         for i in 0..16u64 { u[i] = res[i] }
@@ -157,7 +158,8 @@ fn enc_t_build(kind: u64, password: str) -> Vec<u8> {
     let info = enc_t_info(kind)
     let id0 = enc_t_id0()
     let fk = enc_file_key_from_padded(enc_password_padded(password), info, id0[0..16u64], info.r, info.key_len, true)
-    info.u = enc_t_u(info, fk.view_of(), id0)
+    let uu = enc_t_u(info, fk.view_of(), id0)
+    info.u = uu
     let objs = Vec.new<Vec<u8>>()
     objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
     objs.push(enc_t_bytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
