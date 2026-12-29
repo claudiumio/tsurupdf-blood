@@ -93,7 +93,7 @@ fn links_tall_text_screen() -> Screen {
 }
 
 // One 300x200 page with a URI link whose /Rect extends far past the right
-// edge (user [20 150 10000 180] -> display x 20..10020, y 20..50).
+// edge (user [20 150 10000 180] -> display x 20..10000, y 20..50).
 fn links_hostile_doc() -> Vec<u8> {
     let objs = Vec.new<Vec<u8>>()
     objs.push(sel_obj("<< /Type /Catalog /Pages 2 0 R >>"))
@@ -119,9 +119,12 @@ fn links_hostile_screen() -> Screen {
     s
 }
 
+fn link_page_frame_id() -> ui.Id {
+    ui.key("window").child("content").child("body").child("stage").child("page_area").child("page_frame")
+}
+
 fn link_hover_id() -> ui.Id {
-    ui.key("window").child("content").child("body").child("stage").child("page_area")
-        .child("page_frame").child("link_hover_offset").child("link_hover_row").child("link_hover")
+    link_page_frame_id().child("link_hover_offset").child("link_hover_row").child("link_hover")
 }
 
 test "link hit testing matches display-space rectangles" {
@@ -166,8 +169,8 @@ test "link rect maps to rotated page-image pixels" {
 }
 
 test "link rect screen clamps oversized rects to the page" {
-    // /Rect [20 150 10000 180] on 300x200: display x 20..10020, y 20..50.
-    let r = sumi.Rect { x: 20.0, y: 20.0, w: 10000.0, h: 30.0 }
+    // /Rect [20 150 10000 180] on 300x200: display x 20..10000, y 20..50.
+    let r = sumi.Rect { x: 20.0, y: 20.0, w: 9980.0, h: 30.0 }
     let c0 = link_rect_screen(r, 1.0, 0u32, 300.0, 200.0)
     assert (c0.x - 20.0).abs() < 0.001 && (c0.y - 20.0).abs() < 0.001
     assert (c0.w - 280.0).abs() < 0.001 && (c0.h - 30.0).abs() < 0.001
@@ -435,7 +438,9 @@ test "rotated hostile link overlay clamps on the rotated axes" {
     sel_step(mut w, s)
     let page = sel_page_rect(w)
     // Forward-rotate display point (70, 35) through 90°: (base_h - 35, 70) = (165, 70).
-    s.move_link_pointer(0u64, 165.0, 70.0)
+    let x = page.x + 165.0
+    let y = page.y + 70.0
+    w.input(mut s, ui.Input.Move { x, y })
     assert s.link_hover is .Some(_)
     sel_step(mut w, s)
     let .Some(overlay) = w.rect_of(link_hover_id()) else {
@@ -447,6 +452,15 @@ test "rotated hostile link overlay clamps on the rotated axes" {
     assert (overlay.w - 30.0).abs() < 0.5 && (overlay.h - 280.0).abs() < 0.5
     assert overlay.x >= page.x - 0.01 && overlay.x + overlay.w <= page.x + page.w + 0.01
     assert overlay.y >= page.y - 0.01 && overlay.y + overlay.h <= page.y + page.h + 0.01
+    let .Some(bounds) = w.rect_of(link_page_frame_id()) else {
+        assert false
+        return
+    }
+    assert (bounds.w - 200.0).abs() < 0.5 && (bounds.h - 300.0).abs() < 0.5
+    w.input(mut s, ui.Input.Down { x, y })
+    w.input(mut s, ui.Input.Up { x, y })
+    follow_list_selection(mut w, mut s)
+    assert s.take_link_url_request() == .Some("https://example.com/doc".clone())
 }
 
 test "a drag from a link does not activate it" {
