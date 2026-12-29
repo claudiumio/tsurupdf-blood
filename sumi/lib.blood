@@ -1,6 +1,13 @@
 namespace sumi
 
 pub fn page_count(data: [u8]) -> u64 fails { pdf.Error } {
+    match enc_prepare(data)? {
+        .Plain => page_count_plain(data),
+        .Decrypted(bytes) => page_count_plain(bytes.view_of()),
+    }
+}
+
+fn page_count_plain(data: [u8]) -> u64 fails { pdf.Error } {
     let doc = pdf.parse_doc(data)?
     pdf.collect_pages(data, mut doc)?.len()
 }
@@ -10,14 +17,18 @@ pub enum OpenError {
     Invalid { error: pdf.Error },
 }
 
-/// Page count for opening a document. A trailer with `/Encrypt` fails as
-/// `Encrypted`; there is no decryption.
+/// Page count for opening a document. Encrypted documents with an empty user
+/// password open transparently; a required password or unsupported scheme
+/// fails as `Encrypted` until the app asks for the password with `unlock`.
 pub fn open_page_count(data: [u8]) -> u64 fails { OpenError } {
     try { page_count(data)? } catch {
         pdf.Error.Unsupported { what } => {
-            if what == "encrypted PDF" { fail .Encrypted }
+            if what == "encrypted PDF" || enc_document_encrypted(data) { fail .Encrypted }
             fail .Invalid { error: .Unsupported { what } }
         },
-        err => fail .Invalid { error: err },
+        err => {
+            if enc_document_encrypted(data) { fail .Encrypted }
+            fail .Invalid { error: err }
+        },
     }
 }
