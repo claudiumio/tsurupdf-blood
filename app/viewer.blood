@@ -11,16 +11,28 @@ pub const ZOOM_MAX: f32 = 8.0
 /// Reading area after topbar, command row, status bar and body padding;
 /// the sidebar column narrows it when open. No UI math lives outside here.
 pub fn stage_size(window: Viewport, sidebar_open: bool) -> Viewport {
+    stage_size_with(window, sidebar_open, true)
+}
+
+/// Reading area with the app chrome visible or hidden (fullscreen).
+pub fn stage_size_with(window: Viewport, sidebar_open: bool, chrome: bool) -> Viewport {
     let side = if sidebar_open { SIDEBAR_W + SIDEBAR_GAP } else { 0.0 }
+    let bars = if chrome {
+        TOPBAR_H + COMMAND_H + 2.0 * RULE_H + STATUS_H
+    } else { 0.0 }
     Viewport {
         width: (window.width - side - 2.0 * BODY_PAD_X).max(1.0),
-        height: (window.height - TOPBAR_H - COMMAND_H - 2.0 * RULE_H - STATUS_H - BODY_PAD_TOP - BODY_PAD_BOTTOM).max(1.0),
+        height: (window.height - bars - BODY_PAD_TOP - BODY_PAD_BOTTOM).max(1.0),
     }
 }
 
 /// Room available to the page inside the stage padding; fit zooms divide by it.
 pub fn fit_viewport(window: Viewport, sidebar_open: bool) -> Viewport {
-    let s = stage_size(window, sidebar_open)
+    fit_viewport_with(window, sidebar_open, true)
+}
+
+pub fn fit_viewport_with(window: Viewport, sidebar_open: bool, chrome: bool) -> Viewport {
+    let s = stage_size_with(window, sidebar_open, chrome)
     Viewport {
         width: (s.width - 2.0 * STAGE_PAD).max(1.0),
         height: (s.height - 2.0 * STAGE_PAD).max(1.0),
@@ -29,12 +41,20 @@ pub fn fit_viewport(window: Viewport, sidebar_open: bool) -> Viewport {
 
 /// Effective zoom factor for render, draw and label, clamped to the manual range.
 pub fn viewer_factor(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool) -> f32 {
-    ZoomFactor.new(zoom.factor(fit_viewport(window, sidebar_open), media)).get()
+    viewer_factor_with(zoom, window, media, sidebar_open, true)
+}
+
+pub fn viewer_factor_with(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool, chrome: bool) -> f32 {
+    ZoomFactor.new(zoom.factor(fit_viewport_with(window, sidebar_open, chrome), media)).get()
 }
 
 /// Discrete scale for the render cache key.
 pub fn viewer_scale(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool) -> Scale {
-    Scale.from_factor(viewer_factor(zoom, window, media, sidebar_open))
+    viewer_scale_with(zoom, window, media, sidebar_open, true)
+}
+
+pub fn viewer_scale_with(zoom: Zoom, window: Viewport, media: MediaBox, sidebar_open: bool, chrome: bool) -> Scale {
+    Scale.from_factor(viewer_factor_with(zoom, window, media, sidebar_open, chrome))
 }
 
 pub fn zoom_percent(factor: f32) -> i32 { (factor * 100.0).round().to_i32() }
