@@ -178,10 +178,24 @@ test "wheel zoom applies its target in fullscreen even in a short window" {
     assert (ui.Scene.scroll_of(w, stage) - plan.scroll).abs() < 0.5
 }
 
-test "stage wheel anchor starts at the top when chrome is hidden" {
+test "stage wheel anchor starts at the padded top when chrome is hidden" {
     let small = Viewport { width: 600.0, height: 140.0 }
     let framed = stage_wheel_anchor(small, false, true)
-    assert (framed.1 - 92.0).abs() < 0.01
+    assert (framed.1 - 98.0).abs() < 0.01
     let full = stage_wheel_anchor(small, false, false)
-    assert (full.1 - 63.0).abs() < 0.01
+    assert (full.1 - 69.0).abs() < 0.01
+    // Degenerate windows clamp the stage height to 1 pt; the anchor must stay
+    // inside the stage instead of landing above the body padding.
+    let tiny = Viewport { width: 600.0, height: 10.0 }
+    let tiny_framed = stage_wheel_anchor(tiny, false, true)
+    assert tiny_framed.1 >= TOPBAR_H + COMMAND_H + 2.0 * RULE_H + BODY_PAD_TOP
+    let tiny_full = stage_wheel_anchor(tiny, false, false)
+    assert tiny_full.1 >= BODY_PAD_TOP
+}
+
+test "main loop applies pending scroll through the shared helper" {
+    provide { std.sys.Host } {
+        let main = try { std.sys.Fs.read_text("app/main.blood")? } catch { _ => "".clone() }
+        assert main.contains("screen.apply_pending_scroll(mut scene, window, layout_stable)")
+    }
 }
