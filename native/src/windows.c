@@ -698,3 +698,34 @@ int tsuro_native_set_default_reader(void) {
                                 SW_SHOWNORMAL);
     return ((intptr_t)r > 32) ? 4 : -1;
 }
+
+/* --- Opening external links (http, https, mailto, tel only). --- */
+
+static int url_scheme_allowed(const char *url, size_t len) {
+    static const char *const schemes[] = {"http:", "https:", "mailto:", "tel:"};
+    if (!url || len == 0 || len > 4096 || memchr(url, 0, len) != NULL) return 0;
+    for (size_t s = 0; s < sizeof(schemes) / sizeof(schemes[0]); s++) {
+        size_t n = strlen(schemes[s]);
+        if (len <= n) continue;
+        size_t i = 0;
+        for (; i < n; i++) {
+            unsigned char c = (unsigned char)url[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != (unsigned char)schemes[s][i]) break;
+        }
+        if (i == n) return 1;
+    }
+    return 0;
+}
+
+/* Hands an allowed URL to the Windows shell opener; never reaches a command
+   interpreter. Returns 0 on success, -1 on a rejected URL or shell failure. */
+int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
+    if (!url_scheme_allowed((const char *)url, url_len)) return -1;
+    char buf[4100];
+    if (url_len >= sizeof(buf)) return -1;
+    memcpy(buf, url, url_len);
+    buf[url_len] = 0;
+    HINSTANCE r = ShellExecuteA(NULL, "open", buf, NULL, NULL, SW_SHOWNORMAL);
+    return ((intptr_t)r > 32) ? 0 : -1;
+}

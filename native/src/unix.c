@@ -630,6 +630,75 @@ int tsuro_native_set_default_reader(void) {
 }
 #endif
 
+/* --- Opening external links (http, https, mailto, tel only). --- */
+
+static int url_scheme_allowed(const char *url, size_t len) {
+    static const char *const schemes[] = {"http:", "https:", "mailto:", "tel:"};
+    if (!url || len == 0 || len > 4096 || memchr(url, 0, len) != NULL) return 0;
+    for (size_t s = 0; s < sizeof(schemes) / sizeof(schemes[0]); s++) {
+        size_t n = strlen(schemes[s]);
+        if (len <= n) continue;
+        size_t i = 0;
+        for (; i < n; i++) {
+            unsigned char c = (unsigned char)url[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != (unsigned char)schemes[s][i]) break;
+        }
+        if (i == n) return 1;
+    }
+    return 0;
+}
+
+/* Opens an allowed URL with the system handler (open on macOS, xdg-open on
+   Linux) without a shell, so the URL is never interpreted by a command line.
+   Returns 0 when the opener ran or is still running, -1 on a rejected URL or
+   failure. */
+int tsuro_native_open_url(const unsigned char *url, size_t url_len) {
+    if (!url_scheme_allowed((const char *)url, url_len)) return -1;
+    char buf[4100];
+    if (url_len >= sizeof(buf)) return -1;
+    memcpy(buf, url, url_len);
+    buf[url_len] = 0;
+#ifdef __APPLE__
+    const char *opener = "open";
+#else
+    const char *opener = "xdg-open";
+#endif
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execlp(opener, opener, buf, (char *)NULL);
+        _exit(127);
+    }
+    /* Bound the check for an immediate exec failure; a running opener is left alone. */
+    int status = 0;
+    int done = 0;
+    int elapsed_ms = 0;
+    while (!done && elapsed_ms < 200) {
+        pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            done = 1;
+            break;
+        }
+        if (waited < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        struct timespec pause = { 0, 10 * 1000 * 1000 };
+        if (nanosleep(&pause, NULL) < 0 && errno != EINTR) return -1;
+        elapsed_ms += 10;
+    }
+    if (!done) return 0;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    return -1;
+}
+
 /* --- OS appearance probe for ThemePref.System (1 dark, 0 light, -1 unknown). --- */
 
 static int env_prefers_dark(void) {

@@ -98,9 +98,10 @@ pub enum Msg {
     PaletteConfirm
     PaletteActivate { index: u64 }
     SelectDown { page: u64, x: f32, y: f32, clicks: u32, extend: bool }
-    SelectMove { x: f32, y: f32 }
+    SelectMove { page: u64, x: f32, y: f32 }
     SelectUp
     SelectCancel
+    LinkLeave { page: u64 }
     MarkColor { color: Option<MarkColor> }
     DeleteMark { index: u64 }
     CopyMarks
@@ -254,6 +255,11 @@ pub struct Screen {
     select_dragging: bool
     select_chars: Vec<sumi.TextChar>
     select_page: Option<PageNo>
+    link_hover: Option<LinkHover>
+    link_press: Option<LinkPress>
+    link_cache_page: Option<PageNo>
+    link_cache: Vec<sumi.PageLink>
+    link_url_request: Option<str>
     marks: Vec<Mark>
     note_open: bool
     note_field: ui.TextField
@@ -395,6 +401,11 @@ pub fn Screen.new(
         select_dragging: false,
         select_chars: Vec.new<sumi.TextChar>(),
         select_page: .None,
+        link_hover: .None,
+        link_press: .None,
+        link_cache_page: .None,
+        link_cache: Vec.new<sumi.PageLink>(),
+        link_url_request: .None,
         marks: Vec.new<Mark>(),
         note_open: false,
         note_field: ui.TextField {},
@@ -505,6 +516,7 @@ pub fn Screen.go_page(mut s: Screen, target: PageNo) {
     if next != s.page {
         s.page = next
         s.clear_selection()
+        s.clear_link_state()
         s.dirty = true
         s.scroll_page_request = if s.view_mode is ViewMode.Continuous {
             .Some(next.index().to_u64())
@@ -518,6 +530,7 @@ pub fn Screen.go_page(mut s: Screen, target: PageNo) {
 pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
     let changed = !zoom_same(s.zoom, zoom)
     s.zoom = zoom
+    s.clear_link_state()
     s.dirty = true
     if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
     if changed {
@@ -532,6 +545,7 @@ pub fn Screen.rotate_page(mut s: Screen) {
     s.rotation = rotation_next(s.rotation)
     s.selection = .None
     s.select_dragging = false
+    s.clear_link_state()
     if s.view_mode is ViewMode.Continuous { s.scroll_page_request = .Some(s.page.index().to_u64()) }
     s.invalidate_render()
 }
@@ -847,10 +861,23 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PaletteDown => s.move_palette(1i64),
         .PaletteConfirm => s.confirm_palette(mut cmds),
         .PaletteActivate { index } => s.activate_palette(index, mut cmds),
-        .SelectDown { page, x, y, clicks, extend } => s.begin_selection_page(page, x, y, clicks, extend),
-        .SelectMove { x, y } => s.drag_selection(x, y),
-        .SelectUp => s.end_selection(),
-        .SelectCancel => s.cancel_selection(),
+        .SelectDown { page, x, y, clicks, extend } => {
+            s.begin_link_press(page, x, y, extend)
+            s.begin_selection_page(page, x, y, clicks, extend)
+        },
+        .SelectMove { page, x, y } => {
+            s.drag_selection(x, y)
+            s.move_link_pointer(page, x, y)
+        },
+        .SelectUp => {
+            s.end_selection()
+            s.release_link_press()
+        },
+        .SelectCancel => {
+            s.cancel_selection()
+            s.clear_link_state()
+        },
+        .LinkLeave { page } => s.leave_page_links(page),
         .MarkColor { color } => s.set_mark_color(color),
         .DeleteMark { index } => s.remove_mark(index),
         .CopyMarks => s.request_copy_marks(),
@@ -1724,6 +1751,11 @@ pub fn Screen.adopt_document(
     s.select_dragging = false
     s.select_chars = Vec.new<sumi.TextChar>()
     s.select_page = .None
+    s.link_hover = .None
+    s.link_press = .None
+    s.link_cache_page = .None
+    s.link_cache = Vec.new<sumi.PageLink>()
+    s.link_url_request = .None
     s.marks = Vec.new<Mark>()
     s.mark_undo = Vec.new<Vec<Mark>>()
     s.mark_redo = Vec.new<Vec<Mark>>()
@@ -1905,21 +1937,49 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 61u32 }, plain, Msg.ZoomIn)
 }
 
-/// Routes page-image pointer events: left press captures for drag selection,
-/// moves extend while dragging, wheel and other events pass through.
-fn page_input(move e: ui.InputEvent, dragging: bool, page: u64) -> ui.Reply<Msg> {
+/// Routes page-image pointer events: left press captures for drag selection and
+/// link presses, moves extend the drag and track the hovered link, Up releases
+/// both; wheel and other events pass through.
+fn page_input(move e: ui.InputEvent, active: bool, page: u64) -> ui.Reply<Msg> {
     let x = e.x
     let y = e.y
     match e.kind {
         .Down { button: .Left, clicks } => .Send(Msg.SelectDown { page, x, y, clicks, extend: e.mods.shift }),
-        .Move => if dragging { .Send(Msg.SelectMove { x, y }) } else { .Pass },
-        .Up { .. } => if dragging { .Send(Msg.SelectUp) } else { .Pass },
-        .Cancel => if dragging { .Send(Msg.SelectCancel) } else { .Pass },
+        .Move => .Send(Msg.SelectMove { page, x, y }),
+        .Up { .. } => if active { .Send(Msg.SelectUp) } else { .Pass },
+        .Cancel => if active { .Send(Msg.SelectCancel) } else { .Pass },
+        .Leave => .Send(Msg.LinkLeave { page }),
         .Wheel { dy, .. } => match wheel_zoom_message(e.mods, dy, y, page) {
             .Some(msg) => .Send(msg),
             .None => .Pass,
         },
         _ => .Pass,
+    }
+}
+
+/// Paints the accent tint over the link under the pointer, placed inside the
+/// page frame stack so hovering never re-renders the page image.
+fn link_hover_overlay(mut v: ui.View<Msg>, s: Screen, page: u64, factor: f32, base_w: f32, base_h: f32) {
+    if factor <= 0.0 || base_w <= 0.0 || base_h <= 0.0 { return }
+    let .Some(h) = s.link_hover else { return }
+    if h.page != page { return }
+    match s.link_cache_page {
+        .Some(p) => {
+            if p.index().to_u64() != page { return }
+        },
+        .None => return,
+    }
+    if h.index >= s.link_cache.len() { return }
+    let rect = link_rect_screen(s.link_cache[h.index].rect, factor, s.rotation, base_w, base_h)
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    let t = s.tokens
+    let paint = v.style(ui.Style { bg: .Some(t.accent.with_alpha(LINK_HOVER_ALPHA)), radius: 2.0 })
+    v.col("link_hover_offset", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("link_hover_top", .Fixed(1.0), .Fixed(rect.y))
+        v.row("link_hover_row", ui.Box { w: .Fill, h: .Fixed(rect.h) }) { mut v =>
+            v.spacer("link_hover_left", .Fixed(rect.x), .Fixed(1.0))
+            v.rect("link_hover", ui.Box { style: paint, w: .Fixed(rect.w), h: .Fixed(rect.h) })
+        }
     }
 }
 
@@ -3749,12 +3809,14 @@ fn stage(mut v: ui.View<Msg>, s: Screen) {
                     shadow_dy: 4.0,
                     shadow_alpha: 0.18,
                 })
-                v.col("page_frame", ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
+                v.stack("page_frame", ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
                     v.image("page", ui.Size { w: s.image_w, h: s.image_h }, s.image)
-                    let dragging = s.select_dragging
                     let page = s.page.index().to_u64()
-                    v.on_input(|move e| page_input(move e, dragging, page))
+                    link_hover_overlay(mut v, s, page, s.factor, s.media.width * s.factor, s.media.height * s.factor)
                 }
+                let active = s.select_dragging || s.link_press_active()
+                let page = s.page.index().to_u64()
+                v.on_input(|move e| page_input(move e, active, page))
             } else {
                 v.text("pending", t.lang.pick("Renderizando…", "Rendering…"), v.style(ui.Style {
                     font: ui.Font.sized(TEXT_PT, FACE_REGULAR),
@@ -3812,7 +3874,7 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
                     shadow_dy: 4.0,
                     shadow_alpha: 0.18,
                 })
-                v.col_at("page_frame", i, ui.Box {
+                v.stack_at("page_frame", i, ui.Box {
                     style: frame,
                     w: .Fixed(layout.width),
                     h: .Fixed(layout.height),
@@ -3828,11 +3890,16 @@ fn continuous_stage(mut v: ui.View<Msg>, s: Screen, window: Viewport) {
                             color: .Some(t.muted),
                         }))
                     }
-                    let dragging = s.select_dragging
-                    let page = i
-                    v.on_input(|move e| page_input(move e, dragging, page))
+                    let base = if i < s.page_sizes.len() {
+                        s.page_sizes[i]
+                    } else {
+                        sumi.PageSize { width: s.media.width, height: s.media.height }
+                    }
+                    link_hover_overlay(mut v, s, i, layout.factor, base.width * layout.factor, base.height * layout.factor)
                 }
-                v.on_input(|move e| continuous_frame_input(e, i))
+                let active = s.select_dragging || s.link_press_active()
+                let page = i
+                v.on_input(|move e| page_input(move e, active, page))
             }
             let used = layouts[last - 1u64].top + layouts[last - 1u64].height
             let bottom_h = total_h - used

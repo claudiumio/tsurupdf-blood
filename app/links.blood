@@ -1,0 +1,228 @@
+namespace tsuro
+
+// Clickable page links (Onda 1, item 2): hover highlight, short-click
+// navigation and external URI opening. `sumi.page_links_display` returns link
+// rectangles in display space (zoom 1, y down, top-left origin), the same
+// space as `extract_text` chars; the viewer maps pointer positions into it
+// through the current factor and the app's display rotation.
+
+@derive(Copy, Eq)
+pub struct LinkHover {
+    pub page: u64
+    pub index: u64
+}
+
+@derive(Copy)
+pub struct LinkPress {
+    pub page: u64
+    pub index: u64
+    pub x: f32
+    pub y: f32
+    pub moved: bool
+}
+
+/// Pointer travel (points) that turns a press on a link into a drag (selection).
+pub const LINK_DRAG_SLOP: f32 = 4.0
+/// Alpha of the accent tint painted over the link under the pointer.
+pub const LINK_HOVER_ALPHA: f32 = 0.16
+
+fn lk_link_scheme_is(uri: str, scheme: str) -> bool {
+    let sl = scheme.len()
+    if uri.len() <= sl + 1u64 { return false }
+    if uri.byte(sl) != ':' { return false }
+    for i in 0..sl {
+        let b = uri.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if lower != scheme.byte(i) { return false }
+    }
+    true
+}
+
+/// Only navigable schemes reach the system opener: http, https, mailto and tel.
+pub fn link_uri_allowed(uri: str) -> bool {
+    if lk_link_scheme_is(uri, "http") { return true }
+    if lk_link_scheme_is(uri, "https") { return true }
+    if lk_link_scheme_is(uri, "mailto") { return true }
+    lk_link_scheme_is(uri, "tel")
+}
+
+/// True when the display-space point `p` falls inside the normalized link rect.
+pub fn link_rect_hit(r: sumi.Rect, p: sumi.Point) -> bool {
+    p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+}
+
+/// Index of the link under a display-space point; the first match wins on overlap.
+pub fn link_at_point(links: Vec<sumi.PageLink>, p: sumi.Point) -> Option<u64> {
+    for i in 0..links.len() {
+        if link_rect_hit(links[i].rect, p) { return .Some(i) }
+    }
+    .None
+}
+
+/// Screen rectangle, in pixels of the rotated page image, for a display-space
+/// link rect: scaled by `factor` and rotated by `turns` around the page.
+/// `base_w`/`base_h` are the unrotated page dimensions at `factor`.
+pub fn link_rect_screen(r: sumi.Rect, factor: f32, turns: u32, base_w: f32, base_h: f32) -> sumi.Rect {
+    let x0 = r.x * factor
+    let y0 = r.y * factor
+    let x1 = (r.x + r.w) * factor
+    let y1 = (r.y + r.h) * factor
+    let (ax, ay) = rotate_point(x0, y0, turns, base_w, base_h)
+    let (bx, by) = rotate_point(x1, y1, turns, base_w, base_h)
+    let lx = std.num.min(ax, bx)
+    let ly = std.num.min(ay, by)
+    let hx = std.num.max(ax, bx)
+    let hy = std.num.max(ay, by)
+    sumi.Rect { x: lx, y: ly, w: hx - lx, h: hy - ly }
+}
+
+pub fn same_link_hover(a: Option<LinkHover>, b: Option<LinkHover>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x.page == y.page && x.index == y.index,
+            .None => false,
+        },
+        .None => match b {
+            .Some(_) => false,
+            .None => true,
+        },
+    }
+}
+
+/// True once the pointer traveled past the drag slop from the press point.
+pub fn link_press_moved(p: LinkPress, x: f32, y: f32) -> bool {
+    let dx = x - p.x
+    let dy = y - p.y
+    dx * dx + dy * dy > LINK_DRAG_SLOP * LINK_DRAG_SLOP
+}
+
+/// True while a press on a link waits for release.
+pub fn Screen.link_press_active(s: Screen) -> bool {
+    s.link_press is .Some(_)
+}
+
+/// Drops hover and pending press; repaints only when something was shown.
+pub fn Screen.clear_link_state(mut s: Screen) {
+    let had = (s.link_hover is .Some(_)) || (s.link_press is .Some(_))
+    s.link_hover = .None
+    s.link_press = .None
+    if had { s.dirty = true }
+}
+
+fn Screen.set_link_hover(mut s: Screen, hover: Option<LinkHover>) {
+    if same_link_hover(s.link_hover, hover) { return }
+    s.link_hover = hover
+    s.dirty = true
+}
+
+/// Caches the links of `page` in display space; failures cache an empty list
+/// so a hostile or broken page is not reparsed on every pointer move.
+fn Screen.ensure_links_page(mut s: Screen, page: u64) {
+    if s.pages == 0u64 || page >= s.pages { return }
+    match s.link_cache_page {
+        .Some(p) => {
+            if p.index().to_u64() == page { return }
+        },
+        .None => (),
+    }
+    let links = try { sumi.page_links_display(s.data.view_of(), page)? } catch { _ => Vec.new<sumi.PageLink>() }
+    s.link_cache = links
+    s.link_cache_page = .Some(PageNo.from_index(page.to_u32()))
+}
+
+fn Screen.link_index_at(s: Screen, page: u64, x: f32, y: f32) -> Option<u64> {
+    if s.pages == 0u64 || page >= s.pages { return .None }
+    let factor = if s.view_mode is ViewMode.Continuous { s.page_factor(page) } else { s.factor }
+    if factor <= 0.0 { return .None }
+    match s.link_cache_page {
+        .Some(p) => {
+            if p.index().to_u64() != page { return .None }
+        },
+        .None => return .None,
+    }
+    let pt = s.selection_point_on(page, x, y)
+    link_at_point(s.link_cache, pt)
+}
+
+/// Pointer press on `page`: remembers the link under the pointer so a short
+/// click can activate it. Shift-click keeps extending the text selection.
+pub fn Screen.begin_link_press(mut s: Screen, page: u64, x: f32, y: f32, extend: bool) {
+    if extend || s.pages == 0u64 || page >= s.pages {
+        s.link_press = .None
+        return
+    }
+    s.ensure_links_page(page)
+    match s.link_index_at(page, x, y) {
+        .Some(index) => {
+            s.link_press = .Some(LinkPress { page, index, x, y, moved: false })
+            s.set_link_hover(.Some(LinkHover { page, index }))
+        },
+        .None => {
+            s.link_press = .None
+            s.set_link_hover(.None)
+        },
+    }
+}
+
+/// Pointer movement over a page: tracks the hovered link and turns the press
+/// into a drag once the pointer leaves the slop or the pressed link.
+pub fn Screen.move_link_pointer(mut s: Screen, page: u64, x: f32, y: f32) {
+    if s.pages == 0u64 || page >= s.pages { return }
+    s.ensure_links_page(page)
+    let hit = s.link_index_at(page, x, y)
+    match s.link_press {
+        .Some(p) => {
+            if p.page == page && !p.moved {
+                let left = match hit {
+                    .Some(i) => i != p.index,
+                    .None => true,
+                }
+                if left || link_press_moved(p, x, y) {
+                    s.link_press = .Some(LinkPress { page: p.page, index: p.index, x: p.x, y: p.y, moved: true })
+                }
+            }
+        },
+        .None => (),
+    }
+    match hit {
+        .Some(index) => s.set_link_hover(.Some(LinkHover { page, index })),
+        .None => s.set_link_hover(.None),
+    }
+}
+
+/// Pointer left the page image: drop a hover on that page unless a press is captured.
+pub fn Screen.leave_page_links(mut s: Screen, page: u64) {
+    match s.link_hover {
+        .Some(h) => {
+            if h.page == page && s.link_press is .None { s.set_link_hover(.None) }
+        },
+        .None => (),
+    }
+}
+
+/// Pointer release: a press that did not drag activates its link. Internal
+/// destinations navigate through the reading history; URIs are queued for the
+/// system opener after rechecking the allowed schemes.
+pub fn Screen.release_link_press(mut s: Screen) {
+    let .Some(p) = s.link_press else { return }
+    s.link_press = .None
+    if p.moved { return }
+    s.ensure_links_page(p.page)
+    if p.index >= s.link_cache.len() { return }
+    match s.link_cache[p.index].target {
+        .Page(n) => {
+            s.set_link_hover(.None)
+            s.go_page(PageNo.from_index(n.to_u32()))
+        },
+        .Uri(uri) => {
+            if link_uri_allowed(uri) {
+                s.link_url_request = .Some(uri)
+            }
+        },
+    }
+}
+
+/// Consumes the URI queued by the last activated link, if any.
+pub fn Screen.take_link_url_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.link_url_request, .None)
+}

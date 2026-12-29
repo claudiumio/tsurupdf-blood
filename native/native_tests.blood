@@ -83,3 +83,28 @@ test "release redirect yields the tag, an empty list or a failure" {
     assert parse_release(-1i32, "") is ReleaseReply.Failed
     assert parse_release(0i32, "") is ReleaseReply.Failed
 }
+
+test "url scheme allowlist accepts only http, https, mailto and tel" {
+    assert url_scheme_allowed("https://example.com")
+    assert url_scheme_allowed("http://example.com")
+    assert url_scheme_allowed("HTTPS://example.com")
+    assert url_scheme_allowed("mailto:a@b.c")
+    assert url_scheme_allowed("tel:+5511999999999")
+    assert !url_scheme_allowed("javascript:alert(1)")
+    assert !url_scheme_allowed("file:///etc/passwd")
+    assert !url_scheme_allowed("data:text/html,x")
+    assert !url_scheme_allowed("https")
+    assert !url_scheme_allowed("https:")
+    assert !url_scheme_allowed("mailto")
+    assert !url_scheme_allowed("")
+}
+
+test "open_url refuses disallowed schemes before reaching the opener" {
+    provide { Native } {
+        assert !open_url("javascript:alert(1)")
+        assert !open_url("file:///etc/passwd")
+        assert !open_url("data:text/html,x")
+        assert !open_url("https:")
+        assert !open_url("")
+    }
+}
