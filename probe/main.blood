@@ -105,9 +105,9 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     }
     if args.len() >= 2u64 && args[1] == "--repeat" {
         if args.len() != 4u64 { fail .Msg { text: "usage: probe <input.pdf> --repeat <count> <page>" } }
-        let count = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad repeat count: ${args[2]}" } }
+        let reps = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad repeat count: ${args[2]}" } }
         let page = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad page: ${args[3]}" } }
-        return ProbeArgs { input, command: .Repeat { count, page } }
+        return ProbeArgs { input, command: .Repeat { count: reps, page } }
     }
     if args.len() >= 2u64 && args[1] == "--printers" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --printers" } }
@@ -383,15 +383,15 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
 
     let t0 = std.time.Timer.start()
     let data = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
-    let count = try { sumi.open_page_count(data.view_of())? } catch {
+    let doc_pages = try { sumi.open_page_count(data.view_of())? } catch {
         sumi.OpenError.Encrypted => return bad("${input}: encrypted PDF (password or restrictions); decryption is not supported"),
         sumi.OpenError.Invalid { error } => return bad("parse ${input}: ${error}"),
     }
 
     let code = match parsed.command {
         .Text { page } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let extracted = try { sumi.extract_text(data.view_of(), page)? } catch { err => return bad("extract page ${page}: ${err}") }
             say("${extracted.text}\n")
@@ -399,7 +399,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
         },
         .Find { query } => {
             let total = 0u64
-            for i in 0..count {
+            for i in 0..doc_pages {
                 let rects = sumi.find_matches(data.view_of(), i, query)
                 let n = rects.len()
                 total = total + n
@@ -410,65 +410,65 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
                     say("page=${i} matches=${n} first=${r.x},${r.y},${r.w},${r.h}\n")
                 }
             }
-            say("pages=${count} query=\"${query}\" total=${total}\n")
+            say("pages=${doc_pages} query=\"${query}\" total=${total}\n")
             0u8
         },
         .Info => {
-            say("pages=${count}\n")
+            say("pages=${doc_pages}\n")
             0u8
         },
         .Unlock => {
             let unlocked = try { sumi.unlock(data.view_of(), "")? } catch { _ => return bad("unlock failed for ${input}") }
-            say("pages=${count} bytes=${unlocked.len()}\n")
+            say("pages=${doc_pages} bytes=${unlocked.len()}\n")
             0u8
         },
-        .Print { output, first, count: n_pages, copies, orientation } => {
+        .Print { output, first, count, copies, orientation } => {
             let selected = Vec.new<u64>()
-            for i in 0..n_pages { selected.push(first + i) }
+            for i in 0..count { selected.push(first + i) }
             let empty = Vec.new<u8>()
             let printed = try { sumi.print_pdf(data.view_of(), selected, copies, orientation, empty.view_of(), empty.view_of())? } catch { err => return bad("print: ${err}") }
             let len = printed.len()
             try { std.sys.Fs.write(output, printed)? } catch { err => return bad("write ${output}: ${err}") }
-            say("pages=${count} printed=${n_pages} copies=${copies} bytes=${len} out=${output}\n")
+            say("pages=${doc_pages} printed=${count} copies=${copies} bytes=${len} out=${output}\n")
             0u8
         },
         .Tabs { tabs, page } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let total_tabs = if tabs == 0u64 { 1u64 } else { tabs }
             let empty = Vec.new<u8>()
             let extra = Vec.new<Vec<u8>>()
             let first_canvas = try { sumi.render_page_with_fonts(data.view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("render tab 0: ${err}") }
-            say("tab=0 pages=${count} page=${page} size=${first_canvas.width}x${first_canvas.height}\n")
+            say("tab=0 pages=${doc_pages} page=${page} size=${first_canvas.width}x${first_canvas.height}\n")
             for k in 1..total_tabs {
                 let one = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
                 extra.push(one)
                 let ti = extra.len() - 1u64
                 let canvas = try { sumi.render_page_with_fonts(extra[ti].view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("render tab ${k}: ${err}") }
-                say("tab=${k} pages=${count} page=${page} size=${canvas.width}x${canvas.height}\n")
+                say("tab=${k} pages=${doc_pages} page=${page} size=${canvas.width}x${canvas.height}\n")
             }
             0u8
         },
-        .Repeat { count: reps, page } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+        .Repeat { count, page } => {
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let empty = Vec.new<u8>()
             let query = "brown fox"
-            for i in 0..reps {
+            for i in 0..count {
                 let canvas = try { sumi.render_page_with_fonts(data.view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("repeat render ${i}: ${err}") }
                 let extracted = try { sumi.extract_text(data.view_of(), page)? } catch { err => return bad("repeat text ${i}: ${err}") }
                 let rects = sumi.find_matches(data.view_of(), page, query)
-                if i + 1u64 == reps {
-                    say("repeat=${reps} pages=${count} page=${page} canvas=${canvas.width}x${canvas.height} chars=${extracted.chars.len()} matches=${rects.len()}\n")
+                if i + 1u64 == count {
+                    say("repeat=${count} pages=${doc_pages} page=${page} canvas=${canvas.width}x${canvas.height} chars=${extracted.chars.len()} matches=${rects.len()}\n")
                 }
             }
             0u8
         },
         .Save { output, page, rect } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let marks = Vec.new<sumi.SaveMark>()
             let rects = Vec.new<sumi.Rect>()
@@ -482,15 +482,15 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             })
             let saved = try { sumi.save_marks(data.view_of(), marks)? } catch { err => return bad("save: ${err}") }
             try { std.sys.Fs.write(output, saved)? } catch { err => return bad("write ${output}: ${err}") }
-            say("pages=${count} page=${page} bytes=${saved.len()} out=${output}\n")
+            say("pages=${doc_pages} page=${page} bytes=${saved.len()} out=${output}\n")
             0u8
         },
         .Outline => {
-            let items = try { sumi.outline(data.view_of(), count)? } catch { err => return bad("outline: ${err}") }
+            let items = try { sumi.outline(data.view_of(), doc_pages)? } catch { err => return bad("outline: ${err}") }
             for item in items {
                 say("depth=${item.depth} page=${item.page} title=${item.title}\n")
             }
-            say("pages=${count} items=${items.len()}\n")
+            say("pages=${doc_pages} items=${items.len()}\n")
             0u8
         },
         .Printers => {
@@ -511,7 +511,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
         .Verify => {
             let sigs = sumi.extract_signatures(data.view_of())
             let sigfield = if sumi.has_signature_field(data.view_of()) { 1u64 } else { 0u64 }
-            say("pages=${count} signatures=${sigs.len()} sigfield=${sigfield}\n")
+            say("pages=${doc_pages} signatures=${sigs.len()} sigfield=${sigfield}\n")
             for i in 0..sigs.len() {
                 let sig = sigs[i]
                 let content = sumi.signed_content(data.view_of(), sig)
@@ -569,8 +569,8 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             }
         },
         .Render { output, page, zoom, fonts } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let regular = Vec.new<u8>()
             let bold = Vec.new<u8>()
@@ -591,7 +591,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             let png = try { image.png_encode(img)? } catch { err => return bad("encode png: ${err}") }
             try { std.sys.Fs.write(output, png)? } catch { err => return bad("write ${output}: ${err}") }
             let total_ms = t0.elapsed_ms()
-            say("pages=${count} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
+            say("pages=${doc_pages} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
             0u8
         },
     }
