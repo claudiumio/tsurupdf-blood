@@ -1794,6 +1794,195 @@ fn load_image(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, raw: [u8]) -> Optio
     .Some(img)
 }
 
+fn inline_decode_array(entries: [(Token, Token)], components: u64, indexed_bits: u64) -> Vec<f32> {
+    let default = if indexed_bits == 0u64 { default_decode(components) } else { indexed_default_decode(indexed_bits) }
+    let nums = inline_entry_numbers(entries, "Decode")
+    if nums.len() != components * 2u64 { return default }
+    nums
+}
+
+// Image colour space for an inline image dictionary: device spaces by name,
+// or an Indexed array whose lookup is the hex/string token in the entries.
+fn inline_image_space(
+    entries: [(Token, Token)],
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+) -> Option<ImageSpace> fails { pdf.Error } {
+    let cs_name = inline_entry_name(entries, "ColorSpace")
+    if cs_name == "DeviceGray" { return .Some(ImageSpace { format: .Gray, palette: Vec.new<u8>() }) }
+    if cs_name == "DeviceRGB" { return .Some(ImageSpace { format: .Rgb, palette: Vec.new<u8>() }) }
+    if cs_name == "DeviceCMYK" { return .Some(ImageSpace { format: .Cmyk, palette: Vec.new<u8>() }) }
+    if cs_name != "" {
+        let .Some(cs_id) = resource_entry(data, mut doc, resources, "ColorSpace", cs_name)? else { return .None }
+        return space_of_obj(data, mut doc, cs_id)?
+    }
+    for i in 0..entries.len() {
+        match entries[i].0 {
+            .Name(k) => {
+                if k == "ColorSpace" {
+                    match entries[i].1 {
+                        .Array(items) => {
+                            if items.len() < 4u64 { return .None }
+                            match items[0] {
+                                .Name(s) => { if s != "Indexed" { return .None } },
+                                _ => return .None,
+                            }
+                            let base_name = ""
+                            match items[1] {
+                                .Name(b) => { base_name = b.clone() },
+                                _ => return .None,
+                            }
+                            let comps = if base_name == "DeviceGray" { 1u64 } else if base_name == "DeviceRGB" { 3u64 } else if base_name == "DeviceCMYK" { 4u64 } else { return .None }
+                            let hival = 0i64
+                            match items[2] {
+                                .Int(v) => { hival = v },
+                                .Real(v) => { hival = v.floor().to_i64() },
+                                _ => return .None,
+                            }
+                            if hival < 0i64 || hival > 65535i64 { return .None }
+                            let lookup = Vec.new<u8>()
+                            match items[3] {
+                                .Hex(b) => { for x in b { lookup.push(x) } },
+                                .Str(b) => { for x in b { lookup.push(x) } },
+                                _ => return .None,
+                            }
+                            if lookup.len() < comps { return .None }
+                            let wanted = hival.to_u64() + 1u64
+                            let available = lookup.len() / comps
+                            let count = if wanted < available { wanted } else { available }
+                            let palette = Vec.new<u8>()
+                            for j in 0..count {
+                                let off = j * comps
+                                if base_name == "DeviceGray" {
+                                    let g = lookup[off]
+                                    palette.push(g); palette.push(g); palette.push(g)
+                                } else if base_name == "DeviceRGB" {
+                                    palette.push(lookup[off])
+                                    palette.push(lookup[off + 1u64])
+                                    palette.push(lookup[off + 2u64])
+                                } else {
+                                    let px = cmyk_rgba(
+                                        lookup[off].to_f32() / 255.0,
+                                        lookup[off + 1u64].to_f32() / 255.0,
+                                        lookup[off + 2u64].to_f32() / 255.0,
+                                        lookup[off + 3u64].to_f32() / 255.0,
+                                    )
+                                    palette.push(px.r); palette.push(px.g); palette.push(px.b)
+                                }
+                            }
+                            return .Some(ImageSpace { format: .Indexed, palette })
+                        },
+                        _ => {}
+                    }
+                    return .None
+                }
+            },
+            _ => {}
+        }
+    }
+    .None
+}
+
+// Builds ImageData for a BI/ID/EI inline image from the normalised entries
+// and encoded payload, mirroring load_image's checks and sample layout.
+fn load_inline_image(
+    entries: [(Token, Token)],
+    raw: [u8],
+    data: [u8],
+    mut doc: pdf.Doc,
+    resources: Option<pdf.ObjId>,
+) -> Option<ImageData> fails { pdf.Error } {
+    let w = inline_entry_int(entries, "Width", 0i64)
+    let h = inline_entry_int(entries, "Height", 0i64)
+    if w <= 0i64 || h <= 0i64 { return .None }
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let mask = inline_entry_bool(entries, "ImageMask", false)
+    if mask {
+        if inline_uses_dct(entries) { return .None }
+        let bpc = inline_entry_int(entries, "BitsPerComponent", 1i64)
+        if bpc != 1i64 { return .None }
+        let .Some(_) = checked_packed_bytes(width, height, 1u64, 1u64) else { return .None }
+        let decode = inline_decode_array(entries, 1u64, 0u64)
+        let decoded = inline_decode(entries, raw, pdf.MAX_STREAM_DECODE)?
+        let interpolate = inline_entry_bool(entries, "Interpolate", false)
+        let img = ImageData {
+            width,
+            height,
+            format: .Mask,
+            decode,
+            samples: decoded,
+            interpolate,
+        }
+        if !img.valid() { return .None }
+        return .Some(img)
+    }
+    let .Some(space) = inline_image_space(entries, data, mut doc, resources)? else { return .None }
+    let format = space.format
+    let bpc = inline_entry_int(entries, "BitsPerComponent", if format == .Indexed { 1i64 } else { 8i64 })
+    if format == .Indexed {
+        if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 { return .None }
+    } else if bpc != 1i64 && bpc != 2i64 && bpc != 4i64 && bpc != 8i64 && bpc != 16i64 {
+        return .None
+    }
+    let components = match format {
+        .Gray | .Mask | .Indexed => 1u64,
+        .Rgb => 3u64,
+        .Cmyk => 4u64,
+    }
+    let bits = bpc.to_u64()
+    if format == .Indexed {
+        let .Some(_) = checked_image_samples(width, height, 1u64) else { return .None }
+        let .Some(_) = checked_packed_bytes(width, height, 1u64, bits) else { return .None }
+    } else {
+        let .Some(_) = checked_image_samples(width, height, components) else { return .None }
+        let .Some(_) = checked_packed_bytes(width, height, components, bits) else { return .None }
+    }
+    let decode = inline_decode_array(entries, components, if format == .Indexed { bits } else { 0u64 })
+    let dct = inline_uses_dct(entries)
+    let decoded = inline_decode(entries, raw, pdf.MAX_STREAM_DECODE)?
+    let out_format = format
+    let samples = if dct {
+        if bpc != 8i64 || (format != .Gray && format != .Rgb && format != .Cmyk) { return .None }
+        let need_ch = if format == .Cmyk { 4u64 } else { 3u64 }
+        let .Some(need) = checked_image_samples(width, height, need_ch) else { return .None }
+        if decoded.len() != need { return .None }
+        if out_format == .Gray {
+            let gray = Vec.with_capacity<u8>(width * height)
+            for i in 0..(width * height) { gray.push(decoded[i * 3u64]) }
+            gray
+        } else {
+            decoded
+        }
+    } else if format == .Indexed {
+        decoded
+    } else {
+        normalize_samples(decoded.view_of(), width, height, components, bits, decode.view_of())
+    }
+    if samples.len() == 0u64 { return .None }
+    let stored_decode = if dct {
+        decode
+    } else if format == .Indexed {
+        decode
+    } else {
+        default_decode(components)
+    }
+    let interpolate = inline_entry_bool(entries, "Interpolate", false)
+    let img = ImageData {
+        width,
+        height,
+        format: out_format,
+        decode: stored_decode,
+        samples,
+        palette: space.palette,
+        index_bits: bits,
+        interpolate,
+    }
+    if !img.valid() { return .None }
+    .Some(img)
+}
+
 @derive(Copy, Eq)
 enum FilterMode { Nearest, Bilinear, Box }
 
@@ -3124,6 +3313,22 @@ fn run_stream(
                 nums.clear()
                 name = ""
                 last_str.clear()
+            },
+            .InlineImage(img) => {
+                let inline_opt = try {
+                    load_inline_image(img.entries.view_of(), img.data.view_of(), data, mut doc, resources)?
+                } catch { _ => Option<ImageData>.None }
+                if inline_opt is .Some(inline_img) {
+                    if inline_img.valid() {
+                        if gs.blend != .Normal || gs.soft_mask >= 0i64 {
+                            let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
+                            draw_image(mut layer, clip.view_of(), inline_img, gs, page_matrix)
+                            composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks.view_of(), gs.soft_mask))
+                        } else {
+                            draw_image(mut canvas, clip.view_of(), inline_img, gs, page_matrix)
+                        }
+                    }
+                }
             },
             _ => {}
         }

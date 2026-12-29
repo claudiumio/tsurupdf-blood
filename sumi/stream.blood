@@ -232,6 +232,13 @@ fn apply_predictor(data: [u8], parms: pdf.ObjId, arena: pdf.ObjArena, objstm: [u
     let colors = dict_u64(main, arena, objstm, parms, "Colors", 1u64)?
     let bpc = dict_u64(main, arena, objstm, parms, "BitsPerComponent", 8u64)?
     let columns = dict_u64(main, arena, objstm, parms, "Columns", 1u64)?
+    predictor_decode(data, pred, colors, bpc, columns, limit)?
+}
+
+// Applies PNG/TIFF predictors to plain decoded bytes; shared by stream
+// /DecodeParms dictionaries and inline image /DP dictionaries.
+fn predictor_decode(data: [u8], pred: u64, colors: u64, bpc: u64, columns: u64, limit: u64) -> Vec<u8> fails { pdf.Error } {
+    if pred == 1u64 { return data.to_vec() }
     if colors == 0u64 || colors > 16u64 || columns == 0u64 || columns > 1_000_000u64 {
         fail .BadDecompress { msg: "invalid predictor geometry" }
     }

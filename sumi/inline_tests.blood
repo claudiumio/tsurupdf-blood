@@ -1,0 +1,448 @@
+namespace sumi
+
+fn il_stream(prefix: str, data: [u8], suffix: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(prefix)
+    out.push_bytes(data)
+    out.push_str(suffix)
+    out.into_vec()
+}
+
+fn il_test_pdf(content: [u8]) -> Vec<u8> {
+    il_test_pdf_res(content, "<< >>")
+}
+
+fn il_test_pdf_res(content: [u8], resources: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources ")
+    out.push_str(resources)
+    out.push_str(" /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(content)
+    out.push_str("\nendstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+test "inline images parse raw data with abbreviated keys and keep following tokens" {
+    let data = [255u8, 0u8, 0u8, 0u8, 255u8, 0u8]
+    let stream = il_stream("q 1 0 0 rg BI /W 2 /H 1 /BPC 8 /CS /RGB ID ", data, " EI 0 0 5 5 re f Q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 13u64
+    assert toks[0] == Token.Op("q")
+    match toks[5] {
+        .InlineImage(img) => {
+            assert img.entries.len() == 4u64
+            assert img.entries[0].0 == Token.Name("Width") && img.entries[0].1 == Token.Int(2)
+            assert img.entries[1].0 == Token.Name("Height") && img.entries[1].1 == Token.Int(1)
+            assert img.entries[2].0 == Token.Name("BitsPerComponent") && img.entries[2].1 == Token.Int(8)
+            assert img.entries[3].0 == Token.Name("ColorSpace") && img.entries[3].1 == Token.Name("DeviceRGB")
+            assert img.data.len() == 6u64
+            assert img.data[0] == 255u8 && img.data[1] == 0u8
+            assert img.data[3] == 0u8 && img.data[4] == 255u8
+        }
+        _ => assert false
+    }
+    assert toks[6] == Token.Int(0)
+    assert toks[8] == Token.Int(5)
+    assert toks[10] == Token.Op("re")
+    assert toks[12] == Token.Op("Q")
+}
+
+test "inline images decode ASCIIHex data and preserve following content" {
+    let data = std.bytes.of_str("00FF>")
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G /F /AHx ID ", data.view_of(), " EI Q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.entries[3].0 == Token.Name("ColorSpace") && img.entries[3].1 == Token.Name("DeviceGray")
+            assert img.entries[4].0 == Token.Name("Filter") && img.entries[4].1 == Token.Name("ASCIIHexDecode")
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 2u64
+            assert samples[0] == 0u8 && samples[1] == 255u8
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("Q")
+}
+
+test "inline images ignore EI bytes inside raw image data" {
+    let data = [0x20u8, 0x45u8, 0x49u8, 0x2fu8, 0x20u8, 0x31u8]
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS /RGB ID ", data, " EI q Q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 3u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 6u64
+            assert img.data[1] == 0x45u8 && img.data[2] == 0x49u8
+            assert img.data[3] == 0x2fu8 && img.data[5] == 0x31u8
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+    assert toks[2] == Token.Op("Q")
+}
+
+test "filtered inline images ignore an internal EI marker" {
+    let encoded = [0x05u8, 0x20u8, 0x45u8, 0x49u8, 0x20u8, 0x00u8, 0xFFu8, 0x80u8]
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS /RGB /F /RL ID ", encoded, " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 8u64
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 6u64
+            assert samples[0] == 0x20u8 && samples[1] == 0x45u8 && samples[2] == 0x49u8
+            assert samples[3] == 0x20u8 && samples[4] == 0x00u8 && samples[5] == 0xFFu8
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+test "inline images decode Flate and LZW filters" {
+    // zlib.compress(b"hello"): 5 gray samples for a 5x1 8-bit image.
+    let z = [0x78u8, 0x9cu8, 0xcbu8, 0x48u8, 0xcdu8, 0xc9u8, 0xc9u8, 0x07u8, 0x00u8, 0x06u8, 0x2cu8, 0x02u8, 0x15u8]
+    let s1 = il_stream("BI /W 5 /H 1 /BPC 8 /CS /G /F /Fl ID ", z, " EI")
+    let t1 = parse_tokens(s1.view_of())
+    assert t1.len() == 1u64
+    match t1[0] {
+        .InlineImage(img) => {
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 5u64
+            assert samples[0] == 0x68u8 && samples[1] == 0x65u8 && samples[2] == 0x6cu8
+            assert samples[3] == 0x6cu8 && samples[4] == 0x6fu8
+        }
+        _ => assert false
+    }
+    let l = [0x80u8, 0x12u8, 0x0du8, 0x30u8, 0x10u8]
+    let s2 = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G /F /LZW ID ", l, " EI")
+    let t2 = parse_tokens(s2.view_of())
+    assert t2.len() == 1u64
+    match t2[0] {
+        .InlineImage(img) => {
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 2u64
+            assert samples[0] == 0x48u8 && samples[1] == 0x69u8
+        }
+        _ => assert false
+    }
+}
+
+test "inline images decode DCT JPEG data" {
+    let jpg = dct_jpeg_rgb()?
+    let stream = il_stream("BI /W 16 /H 16 /BPC 8 /CS /RGB /F /DCT ID ", jpg.view_of(), " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == jpg.len()
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 100_000u64)?
+            assert samples.len() == 16u64 * 16u64 * 3u64
+            assert samples[0] > 180u8 && samples[1] < 80u8 && samples[2] < 80u8
+        }
+        _ => assert false
+    }
+}
+
+test "inline images normalize Indexed colour space and Decode abbreviations" {
+    let data = [0u8, 1u8]
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS [/I /RGB 1 <FF000000FF00>] /D [0 1] ID ", data, " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 2u64
+            assert img.entries[3].0 == Token.Name("ColorSpace")
+            match img.entries[3].1 {
+                .Array(items) => {
+                    assert items.len() == 4u64
+                    assert items[0] == Token.Name("Indexed")
+                    assert items[1] == Token.Name("DeviceRGB")
+                    assert items[2] == Token.Int(1)
+                    match items[3] {
+                        .Hex(lookup) => assert lookup.len() == 6u64,
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            assert img.entries[4].0 == Token.Name("Decode")
+            match img.entries[4].1 {
+                .Array(items) => {
+                    assert items.len() == 2u64
+                    assert items[0] == Token.Int(0) && items[1] == Token.Int(1)
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "inline image masks use one bit per pixel for data length" {
+    let data = [0x80u8]
+    let stream = il_stream("BI /W 2 /H 1 /IM true ID ", data, " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 1u64 && img.data[0] == 0x80u8
+            assert img.entries[2].0 == Token.Name("ImageMask")
+            assert img.entries[2].1 == Token.Bool(true)
+        }
+        _ => assert false
+    }
+}
+
+test "inline images stop cleanly on truncated or oversized input" {
+    let no_id = std.bytes.of_str("q BI /W 2 /H 1 ")
+    let toks = parse_tokens(no_id.view_of())
+    assert toks.len() == 6u64
+    assert toks[0] == Token.Op("q")
+    assert toks[1] == Token.Op("BI")
+    assert toks[2] == Token.Name("W")
+    assert toks[3] == Token.Int(2)
+    assert toks[4] == Token.Name("H")
+    assert toks[5] == Token.Int(1)
+
+    let short = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G ID ", [0x41u8], "")
+    let t2 = parse_tokens(short.view_of())
+    assert t2.len() == 1u64
+    match t2[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 0u64
+            assert img.end == short.len()
+        }
+        _ => assert false
+    }
+
+    let huge_data = [0x30u8, 0x30u8]
+    let huge = il_stream("BI /W 20000 /H 20000 /BPC 8 /CS /RGB ID ", huge_data, " EI q")
+    let t3 = parse_tokens(huge.view_of())
+    assert t3.len() == 2u64
+    match t3[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert t3[1] == Token.Op("q")
+}
+
+test "malformed inline image keeps following text and operators" {
+    let stream = std.bytes.of_str("BI /W 2 /H 1 (Hello) Tj")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 7u64
+    assert toks[0] == Token.Op("BI")
+    match toks[5] {
+        .Str(s) => assert std.text.from_utf8_lossy(s.view_of()) == "Hello",
+        _ => assert false
+    }
+    assert toks[6] == Token.Op("Tj")
+}
+
+test "inline decode rejects data over the limit and malformed filters" {
+    let data = [10u8, 20u8]
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G ID ", data, " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            let over = try {
+                let _ = inline_decode(img.entries.view_of(), img.data.view_of(), 1u64)?
+                true
+            } catch { _ => false }
+            assert !over
+            let ok = inline_decode(img.entries.view_of(), img.data.view_of(), 2u64)?
+            assert ok.len() == 2u64
+        }
+        _ => assert false
+    }
+    let bad_data = [0x78u8, 0x9cu8, 0x00u8]
+    let bad = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G /F /Fl ID ", bad_data, " EI")
+    let tb = parse_tokens(bad.view_of())
+    assert tb.len() == 1u64
+    match tb[0] {
+        .InlineImage(img) => {
+            let failed = try {
+                let _ = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+                true
+            } catch { _ => false }
+            assert !failed
+        }
+        _ => assert false
+    }
+}
+
+test "inline images keep a trailing whitespace byte before EI" {
+    // LZW codes 256 (clear), 65 ('A'), 257 (EOD) pack as 0x80 0x10 0x60 0x20.
+    // The last payload byte is whitespace, followed by the EI separator space.
+    let payload = [0x80u8, 0x10u8, 0x60u8, 0x20u8]
+    let stream = il_stream("BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID ", payload, " EI")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 1u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 4u64 && img.data[3] == 0x20u8
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+            assert samples.len() == 1u64 && samples[0] == 0x41u8
+        }
+        _ => assert false
+    }
+}
+
+test "fixed length inline images need EI at the sample end to accept the slice" {
+    let stream = std.bytes.of_str("BI /W 13 /H 1 /BPC 8 /CS /G ID A EI 1 0 0 rg 0 0 10 10 re f")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 11u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == 0u64
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Int(1)
+    assert toks[2] == Token.Int(0)
+    assert toks[3] == Token.Int(0)
+    assert toks[4] == Token.Op("rg")
+    assert toks[9] == Token.Op("re")
+    assert toks[10] == Token.Op("f")
+}
+
+test "inline image EI probing stops after a fixed number of candidates" {
+    let payload = std.bytes.Bytes.new()
+    for _ in 0..20u64 {
+        // Literal RunLength run of 4 bytes: space, E, I, space.
+        payload.push_byte(0x03u8)
+        payload.push_byte(0x20u8)
+        payload.push_byte(0x45u8)
+        payload.push_byte(0x49u8)
+        payload.push_byte(0x20u8)
+    }
+    payload.push_byte(0x01u8)
+    payload.push_byte(0x41u8)
+    payload.push_byte(0x42u8)
+    payload.push_byte(0x80u8)
+    let data = payload.into_vec()
+    let stream = il_stream("BI /W 82 /H 1 /BPC 8 /CS /G /F /RL ID ", data.view_of(), " EI q")
+    let toks = parse_tokens(stream.view_of())
+    match toks[0] {
+        .InlineImage(img) => {
+            // The final candidate would decode, but the probe budget is spent.
+            assert img.data.len() == 1u64 && img.data[0] == 0x03u8
+        }
+        _ => assert false
+    }
+    assert toks[toks.len() - 1u64] == Token.Op("q")
+}
+
+test "inline images with unsupported filters skip probing and stay skippable" {
+    let data = std.bytes.of_str("AB EI")
+    let stream = il_stream("BI /W 2 /H 1 /BPC 8 /CS /G /F /Bogus ID ", data.view_of(), " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 3u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert !inline_filters_supported(img.entries.view_of())
+            assert img.data.len() == 2u64
+            let failed = try {
+                let _ = inline_decode(img.entries.view_of(), img.data.view_of(), 1024u64)?
+                true
+            } catch { _ => false }
+            assert !failed
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("EI")
+    assert toks[2] == Token.Op("q")
+}
+
+test "inline image geometry clamps oversized real numbers" {
+    let stream = std.bytes.of_str("BI /W 99999999999999999999999999999999 /H 99999999999999999999999999999999 /BPC 8 /CS /G ID A EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => assert img.data.len() == 0u64,
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+// 128x128 grayscale JPEG (16384 pixels) whose COM segment holds " EI "
+// before the scan data. dct_decode returns three RGB bytes per pixel
+// (49152 decoded bytes), more than the 16384 stored samples the geometry
+// predicts, so the probe cap has to count the decoder output layout.
+const IL_GRAY_JPEG_HEX: str = "ffd8ffe000104a46494600010100000100010000fffe000620454920ffdb0043000d090a0b0a080d0b0a0b0e0e0d0f13201513121213271c1e17202e2931302e292d2c333a4a3e333646372c2d405741464c4e525352323e5a615a50604a51524fffc0000b080080008001011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00e828a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28a28affd9"
+
+test "inline DCT grayscale JPEG larger than 4096 pixels keeps its data" {
+    let jpg = dct_hex_bytes(IL_GRAY_JPEG_HEX)?
+    let stream = il_stream("BI /W 128 /H 128 /BPC 8 /CS /G /F /DCT ID ", jpg.view_of(), " EI q")
+    let toks = parse_tokens(stream.view_of())
+    assert toks.len() == 2u64
+    match toks[0] {
+        .InlineImage(img) => {
+            assert img.data.len() == jpg.len()
+            let samples = inline_decode(img.entries.view_of(), img.data.view_of(), 200_000u64)?
+            assert samples.len() == 49152u64
+        }
+        _ => assert false
+    }
+    assert toks[1] == Token.Op("q")
+}
+
+test "malformed inline dictionary stops at a non-name key" {
+    let stream = std.bytes.of_str("BI (junk) /W 2 /H 1 /BPC 8 /CS /G ID A EI Tj")
+    let toks = parse_tokens(stream.view_of())
+    assert toks[0] == Token.Op("BI")
+    match toks[1] {
+        .Str(s) => assert std.text.from_utf8_lossy(s.view_of()) == "junk",
+        _ => assert false
+    }
+    assert toks[toks.len() - 1u64] == Token.Op("Tj")
+    for t in toks {
+        match t {
+            .InlineImage(_) => assert false,
+            _ => {}
+        }
+    }
+}
+
+test "repeated BI markers without ID parse linearly" {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..20000u64 { out.push_str("BI ") }
+    out.push_str("Tj")
+    let toks = parse_tokens(out.view_of())
+    assert toks.len() == 20001u64
+    assert toks[0] == Token.Op("BI")
+    assert toks[19999] == Token.Op("BI")
+    assert toks[20000] == Token.Op("Tj")
+}
