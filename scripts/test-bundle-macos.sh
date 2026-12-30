@@ -61,6 +61,8 @@ verify_app() {
   [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "dev.tsuru.reader.blood" ]]
   [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$version" ]]
   [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == "$version" ]]
+  grep -qF "<string>com.adobe.pdf</string>" "$plist"
+  grep -qF "<string>Alternate</string>" "$plist"
   [[ -x "$app/Contents/MacOS/tsuro-app" ]]
   [[ -x "$app/Contents/MacOS/tsuro-app.bin" ]]
   [[ -x "$app/Contents/MacOS/probe" ]]
@@ -70,6 +72,10 @@ verify_app() {
   [[ -f "$app/Contents/Resources/assets/fonts/Inter-Regular.ttf" ]]
   [[ -f "$app/Contents/Resources/assets/icons/ori/catalog.tsv" ]]
   [[ -f "$app/Contents/Resources/samples/guia-folio.pdf" ]]
+  [[ -f "$app/Contents/Resources/THIRD_PARTY_NOTICES.md" ]]
+  [[ -f "$app/Contents/Resources/licenses/BLOOD-MIT.txt" ]]
+  [[ -f "$app/Contents/Resources/licenses/WGPU-NATIVE-MIT.txt" ]]
+  [[ -f "$app/Contents/Resources/licenses/WGPU-NATIVE-APACHE.txt" ]]
   codesign --verify --deep --strict "$app"
   (
     cd "$app/Contents/Resources" || exit 1
@@ -83,6 +89,8 @@ verify_app() {
 fake="$tmp/repo"
 mkdir -p "$fake/scripts" "$fake/app" "$tmp/bin"
 cp "$root/scripts/bundle-macos.sh" "$fake/scripts/"
+cp "$root/THIRD_PARTY_NOTICES.md" "$fake/"
+cp -R "$root/licenses" "$fake/licenses"
 cp -R "$root/assets" "$root/samples" "$fake/"
 cp "$root/app/package.blood" "$fake/app/"
 
