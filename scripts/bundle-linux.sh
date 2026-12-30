@@ -40,6 +40,8 @@ printf '%s\n' "$version" > "$stage/VERSION"
 cp "$wgpu" "$stage/libwgpu_native.so"
 cp -R "$root/assets" "$stage/assets"
 cp -R "$root/samples" "$stage/samples"
+mkdir -p "$stage/scripts"
+cp "$root/scripts/install-linux-desktop.sh" "$stage/scripts/"
 cat > "$stage/tsuro-app" <<'LAUNCHER_EOF'
 #!/bin/sh
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
