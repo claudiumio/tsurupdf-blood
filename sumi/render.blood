@@ -137,14 +137,22 @@ pub fn page_sizes(data: [u8]) -> Vec<PageSize> fails { pdf.Error } {
     out
 }
 
+// Each stream is capped by the decoder, but a /Contents array can list any
+// number of them, so the joined page content shares one limit.
 fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: std.bytes.Bytes) fails { pdf.Error } {
+    append_contents_capped(data, mut doc, page_dict, mut out, pdf.MAX_STREAM_DECODE)?
+}
+
+fn append_contents_capped(
+    data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: std.bytes.Bytes, limit: u64,
+) fails { pdf.Error } {
     let cid = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), page_dict, "Contents")
     let .Some(cid_val) = cid else { return }
     let crid = pdf.resolve_obj(data, mut doc, cid_val)?
     match pdf.arena_get(doc.arena, crid) {
         .Stream { dict, data_src: .Main, data_start, data_len } => {
             let raw = data[data_start..(data_start + data_len)]
-            let bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+            let bytes = decode_stream(data, mut doc, dict, raw, limit)?
             out.push_bytes(bytes.view_of())
         },
         .Array { start, len } => {
@@ -156,9 +164,10 @@ fn append_contents(data: [u8], mut doc: pdf.Doc, page_dict: pdf.ObjId, mut out: 
                 match pdf.arena_get(doc.arena, rid) {
                     .Stream { dict, data_src: .Main, data_start, data_len } => {
                         let raw = data[data_start..(data_start + data_len)]
-                        let bytes = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+                        let bytes = decode_stream(data, mut doc, dict, raw, limit - out.len())?
                         out.push_bytes(bytes.view_of())
                         out.push_byte('\n')
+                        if out.len() > limit { fail .LimitExceeded { what: "page contents length" } }
                     },
                     _ => {}
                 }
