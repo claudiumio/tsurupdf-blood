@@ -13,6 +13,8 @@ pub extern service Native {
     fn open_url(url: [u8]) -> i32 = "tsuro_native_open_url"
     fn sha256(data: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256"
     fn sha256_file(path: [u8], mut out: [u8]) -> i32 = "tsuro_native_sha256_file"
+    fn install_open_handler() -> i32 = "tsuro_native_install_open_handler"
+    fn take_open_path(mut out: [u8]) -> i32 = "tsuro_native_take_open_path"
 }
 
 const OUT_CAP: u64 = 65536u64
@@ -265,5 +267,21 @@ pub fn open_url(url: str) -> bool needs { Native } {
     provide { std.mem.Arena } {
         let bytes = std.bytes.of_str(url)
         Native.open_url(bytes.view_of()) == 0i32
+    }
+}
+
+/// Registers the macOS app delegate hook for Finder and Open With document
+/// events; other platforms pass file paths in launcher arguments instead.
+pub fn install_open_handler() -> bool needs { Native } {
+    Native.install_open_handler() == 1i32
+}
+
+/// Pops the next document path handed by the OS, if any.
+pub fn take_open_path() -> Option<str> needs { Native } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(4096u64, 0)
+        let n = Native.take_open_path(mut out)
+        if n <= 0i32 { return .None }
+        .Some(output_text(out, n))
     }
 }
