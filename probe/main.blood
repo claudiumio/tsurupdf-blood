@@ -5,16 +5,29 @@ namespace probe
 //   probe <input.pdf> --text <page>
 //   probe <input.pdf> --find <query>
 //   probe <input.pdf> --outline
+//   probe <input.pdf> --info
+//   probe <input.pdf> --unlock
+//   probe <input.pdf> --print <out.pdf> <first> <count> <copies> <auto|portrait|landscape>
+//   probe <input.pdf> --tabs <count> <page>
+//   probe <input.pdf> --repeat <count> <page>
 //   probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h>
+//   probe --gen <out.pdf> <pages> <img_w> <img_h> <img_pages>
 //   probe <input.pdf> --printers
 //   probe <input.pdf> --verify
 //   probe <input.pdf> --spool <printer>
 //   probe <input.pdf> --default-reader
+// Every measurement command prints peak_rss_kb and current_rss_kb from
+// /proc/self/status on Linux (0 when the file is unavailable).
 pub enum ProbeCommand {
     Render { output: str, page: u64, zoom: f32, fonts: bool },
     Text { page: u64 },
     Find { query: str },
     Outline,
+    Info,
+    Unlock,
+    Print { output: str, first: u64, count: u64, copies: u32, orientation: sumi.PrintOrientation },
+    Tabs { tabs: u64, page: u64 },
+    Repeat { count: u64, page: u64 },
     Save { output: str, page: u64, rect: sumi.Rect },
     Printers,
     Verify,
@@ -37,7 +50,8 @@ fn arg_error_text(err: ArgError) -> str {
     }
 }
 
-const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h> | probe <input.pdf> --printers | probe <input.pdf> --verify | probe <input.pdf> --spool <printer> | probe <input.pdf> --default-reader"
+const USAGE: str = "usage: probe <input.pdf> <output.png> [page=0] [zoom=1.0] [--fonts] | probe <input.pdf> --text <page> | probe <input.pdf> --find <query> | probe <input.pdf> --outline | probe <input.pdf> --info | probe <input.pdf> --unlock | probe <input.pdf> --print <out.pdf> <first> <count> <copies> <auto|portrait|landscape> | probe <input.pdf> --tabs <count> <page> | probe <input.pdf> --repeat <count> <page> | probe <input.pdf> --save <out.pdf> <page> <x> <y> <w> <h> | probe --gen <out.pdf> <pages> <img_w> <img_h> <img_pages> | probe <input.pdf> --printers | probe <input.pdf> --verify | probe <input.pdf> --spool <printer> | probe <input.pdf> --default-reader"
+const GEN_USAGE: str = "usage: probe --gen <out.pdf> <pages> <img_w> <img_h> <img_pages>"
 
 pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() == 0u64 { fail .Msg { text: USAGE } }
@@ -54,6 +68,46 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     if args.len() >= 2u64 && args[1] == "--outline" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --outline" } }
         return ProbeArgs { input, command: .Outline }
+    }
+    if args.len() >= 2u64 && args[1] == "--info" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --info" } }
+        return ProbeArgs { input, command: .Info }
+    }
+    if args.len() >= 2u64 && args[1] == "--unlock" {
+        if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --unlock" } }
+        return ProbeArgs { input, command: .Unlock }
+    }
+    if args.len() >= 2u64 && args[1] == "--print" {
+        if args.len() != 7u64 { fail .Msg { text: "usage: probe <input.pdf> --print <out.pdf> <first> <count> <copies> <auto|portrait|landscape>" } }
+        let first = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad first page: ${args[3]}" } }
+        let pages = try { std.num.parse_u64(args[4])? } catch { _ => fail .Msg { text: "bad page count: ${args[4]}" } }
+        let copies_u64 = try { std.num.parse_u64(args[5])? } catch { _ => fail .Msg { text: "bad copies: ${args[5]}" } }
+        if copies_u64 > 4_294_967_295u64 { fail .Msg { text: "bad copies: ${args[5]}" } }
+        let orientation = if args[6] == "portrait" {
+            sumi.PrintOrientation.Portrait
+        } else if args[6] == "landscape" {
+            sumi.PrintOrientation.Landscape
+        } else if args[6] == "auto" {
+            sumi.PrintOrientation.Auto
+        } else {
+            fail .Msg { text: "bad orientation: ${args[6]}" }
+        }
+        return ProbeArgs {
+            input,
+            command: .Print { output: args[2].clone(), first, count: pages, copies: copies_u64.to_u32(), orientation },
+        }
+    }
+    if args.len() >= 2u64 && args[1] == "--tabs" {
+        if args.len() != 4u64 { fail .Msg { text: "usage: probe <input.pdf> --tabs <count> <page>" } }
+        let tabs = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad tab count: ${args[2]}" } }
+        let page = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad page: ${args[3]}" } }
+        return ProbeArgs { input, command: .Tabs { tabs, page } }
+    }
+    if args.len() >= 2u64 && args[1] == "--repeat" {
+        if args.len() != 4u64 { fail .Msg { text: "usage: probe <input.pdf> --repeat <count> <page>" } }
+        let reps = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad repeat count: ${args[2]}" } }
+        let page = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad page: ${args[3]}" } }
+        return ProbeArgs { input, command: .Repeat { count: reps, page } }
     }
     if args.len() >= 2u64 && args[1] == "--printers" {
         if args.len() != 2u64 { fail .Msg { text: "usage: probe <input.pdf> --printers" } }
@@ -110,8 +164,190 @@ pub fn parse_args(args: [str]) -> ProbeArgs fails { ArgError } {
     ProbeArgs { input, command: .Render { output, page, zoom, fonts: want_fonts } }
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, tsuro.native.Native } { run() }
+struct GenArgs {
+    pub output: str,
+    pub pages: u64,
+    pub img_w: u64,
+    pub img_h: u64,
+    pub img_pages: u64,
+}
+
+fn parse_gen_args(args: [str]) -> GenArgs fails { ArgError } {
+    if args.len() != 6u64 || args[0] != "--gen" { fail .Msg { text: GEN_USAGE } }
+    let pages = try { std.num.parse_u64(args[2])? } catch { _ => fail .Msg { text: "bad pages: ${args[2]}" } }
+    let img_w = try { std.num.parse_u64(args[3])? } catch { _ => fail .Msg { text: "bad img_w: ${args[3]}" } }
+    let img_h = try { std.num.parse_u64(args[4])? } catch { _ => fail .Msg { text: "bad img_h: ${args[4]}" } }
+    let img_pages = try { std.num.parse_u64(args[5])? } catch { _ => fail .Msg { text: "bad img_pages: ${args[5]}" } }
+    GenArgs { output: args[1].clone(), pages, img_w, img_h, img_pages }
+}
+
+fn gen_content(page_no: u64, with_image: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for line in 0..24u64 {
+        out.push_str("BT /F1 12 Tf 72 ")
+        out.push_u64(760u64 - line * 16u64)
+        out.push_str(" Td (page ")
+        out.push_u64(page_no)
+        out.push_str(" line ")
+        out.push_u64(line)
+        out.push_str(" the quick brown fox jumps over the lazy dog) Tj ET\n")
+    }
+    if with_image {
+        // Skewed so the renderer takes the RGBA plane path instead of the
+        // opaque axis-aligned direct sampler.
+        out.push_str("q 300 0 50 300 72 380 cm /Im0 Do Q\n")
+    }
+    out.into_vec()
+}
+
+fn gen_begin(mut out: std.bytes.Bytes, mut offsets: Vec<u64>, obj: u64) {
+    offsets[obj] = out.len()
+    out.push_u64(obj)
+    out.push_str(" 0 obj\n")
+}
+
+// Synthetic PDF: text pages (24 Helvetica lines each, searchable) plus up to
+// img_pages raw DeviceRGB images of img_w x img_h pixels on the first pages.
+fn gen_pdf(pages: u64, img_w: u64, img_h: u64, img_pages: u64) -> Vec<u8> {
+    let page_total = if pages == 0u64 { 1u64 } else { pages }
+    let img_pixels = img_w * img_h
+    let img_ok = img_w > 0u64 && img_h > 0u64 && img_w <= 50_000u64 && img_h <= 50_000u64 && img_pixels <= 50_000_000u64
+    let with_img = if img_ok && img_pages > 0u64 {
+        if img_pages > page_total { page_total } else { img_pages }
+    } else { 0u64 }
+    let img_id0 = 4u64 + page_total * 2u64
+    let total = 3u64 + page_total * 2u64 + with_img
+    let offsets = Vec.new<u64>()
+    for _ in 0..(total + 1u64) { offsets.push(0u64) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n%TsuruPDF memory harness\n")
+
+    gen_begin(mut out, mut offsets, 1u64)
+    out.push_str("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+    gen_begin(mut out, mut offsets, 2u64)
+    out.push_str("<< /Type /Pages /Kids [")
+    for i in 0..page_total {
+        out.push_byte(32u8)
+        out.push_u64(4u64 + i * 2u64)
+        out.push_str(" 0 R")
+    }
+    out.push_str(" ] /Count ")
+    out.push_u64(page_total)
+    out.push_str(" >>\nendobj\n")
+
+    gen_begin(mut out, mut offsets, 3u64)
+    out.push_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n")
+
+    for i in 0..page_total {
+        let page_id = 4u64 + i * 2u64
+        let content_id = page_id + 1u64
+        let is_img = i < with_img
+        let content = gen_content(i, is_img)
+        gen_begin(mut out, mut offsets, page_id)
+        out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >>")
+        if is_img {
+            out.push_str(" /XObject << /Im0 ")
+            out.push_u64(img_id0 + i)
+            out.push_str(" 0 R >>")
+        }
+        out.push_str(" >> /Contents ")
+        out.push_u64(content_id)
+        out.push_str(" 0 R >>\nendobj\n")
+        gen_begin(mut out, mut offsets, content_id)
+        out.push_str("<< /Length ")
+        out.push_u64(content.len())
+        out.push_str(" >>\nstream\n")
+        out.push_bytes(content.view_of())
+        out.push_str("\nendstream\nendobj\n")
+    }
+
+    if with_img > 0u64 {
+        let img_len = img_pixels * 3u64
+        let chunk_len = 4096u64
+        let chunk = Vec.new<u8>()
+        for k in 0..chunk_len { chunk.push(((k * 7u64 + 13u64) % 256u64).to_u8()) }
+        for i in 0..with_img {
+            gen_begin(mut out, mut offsets, img_id0 + i)
+            out.push_str("<< /Type /XObject /Subtype /Image /Width ")
+            out.push_u64(img_w)
+            out.push_str(" /Height ")
+            out.push_u64(img_h)
+            out.push_str(" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ")
+            out.push_u64(img_len)
+            out.push_str(" >>\nstream\n")
+            let _ = loop (left: u64 = img_len) {
+                if left == 0u64 { break 0u64 }
+                let take = if left < chunk_len { left } else { chunk_len }
+                out.push_bytes(chunk.view_of()[0..take])
+                continue(left - take)
+            }
+            out.push_str("\nendstream\nendobj\n")
+        }
+    }
+
+    let xref_at = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(total + 1u64)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1u64..(total + 1u64) {
+        let off = offsets[i]
+        let digits = std.text.show(off).len()
+        for _ in 0..(10u64 - digits) { out.push_byte(48u8) }
+        out.push_u64(off)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total + 1u64)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_at)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+// Pure parser for a "<Key>: <number> kB" line in /proc/self/status text.
+pub fn mem_field_kb(text: [u8], key: str) -> u64 {
+    let n = text.len()
+    let k = key.len()
+    if k == 0u64 || k > n { return 0u64 }
+    let found = loop (at: u64 = 0u64) {
+        if at + k > n { break n }
+        let same = true
+        for j in 0..k {
+            if text[at + j] != key.byte(j) {
+                same = false
+                break
+            }
+        }
+        if same { break at }
+        continue(at + 1u64)
+    }
+    if found + k > n { return 0u64 }
+    let v = 0u64
+    let seen = false
+    let _ = loop (i: u64 = found + k) {
+        if i >= n { break i }
+        let b = text[i]
+        if b >= 48u8 && b <= 57u8 {
+            seen = true
+            v = v * 10u64 + (b - 48u8).to_u64()
+            continue(i + 1u64)
+        }
+        if seen { break i }
+        continue(i + 1u64)
+    }
+    v
+}
+
+fn proc_kb(key: str) -> u64 needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read("/proc/self/status")? } catch { _ => return 0u64 }
+    mem_field_kb(data.view_of(), key)
+}
+
+fn report_mem() needs { std.sys.Fs, std.sys.Stdio } {
+    let peak = proc_kb("VmHWM:")
+    let current = proc_kb("VmRSS:")
+    say("peak_rss_kb=${peak} current_rss_kb=${current}\n")
 }
 
 fn say(msg: str) needs { std.sys.Stdio } {
@@ -123,22 +359,39 @@ fn bad(msg: str) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
+fn run_gen(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let g = try { parse_gen_args(args)? } catch { err => return bad(arg_error_text(err)) }
+    let bytes = gen_pdf(g.pages, g.img_w, g.img_h, g.img_pages)
+    let size = bytes.len()
+    try { std.sys.Fs.write(g.output, bytes)? } catch { err => return bad("write ${g.output}: ${err}") }
+    say("gen pages=${g.pages} bytes=${size} out=${g.output}\n")
+    report_mem()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tsuro.native.Native } { run() }
+}
+
 fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, tsuro.native.Native } {
     let args = std.os.args()
+    if args.len() > 0u64 && args[0] == "--gen" {
+        return run_gen(args.view_of())
+    }
     let parsed = try { parse_args(args.view_of())? } catch { err => return bad(arg_error_text(err)) }
     let input = parsed.input
 
     let t0 = std.time.Timer.start()
     let data = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
-    let count = try { sumi.open_page_count(data.view_of())? } catch {
+    let doc_pages = try { sumi.open_page_count(data.view_of())? } catch {
         sumi.OpenError.Encrypted => return bad("${input}: encrypted PDF (password or unsupported scheme); the probe cannot open it"),
         sumi.OpenError.Invalid { error } => return bad("parse ${input}: ${error}"),
     }
 
-    match parsed.command {
+    let code = match parsed.command {
         .Text { page } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let extracted = try { sumi.extract_text(data.view_of(), page)? } catch { err => return bad("extract page ${page}: ${err}") }
             say("${extracted.text}\n")
@@ -146,7 +399,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
         },
         .Find { query } => {
             let total = 0u64
-            for i in 0..count {
+            for i in 0..doc_pages {
                 let rects = sumi.find_matches(data.view_of(), i, query)
                 let n = rects.len()
                 total = total + n
@@ -157,12 +410,65 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
                     say("page=${i} matches=${n} first=${r.x},${r.y},${r.w},${r.h}\n")
                 }
             }
-            say("pages=${count} query=\"${query}\" total=${total}\n")
+            say("pages=${doc_pages} query=\"${query}\" total=${total}\n")
+            0u8
+        },
+        .Info => {
+            say("pages=${doc_pages}\n")
+            0u8
+        },
+        .Unlock => {
+            let unlocked = try { sumi.unlock(data.view_of(), "")? } catch { _ => return bad("unlock failed for ${input}") }
+            say("pages=${doc_pages} bytes=${unlocked.len()}\n")
+            0u8
+        },
+        .Print { output, first, count, copies, orientation } => {
+            let selected = Vec.new<u64>()
+            for i in 0..count { selected.push(first + i) }
+            let empty = Vec.new<u8>()
+            let printed = try { sumi.print_pdf(data.view_of(), selected, copies, orientation, empty.view_of(), empty.view_of())? } catch { err => return bad("print: ${err}") }
+            let len = printed.len()
+            try { std.sys.Fs.write(output, printed)? } catch { err => return bad("write ${output}: ${err}") }
+            say("pages=${doc_pages} printed=${count} copies=${copies} bytes=${len} out=${output}\n")
+            0u8
+        },
+        .Tabs { tabs, page } => {
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
+            }
+            let total_tabs = if tabs == 0u64 { 1u64 } else { tabs }
+            let empty = Vec.new<u8>()
+            let extra = Vec.new<Vec<u8>>()
+            let first_canvas = try { sumi.render_page_with_fonts(data.view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("render tab 0: ${err}") }
+            say("tab=0 pages=${doc_pages} page=${page} size=${first_canvas.width}x${first_canvas.height}\n")
+            for k in 1..total_tabs {
+                let one = try { std.sys.Fs.read(input)? } catch { err => return bad("read ${input}: ${err}") }
+                extra.push(one)
+                let ti = extra.len() - 1u64
+                let canvas = try { sumi.render_page_with_fonts(extra[ti].view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("render tab ${k}: ${err}") }
+                say("tab=${k} pages=${doc_pages} page=${page} size=${canvas.width}x${canvas.height}\n")
+            }
+            0u8
+        },
+        .Repeat { count, page } => {
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
+            }
+            let empty = Vec.new<u8>()
+            let query = "brown fox"
+            for i in 0..count {
+                let canvas = try { sumi.render_page_with_fonts(data.view_of(), page, 1.0, empty.view_of(), empty.view_of())? } catch { err => return bad("repeat render ${i}: ${err}") }
+                let extracted = try { sumi.extract_text(data.view_of(), page)? } catch { err => return bad("repeat text ${i}: ${err}") }
+                let rects = sumi.find_matches(data.view_of(), page, query)
+                if i + 1u64 == count {
+                    say("repeat=${count} pages=${doc_pages} page=${page} canvas=${canvas.width}x${canvas.height} chars=${extracted.chars.len()} matches=${rects.len()}\n")
+                }
+            }
             0u8
         },
         .Save { output, page, rect } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let marks = Vec.new<sumi.SaveMark>()
             let rects = Vec.new<sumi.Rect>()
@@ -176,15 +482,15 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             })
             let saved = try { sumi.save_marks(data.view_of(), marks)? } catch { err => return bad("save: ${err}") }
             try { std.sys.Fs.write(output, saved)? } catch { err => return bad("write ${output}: ${err}") }
-            say("pages=${count} page=${page} bytes=${saved.len()} out=${output}\n")
+            say("pages=${doc_pages} page=${page} bytes=${saved.len()} out=${output}\n")
             0u8
         },
         .Outline => {
-            let items = try { sumi.outline(data.view_of(), count)? } catch { err => return bad("outline: ${err}") }
+            let items = try { sumi.outline(data.view_of(), doc_pages)? } catch { err => return bad("outline: ${err}") }
             for item in items {
                 say("depth=${item.depth} page=${item.page} title=${item.title}\n")
             }
-            say("pages=${count} items=${items.len()}\n")
+            say("pages=${doc_pages} items=${items.len()}\n")
             0u8
         },
         .Printers => {
@@ -205,7 +511,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
         .Verify => {
             let sigs = sumi.extract_signatures(data.view_of())
             let sigfield = if sumi.has_signature_field(data.view_of()) { 1u64 } else { 0u64 }
-            say("pages=${count} signatures=${sigs.len()} sigfield=${sigfield}\n")
+            say("pages=${doc_pages} signatures=${sigs.len()} sigfield=${sigfield}\n")
             for i in 0..sigs.len() {
                 let sig = sigs[i]
                 let content = sumi.signed_content(data.view_of(), sig)
@@ -263,8 +569,8 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             }
         },
         .Render { output, page, zoom, fonts } => {
-            if page >= count {
-                return bad("page ${page} out of range (document has ${count})")
+            if page >= doc_pages {
+                return bad("page ${page} out of range (document has ${doc_pages})")
             }
             let regular = Vec.new<u8>()
             let bold = Vec.new<u8>()
@@ -285,8 +591,10 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             let png = try { image.png_encode(img)? } catch { err => return bad("encode png: ${err}") }
             try { std.sys.Fs.write(output, png)? } catch { err => return bad("write ${output}: ${err}") }
             let total_ms = t0.elapsed_ms()
-            say("pages=${count} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
+            say("pages=${doc_pages} page=${page} size=${canvas.width}x${canvas.height} zoom=${zoom} fonts=${fonts} render_ms=${render_ms} total_ms=${total_ms} out=${output}\n")
             0u8
         },
     }
+    report_mem()
+    code
 }

@@ -69,6 +69,49 @@ test "parse args reads text and find modes" {
     assert ok_b
 }
 
+test "parse args reads memory and print modes" {
+    let info = parse_args(["in.pdf", "--info"])?
+    let ok_info = match info.command {
+        .Info => true,
+        _ => false,
+    }
+    assert ok_info
+
+    let unlock = parse_args(["in.pdf", "--unlock"])?
+    let ok_unlock = match unlock.command {
+        .Unlock => true,
+        _ => false,
+    }
+    assert ok_unlock
+
+    let p = parse_args(["in.pdf", "--print", "out.pdf", "1", "2", "3", "landscape"])?
+    let ok_p = match p.command {
+        .Print { output, first, count, copies, orientation } => {
+            let ok_orientation = match orientation {
+                .Landscape => true,
+                _ => false,
+            }
+            output == "out.pdf" && first == 1u64 && count == 2u64 && copies == 3u32 && ok_orientation
+        },
+        _ => false,
+    }
+    assert ok_p
+
+    let t = parse_args(["in.pdf", "--tabs", "4", "3"])?
+    let ok_t = match t.command {
+        .Tabs { tabs, page } => tabs == 4u64 && page == 3u64,
+        _ => false,
+    }
+    assert ok_t
+
+    let r = parse_args(["in.pdf", "--repeat", "5", "2"])?
+    let ok_r = match r.command {
+        .Repeat { count, page } => count == 5u64 && page == 2u64,
+        _ => false,
+    }
+    assert ok_r
+}
+
 test "parse args rejects missing or malformed arguments" {
     for cases in [
         Vec.new<str>(),
@@ -78,6 +121,10 @@ test "parse args rejects missing or malformed arguments" {
         vec_of(["in.pdf", "--find"]),
         vec_of(["in.pdf", "out.png", "x"]),
         vec_of(["in.pdf", "out.png", "0", "0"]),
+        vec_of(["in.pdf", "--print", "out.pdf"]),
+        vec_of(["in.pdf", "--print", "out.pdf", "0", "1", "1", "sideways"]),
+        vec_of(["in.pdf", "--tabs", "x", "0"]),
+        vec_of(["in.pdf", "--repeat", "0"]),
     ] {
         let rejected = try { parse_args(cases.view_of())?; false } catch { _ => true }
         assert rejected
@@ -98,4 +145,38 @@ test "parse args reads default reader mode" {
         _ => false,
     }
     assert ok
+}
+
+test "parse gen args builds synthetic generator options" {
+    let g = parse_gen_args(["--gen", "out.pdf", "1000", "1200", "800", "10"])?
+    assert g.output == "out.pdf" && g.pages == 1000u64 && g.img_w == 1200u64 && g.img_h == 800u64 && g.img_pages == 10u64
+    let bad = try { parse_gen_args(["--gen", "out.pdf"])?; false } catch { _ => true }
+    assert bad
+}
+
+test "generated synthetic pdf opens renders and extracts" {
+    let pdf = gen_pdf(3u64, 0u64, 0u64, 0u64)
+    assert sumi.page_count(pdf.view_of())? == 3u64
+    let canvas = sumi.render_page(pdf.view_of(), 2u64, 1.0)?
+    assert canvas.width == 612u64 && canvas.height == 792u64
+    let extracted = sumi.extract_text(pdf.view_of(), 0u64)?
+    assert extracted.text.contains("brown fox")
+    let rects = sumi.find_matches(pdf.view_of(), 0u64, "brown fox")
+    assert rects.len() == 24u64
+}
+
+test "generated synthetic pdf embeds a skewed image page" {
+    let pdf = gen_pdf(2u64, 16u64, 16u64, 1u64)
+    assert sumi.page_count(pdf.view_of())? == 2u64
+    let canvas = sumi.render_page(pdf.view_of(), 0u64, 1.0)?
+    assert canvas.width == 612u64 && canvas.height == 792u64
+    let extracted = sumi.extract_text(pdf.view_of(), 1u64)?
+    assert extracted.text.contains("brown fox")
+}
+
+test "memory report parses VmHWM and VmRSS from proc status" {
+    let status = std.bytes.of_str("Name:\tprobe\nVmHWM:\t  123456 kB\nVmRSS:\t   65432 kB\nThreads:\t1\n")
+    assert mem_field_kb(status.view_of(), "VmHWM:") == 123456u64
+    assert mem_field_kb(status.view_of(), "VmRSS:") == 65432u64
+    assert mem_field_kb(status.view_of(), "VmSwap:") == 0u64
 }
