@@ -2068,7 +2068,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
 fn update_badge(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
     let .Some(status) = s.update_status else { return }
     let .Some(badge) = update_badge_status(status, s.app_version, t.lang) else { return }
-    let mode = update_badge_mode(s.viewport.width, s.pages > 0u64, s.tabs.len())
+    let mode = update_badge_mode(s.viewport.width - s.titlebar_inset(), s.pages > 0u64, s.tabs.len())
     let quiet_surface = if s.light { t.accent_bg } else { t.elevated }
     let surface = if badge.primary { t.accent } else { quiet_surface }
     let ink = if badge.primary { t.accent_contrast } else { t.ink }

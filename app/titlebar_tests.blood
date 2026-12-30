@@ -75,3 +75,16 @@ test "macOS topbar keeps tabs left of the search pill with the traffic-light ins
     assert active.x + active.w <= pill.x + 0.001
     assert active.h == TOPBAR_H
 }
+
+test "macOS update badge gives up room for the traffic-light inset" {
+    let s = sel_screen()
+    s.macos = .Some(true)
+    s.filename = "guia-folio.pdf"
+    s.viewport = Viewport { width: 1050.0, height: 600.0 }
+    s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+    let w = ui.Scene.open<Msg>(128u64, 1050.0, 600.0)
+    sel_step(mut w, s)
+    let badge = ui.key("window").child("content").child("topbar").child("update_badge")
+    assert w.rect_of(badge.child("update_words").child("update_badge_label")) is .None
+    assert w.rect_of(badge.child("update_words").child("update_badge_version")) is .Some(_)
+}
