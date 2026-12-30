@@ -365,6 +365,7 @@ pub struct Screen {
     tabs: Vec<Tab>
     active_at: u64
     tab_offset: u64
+    macos: Option<bool>
 }
 
 pub fn Screen.new(
@@ -521,6 +522,7 @@ pub fn Screen.new(
         tabs: start_tabs(),
         active_at: 0u64,
         tab_offset: 0u64,
+        macos: .None,
     }
 }
 
@@ -2034,7 +2036,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
         style: v.style(ui.Style { bg: .Some(t.rail), color: .Some(t.ink) }),
         w: .Fill,
         h: .Fixed(TOPBAR_H),
-        pad: ui.Insets.xy(10.0, 0.0),
+        pad: ui.Insets { left: TOPBAR_PAD_X + s.titlebar_inset(), top: 0.0, right: TOPBAR_PAD_X, bottom: 0.0, specified: true },
         gap: 8.0,
         align: .Center,
     }) { mut v =>

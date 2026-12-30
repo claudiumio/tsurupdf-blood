@@ -73,6 +73,7 @@ fn sel_doc() -> Vec<u8> {
 
 fn sel_screen() -> Screen {
     let s = bare_screen()
+    s.macos = .Some(false)
     s.data = sel_doc()
     s.pages = 1u64
     s.factor = 1.0

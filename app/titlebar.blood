@@ -1,0 +1,24 @@
+namespace tsuro
+
+// macOS draws the window buttons (traffic lights) over the top-left of the
+// full-size content view, and Blood 0.0.22 has no API to report or move them.
+// The topbar reserves this extra left room on macOS so its first control
+// clears the buttons: 10 pt regular padding + 70 pt puts it at x = 80 pt.
+pub const MAC_TITLEBAR_INSET: f32 = 70.0
+
+/// Extra topbar left inset for the macOS traffic lights. Zero on other
+/// platforms and in full screen, where the buttons are hidden and the whole
+/// chrome is not drawn.
+pub fn titlebar_inset(macos: bool, fullscreen: bool) -> f32 {
+    if macos && !fullscreen { MAC_TITLEBAR_INSET } else { 0.0 }
+}
+
+/// Platform inset for this screen; `s.macos` overrides OS detection for tests.
+pub fn Screen.titlebar_inset(s: Screen) -> f32 {
+    let running_mac = std.os.target() is .MacOs
+    let is_mac = match s.macos {
+        .Some(value) => value,
+        .None => running_mac,
+    }
+    titlebar_inset(is_mac, s.fullscreen)
+}
