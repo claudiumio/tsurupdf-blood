@@ -365,6 +365,7 @@ pub struct Screen {
     tabs: Vec<Tab>
     active_at: u64
     tab_offset: u64
+    macos: Option<bool>
 }
 
 pub fn Screen.new(
@@ -521,6 +522,7 @@ pub fn Screen.new(
         tabs: start_tabs(),
         active_at: 0u64,
         tab_offset: 0u64,
+        macos: .None,
     }
 }
 
@@ -2042,7 +2044,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
         style: v.style(ui.Style { bg: .Some(t.rail), color: .Some(t.ink) }),
         w: .Fill,
         h: .Fixed(TOPBAR_H),
-        pad: ui.Insets.xy(10.0, 0.0),
+        pad: ui.Insets { left: TOPBAR_PAD_X + s.titlebar_inset(), top: 0.0, right: TOPBAR_PAD_X, bottom: 0.0, specified: true },
         gap: 8.0,
         align: .Center,
     }) { mut v =>
@@ -2074,7 +2076,7 @@ fn topbar(mut v: ui.View<Msg>, s: Screen) {
 fn update_badge(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
     let .Some(status) = s.update_status else { return }
     let .Some(badge) = update_badge_status(status, s.app_version, t.lang) else { return }
-    let mode = update_badge_mode(s.viewport.width, s.pages > 0u64, s.tabs.len())
+    let mode = update_badge_mode(s.viewport.width - s.titlebar_inset(), s.pages > 0u64, s.tabs.len())
     let quiet_surface = if s.light { t.accent_bg } else { t.elevated }
     let surface = if badge.primary { t.accent } else { quiet_surface }
     let ink = if badge.primary { t.accent_contrast } else { t.ink }

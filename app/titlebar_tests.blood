@@ -1,0 +1,90 @@
+namespace tsuro
+
+test "macOS reserves room for the traffic lights only outside full screen" {
+    assert titlebar_inset(true, false) == MAC_TITLEBAR_INSET
+    assert titlebar_inset(true, true) == 0.0
+    assert titlebar_inset(false, false) == 0.0
+    assert titlebar_inset(false, true) == 0.0
+}
+
+test "topbar clears the macOS traffic lights and leaves other platforms unchanged" {
+    let mac = sel_screen()
+    mac.macos = .Some(true)
+    let w = sel_scene(mac)
+    let open = ui.key("window").child("content").child("topbar").child("open")
+    let .Some(r) = w.rect_of(open) else {
+        assert false
+        return
+    }
+    assert r.x >= TOPBAR_PAD_X + MAC_TITLEBAR_INSET - 0.001
+    assert (r.x - (TOPBAR_PAD_X + MAC_TITLEBAR_INSET)).abs() < 0.01
+
+    let other = sel_screen()
+    other.macos = .Some(false)
+    let w_other = sel_scene(other)
+    let .Some(r_other) = w_other.rect_of(open) else {
+        assert false
+        return
+    }
+    assert (r_other.x - TOPBAR_PAD_X).abs() < 0.01
+
+    let full = sel_screen()
+    full.macos = .Some(true)
+    full.fullscreen = true
+    let w_full = sel_scene(full)
+    let topbar = ui.key("window").child("content").child("topbar")
+    assert w_full.rect_of(topbar) is .None
+    assert full.titlebar_inset() == 0.0
+}
+
+test "macOS topbar keeps tabs left of the search pill with the traffic-light inset" {
+    let s = sel_screen()
+    s.macos = .Some(true)
+    s.viewport = Viewport { width: 1120.0, height: 600.0 }
+    s.filename = "so-dono-aes256.pdf".clone()
+    for i in 1..3 {
+        s.add_tab()
+        s.filename = "doc-${i + 1u64}.pdf".clone()
+        s.pages = 1u64
+    }
+    s.reveal_active_tab()
+    assert tab_strip_available(1120.0, true, false, "", MAC_TITLEBAR_INSET) >= 100.0
+    let w = tab_scene(s, 1120.0)
+    let topbar = ui.key("window").child("content").child("topbar")
+    let .Some(open) = w.rect_of(topbar.child("open")) else {
+        assert false
+        return
+    }
+    assert open.x >= TOPBAR_PAD_X + MAC_TITLEBAR_INSET - 0.001
+    let strip = topbar.child("tab_strip")
+    let .Some(pill) = w.rect_of(topbar.child("search_pill")) else {
+        assert false
+        return
+    }
+    let .Some(strip_r) = w.rect_of(strip) else {
+        assert false
+        return
+    }
+    assert strip_r.x >= open.x + open.w - 0.001
+    assert strip_r.x + strip_r.w <= pill.x + 0.001
+    let .Some(active) = w.rect_of(strip.index(s.active_at)) else {
+        assert false
+        return
+    }
+    assert active.x >= open.x + open.w - 0.001
+    assert active.x + active.w <= pill.x + 0.001
+    assert active.h == TOPBAR_H
+}
+
+test "macOS update badge gives up room for the traffic-light inset" {
+    let s = sel_screen()
+    s.macos = .Some(true)
+    s.filename = "guia-folio.pdf"
+    s.viewport = Viewport { width: 1050.0, height: 600.0 }
+    s.update_status = .Some(UpdateStatus.Available { version: "0.2.0" })
+    let w = ui.Scene.open<Msg>(128u64, 1050.0, 600.0)
+    sel_step(mut w, s)
+    let badge = ui.key("window").child("content").child("topbar").child("update_badge")
+    assert w.rect_of(badge.child("update_words").child("update_badge_label")) is .None
+    assert w.rect_of(badge.child("update_words").child("update_badge_version")) is .Some(_)
+}
