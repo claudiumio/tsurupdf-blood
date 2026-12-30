@@ -7,6 +7,7 @@ pub const TAB_ARROW_W: f32 = 24.0
 
 // Topbar geometry owned by the tab strip: open button/divider on the left, search
 // pill and trailing buttons on the right. Keep in sync with `topbar` in app.blood.
+pub const TOPBAR_PAD_X: f32 = 10.0
 const TOPBAR_LEFT_W: f32 = 55.0
 const TOPBAR_RIGHT_DOC_W: f32 = 107.0
 const TOPBAR_RIGHT_EMPTY_W: f32 = 90.0
@@ -28,7 +29,8 @@ fn tab_status_chars(status: str) -> u64 {
 }
 
 /// Horizontal room left for the tab strip once the topbar's fixed children are measured.
-pub fn tab_strip_available(window_w: f32, has_doc: bool, find_open: bool, status: str) -> f32 {
+/// `left_inset` is the extra macOS traffic-light room (zero elsewhere).
+pub fn tab_strip_available(window_w: f32, has_doc: bool, find_open: bool, status: str, left_inset: f32 = 0.0) -> f32 {
     let right = if has_doc {
         let chars = tab_status_chars(status)
         let pill = SEARCH_PILL_BASE_W
@@ -38,7 +40,7 @@ pub fn tab_strip_available(window_w: f32, has_doc: bool, find_open: bool, status
     } else {
         TOPBAR_RIGHT_EMPTY_W
     }
-    let room = window_w - TOPBAR_LEFT_W - right
+    let room = window_w - left_inset - TOPBAR_LEFT_W - right
     if room < 0.0 { 0.0 } else { room }
 }
 
@@ -144,7 +146,7 @@ pub fn tab_strip_shift(total: u64, active: u64, available: f32, offset: u64, del
 fn Screen.strip_available(s: Screen) -> f32 {
     let has_doc = s.pages > 0u64
     let status = find_status(s.find_field.value, s.find_current, s.find_hits.len(), s.lang)
-    tab_strip_available(s.viewport.width, has_doc, s.find_open, status)
+    tab_strip_available(s.viewport.width, has_doc, s.find_open, status, s.titlebar_inset())
 }
 
 pub fn Screen.reveal_active_tab(mut s: Screen) {
