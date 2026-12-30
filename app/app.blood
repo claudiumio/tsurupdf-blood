@@ -87,6 +87,10 @@ pub enum Msg {
     NoteChanged { change: ui.FieldChange }
     NoteSave
     NoteCancel
+    PasswordChanged { change: ui.FieldChange }
+    PasswordSubmit
+    PasswordCancel
+    PasswordToggle
     EditNote { index: u64 }
     UndoMark
     RedoMark
@@ -307,6 +311,15 @@ pub struct Screen {
     sign_rows: Vec<SignatureRow>
     sign_error: Option<str>
     sign_request: bool
+    /// The open document was decrypted: its bytes differ from the file.
+    decrypted: bool
+    password: Option<PasswordPrompt>
+    password_field: ui.TextField
+    password_error: Option<str>
+    password_show: bool
+    password_focus: bool
+    locked_queue: Vec<str>
+    held_recovery: Vec<HeldRecovery>
     clipboard_request: Option<str>
     mark_color: Option<MarkColor>
     path: str
@@ -453,6 +466,14 @@ pub fn Screen.new(
         sign_rows: Vec.new<SignatureRow>(),
         sign_error: .None,
         sign_request: false,
+        decrypted: false,
+        password: .None,
+        password_field: ui.TextField {},
+        password_error: .None,
+        password_show: false,
+        password_focus: false,
+        locked_queue: Vec.new<str>(),
+        held_recovery: Vec.new<HeldRecovery>(),
         clipboard_request: .None,
         mark_color: .None,
         path: "",
@@ -845,6 +866,20 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .NoteSave => s.save_note(),
         .NoteCancel => s.cancel_note(),
+        .PasswordChanged { change } => {
+            if s.password is .Some(_) {
+                let _ = s.password_field.apply_change(change)
+                s.password_error = .None
+                s.dirty = true
+            }
+        },
+        .PasswordSubmit => s.submit_password(),
+        .PasswordCancel => s.cancel_password(),
+        .PasswordToggle => {
+            s.password_show = !s.password_show
+            s.password_focus = true
+            s.dirty = true
+        },
         .EditNote { index } => s.edit_note(index, mut cmds),
         .UndoMark => s.undo_mark(),
         .RedoMark => s.redo_mark(),
@@ -1092,7 +1127,7 @@ pub fn Screen.request_copy_paragraph(mut s: Screen) {
 
 /// Selects the whole extracted text of the current page.
 pub fn Screen.select_all(mut s: Screen) {
-    if s.pages == 0u64 || s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open { return }
+    if s.pages == 0u64 || s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) { return }
     if !s.ensure_select_chars() { return }
     let n = s.select_chars.len()
     if n == 0u64 { return }
@@ -1103,7 +1138,7 @@ pub fn Screen.select_all(mut s: Screen) {
 
 /// Creates a session mark from the current selection and clears it.
 pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
-    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) { return }
     let .Some(sel) = s.selection else { return }
     if sel.page != s.page.index() || !s.selection_chars_current() { return }
     let rects = selection_rects(s.select_chars, sel)
@@ -1123,7 +1158,7 @@ pub fn Screen.apply_mark(mut s: Screen, kind: MarkKind) {
 
 /// Opens the note editor anchored to the current selection (`N`).
 pub fn Screen.start_note(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pages == 0u64 { return }
+    if s.find_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pages == 0u64 { return }
     let .Some(sel) = s.selection else {
         s.note_status(s.lang.pick("Selecione um trecho para criar uma nota.", "Select text to add a note."))
         return
@@ -1278,6 +1313,7 @@ fn Screen.recovery_journal(s: Screen, include_active: bool) -> str {
             parts.push(recovery_text(s.tabs[i].path, s.tabs[i].marks))
         }
     }
+    for i in 0..s.held_recovery.len() { parts.push(s.held_recovery[i].journal.clone()) }
     std.text.join(parts, "\n")
 }
 
@@ -1362,7 +1398,7 @@ pub fn Screen.palette_items(s: Screen) -> Vec<PaletteItem> {
 }
 
 pub fn Screen.open_palette(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.palette_open || s.open_dialog || s.note_open || s.settings_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
+    if s.palette_open || s.open_dialog || s.note_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     s.palette_open = true
     s.palette_field.set("")
     s.palette_selected = 0u64
@@ -1670,7 +1706,7 @@ pub fn Screen.remove_mark(mut s: Screen, index: u64) {
 }
 
 pub fn Screen.open_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open { return }
+    if s.pages == 0u64 || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) { return }
     if s.fullscreen { s.toggle_fullscreen() }
     s.find_open = true
     s.find_field.select_all()
@@ -1723,6 +1759,7 @@ pub fn Screen.adopt_document(
     s.filename = filename.clone()
     s.title_request = .Some("${filename} — ${WINDOW_TITLE}")
     s.data = data
+    s.decrypted = false
     s.pages = pages
     s.labels = labels
     let sizes = try { sumi.page_sizes(s.data.view_of())? } catch { _ => Vec.new<sumi.PageSize>() }
@@ -1806,7 +1843,7 @@ pub fn Screen.adopt_document(
 pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
     let t = s.tokens
     let confirm_open = s.pending_open is .Some(_)
-    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open
+    let modal_open = s.open_dialog || confirm_open || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_)
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("window", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box.fill()) { mut v =>
@@ -1837,6 +1874,7 @@ pub fn Screen.paint(s: Screen, mut v: ui.View<Msg>) {
         if s.settings_open { settings_modal(mut v, s) }
         if s.print_open { print_modal(mut v, s) }
         if s.sign_open { sign_modal(mut v, s) }
+        password_modal(mut v, s)
     }
 }
 

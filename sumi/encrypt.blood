@@ -1989,15 +1989,20 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     out
 }
 
-fn enc_prepare(data: [u8]) -> Option<Vec<u8>> fails { pdf.Error } {
-    let encrypted = match enc_scan_opt(data) {
+/// True when the file needs `unlock` before any other `sumi` call can read
+/// it. Lets the caller skip the copy for unencrypted files.
+pub fn is_encrypted(data: [u8]) -> bool {
+    match enc_scan_opt(data) {
         .Some(sc) => match sc.encrypt_node {
             .Some(_) => true,
             .None => false,
         },
         .None => enc_find_marker(data, "/Encrypt"),
     }
-    if !encrypted { return .None }
+}
+
+fn enc_prepare(data: [u8]) -> Option<Vec<u8>> fails { pdf.Error } {
+    if !is_encrypted(data) { return .None }
     let plain = try { unlock(data, "")? } catch {
         UnlockError.NeedsPassword => fail .Unsupported { what: "encrypted PDF" },
         UnlockError.InvalidPassword => fail .Unsupported { what: "encrypted PDF" },

@@ -110,6 +110,13 @@ pub fn Screen.session_body(s: Screen) -> str {
         if i == s.active_at { active = paths.len() }
         if paths.len() < SESSION_CAP { paths.push(path) }
     }
+    if s.password is .Some(prompt) {
+        if paths.len() < SESSION_CAP && !paths.contains(prompt.path.clone()) { paths.push(prompt.path.clone()) }
+    }
+    for i in 0..s.locked_queue.len() {
+        let path = s.locked_queue[i].clone()
+        if paths.len() < SESSION_CAP && !paths.contains(path.clone()) { paths.push(path) }
+    }
     session_text(paths, active)
 }
 

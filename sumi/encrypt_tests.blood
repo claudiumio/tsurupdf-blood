@@ -714,3 +714,10 @@ test "sizes above pdf.MAX_XREF_SIZE are rejected with specific errors" {
     }
     assert xstream_err == "invalid-xref"
 }
+
+test "is_encrypted tells which files need unlock" {
+    let locked = enc_t_build(2u64, "segredo")
+    assert is_encrypted(locked.view_of())
+    let plain = enc_t_unlock_ok(locked.view_of(), "segredo")?
+    assert !is_encrypted(plain.view_of())
+}

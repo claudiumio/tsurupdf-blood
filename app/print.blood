@@ -163,7 +163,7 @@ pub fn Screen.store_print_prefs(mut s: Screen) {
 }
 
 pub fn Screen.open_print(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.pages == 0u64 || s.print_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.sign_open || s.pending_open is .Some(_) { return }
+    if s.pages == 0u64 || s.print_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     let current = if s.page.index().to_u64() < s.pages { s.page.index().to_u64() } else { 0u64 }
     s.print_open = true
     s.print_loading = true

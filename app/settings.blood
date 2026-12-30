@@ -2,7 +2,7 @@ namespace tsuro
 
 /// Settings panel state transitions. The modal itself is painted in app.blood.
 pub fn Screen.open_settings(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
+    if s.settings_open || s.open_dialog || s.note_open || s.palette_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     s.settings_open = true
     s.settings_scroll_update = false
     s.settings_forget_ask = false
@@ -82,6 +82,7 @@ pub fn Screen.forget_recovery_cancel(mut s: Screen) {
 /// Drops journals not belonging to an open tab and rewrites the active tabs' journal.
 pub fn Screen.forget_recovery_confirm(mut s: Screen) {
     s.recovery_raw = ""
+    s.held_recovery = Vec.new<HeldRecovery>()
     s.remember_recovery()
     s.settings_forget_ask = false
     s.settings_note = .Some(s.lang.pick(
