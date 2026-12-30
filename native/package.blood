@@ -5,16 +5,17 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["tsuro_native_*"]
         linux: Link {
-            c_sources: ["src/unix.c"]
+            c_sources: ["src/unix.c", "src/open_stub.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
             libs: ["dl"]
         }
         macos: Link {
-            c_sources: ["src/unix.c"]
+            c_sources: ["src/unix.c", "src/macos_open.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-D_DARWIN_C_SOURCE"]
+            frameworks: ["AppKit", "Foundation"]
         }
         windows: Link {
-            c_sources: ["src/windows.c"]
+            c_sources: ["src/windows.c", "src/open_stub.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
             libs: ["advapi32", "bcrypt", "crypt32", "gdi32", "ole32", "runtimeobject", "shcore", "shell32", "shlwapi", "user32", "uuid", "windowscodecs", "winspool"]
         }
