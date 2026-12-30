@@ -15,7 +15,7 @@ Reference: `main` at `fe9a0c1` (line numbers approximate; function names are exa
 | Component | Where (file:line) | Live allocation | Size formula |
 |---|---|---|---|
 | File bytes | app owns `[u8]`, passed to every `sumi` call | whole file | `F` |
-| `unlock` fast path | `sumi/encrypt.blood:unlock` (`return data.to_vec()` when no `/Encrypt`) | full copy | `+F` per open while the app keeps the unlocked bytes |
+| `unlock` fast path | `sumi/encrypt.blood:unlock` (`return data.to_vec()` when no `/Encrypt`) | full copy | not reached by the app, which checks `is_encrypted` first |
 | `unlock` encrypted path | `sumi/encrypt.blood:unlock`, `enc_scan` | rewritten plaintext PDF + scan arena | peak ~`2F–3F` (calc) |
 | Document parse | `sumi/lib.blood:page_count_plain` (~3–12), per render/text call `pdf.parse_doc` | object arena + objstm pool + page list | ~`objects × entry` + decompressed objstm bytes + `P × PageInfo`; freed after call |
 | Page sizes | `sumi/render.blood:page_sizes` (~150) | `P × PageSize` (8–16 B) + one parse | one parse; `print_pdf` used to call `page_size` per page |
@@ -71,7 +71,7 @@ What to read from the results:
 
 1. **Done in PR `perf/sumi-print-memory` (small, low risk):** print flattens RGBA→RGB in place (drops one `3WH` buffer, ≈11.2 MB per A4 page at 200 DPI) and reads dimensions with one `page_sizes` parse instead of `page_size` per selected page.
 2. **Done — cap total page content:** `append_contents` shares one 128 MiB limit across a `/Contents` array and fails with `LimitExceeded` instead of growing without bound.
-3. **Small, needs API + app agreement — avoid the full-file copy in `unlock` for unencrypted files:** today the app calls `unlock(data, "")` on open and stores a copy (`sumi/encrypt.blood:unlock`), so each unencrypted tab can cost `2F`. Either the app skips `unlock` when `open_page_count` already succeeded without `Encrypted`, or `sumi` exposes a check/is-encrypted helper (public API addition → ask Leo/Lia before).
+3. **Done — no copy for unencrypted files:** the app asks `sumi.is_encrypted` first and only calls `unlock` when it is true, so an unencrypted tab keeps the bytes it read.
 4. **Medium — streaming tokenizer for render/extract:** `parse_tokens` materializes `Vec<Token>` and copies strings/inline-image bytes for the whole page (`sumi/content.blood:parse_tokens`). A `TokenCursor` over `[u8]` removes `T×sizeof(Token) + S` and halves content copies; changes render loop and extract loop.
 5. **Medium — stop copying font programs:** `Face.parse` stores `data.to_vec()` while the decoded stream `Vec<u8>` is still alive (`sumi/font.blood`). Parsing from an owned `Vec<u8>` removes one program-sized copy per embedded font (CJK fonts can be 10–30 MB).
 6. **Medium — image pipeline peak:** DCT decode holds RGBA temp (4 B/px) and RGB output (3 B/px), then `rgba_plane` allocates up to 128 MiB next to `samples`. Free the source before the plane, decode/scale to drawn size for big downscales, and extend the direct sampling path to rotated/transparency cases that now force the plane.
@@ -81,4 +81,4 @@ What to read from the results:
 
 ## Multiple tabs (motor view)
 
-`sumi` has no module-level state and no caches across calls; every allocation belongs to one call and is released when it returns. The per-tab resident cost is therefore dominated by the document bytes the app keeps (×1 if unencrypted and `unlock` is skipped, ×2 if the unlocked copy is also retained, ~×3 transiently while unlocking) plus whatever page/text caches the app keeps. `--tabs` in the harness verifies the motor side: `TAB_COUNT × file bytes + one render`.
+`sumi` has no module-level state and no caches across calls; every allocation belongs to one call and is released when it returns. The per-tab resident cost is therefore dominated by the document bytes the app keeps (×1: unencrypted files are kept as read and encrypted ones only as plaintext; ~×3 transiently while unlocking) plus whatever page/text caches the app keeps. `--tabs` in the harness verifies the motor side: `TAB_COUNT × file bytes + one render`.

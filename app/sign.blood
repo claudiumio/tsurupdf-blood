@@ -90,7 +90,7 @@ pub fn signature_field_row(lang: Lang) -> SignatureRow {
 }
 
 pub fn Screen.open_signatures(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.pages == 0u64 || s.sign_open || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.pending_open is .Some(_) { return }
+    if s.pages == 0u64 || s.sign_open || s.password is .Some(_) || s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.pending_open is .Some(_) { return }
     s.sign_open = true
     s.sign_loading = true
     s.sign_rows = Vec.new<SignatureRow>()
@@ -110,7 +110,7 @@ pub fn Screen.close_signatures(mut s: Screen) {
 }
 
 pub fn Screen.refresh_signatures(mut s: Screen) {
-    if !s.sign_open || s.sign_loading { return }
+    if !s.sign_open || s.password is .Some(_) || s.sign_loading { return }
     s.sign_loading = true
     s.sign_rows = Vec.new<SignatureRow>()
     s.sign_error = .None

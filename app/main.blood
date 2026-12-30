@@ -114,6 +114,9 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         if scroll_zoom_to_target(mut scene, mut screen) {
             present(mut sh, mut scene, screen)
         }
+        if focus_password_field(mut scene, mut screen) {
+            present(mut sh, mut scene, screen)
+        }
         if scroll_settings_to_update(mut scene, mut screen) {
             present(mut sh, mut scene, screen)
         }
@@ -177,6 +180,7 @@ fn register_fonts(mut sh: ui.Window, root: str) needs { ui.WindowHost } {
 /// Satisfies picker filesystem requests from the pure Screen state.
 fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     if s.take_open_file_request() is .Some(path) {
+        let from_queue = s.take_queued_open(path)
         if load_doc(mut s, path) is .Some(message) {
             if s.open_dialog {
                 s.open_error = .Some(message)
@@ -185,6 +189,9 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
                 s.drop_recent(path)
                 s.note_status(message)
             }
+            if from_queue { s.after_queued_open(true) }
+        } else if from_queue {
+            s.after_queued_open(false)
         }
     }
     if s.take_open_list_request() is .Some(request) {
@@ -620,9 +627,18 @@ fn verify_signatures(data: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.
 }
 
 /// Verifies every detached signature in the open document on request.
-fn service_sign(mut s: Screen) needs { tsuro.native.Native } {
+fn service_sign(mut s: Screen) needs { std.sys.Fs, tsuro.native.Native } {
     if !s.take_sign_request() { return }
-    let rows = verify_signatures(s.data.view_of(), s.lang)
+    // A signature covers the bytes on disk, not the decrypted copy in memory.
+    let rows = if s.decrypted {
+        let original = try { std.sys.Fs.read(s.path)? } catch { std.sys.IoError { .. } => {
+            s.fail_signatures(s.lang.pick("Não foi possível reler o arquivo para verificar as assinaturas.", "Could not read the file again to verify its signatures."))
+            return
+        } }
+        verify_signatures(original.view_of(), s.lang)
+    } else {
+        verify_signatures(s.data.view_of(), s.lang)
+    }
     s.finish_signatures(move rows)
 }
 
@@ -653,26 +669,13 @@ fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     s.dirty = true
 }
 
-/// Reads and validates the PDF; returns an error message without touching the screen on failure.
+/// Reads the file and opens it; returns an error message without touching the
+/// screen on failure.
 fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
-    let filename = try { std.path.file_name(path)? } catch { _ => path.clone() }
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
         return .Some(s.lang.pick("Não foi possível abrir \"${path}\"." , "Could not open \"${path}\"."))
     } }
-    let pages = try { sumi.open_page_count(bytes.view_of())? } catch { err => {
-        return .Some(open_error_text(s.lang, err))
-    } }
-    if pages == 0u64 {
-        return .Some(s.lang.pick("O PDF não tem páginas.", "The PDF has no pages."))
-    }
-    let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
-    s.adopt_document(filename, move bytes, pages, PageLabels.from_labels(entries))
-    s.path = path.clone()
-    s.restore_reading(path)
-    s.restore_recovery(path)
-    s.note_recent(path)
-    s.remember_session()
-    .None
+    s.open_bytes(path, move bytes)
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
@@ -901,7 +904,10 @@ fn restore_session_tabs(mut s: Screen, raw: str) -> bool needs { std.sys.Fs } {
     for i in 0..state.paths.len() {
         let path = state.paths[i].clone()
         if count > 0u64 { s.add_tab() }
-        if load_doc(mut s, path) is .None {
+        let failed = load_doc(mut s, path) is .Some(_)
+        let locked = s.password is .Some(_)
+        if locked { s.defer_locked(saved_recovery) }
+        if !failed && !locked {
             s.recovery_raw = saved_recovery.clone()
             loaded[i] = true
             count = count + 1u64
@@ -909,13 +915,14 @@ fn restore_session_tabs(mut s: Screen, raw: str) -> bool needs { std.sys.Fs } {
             s.close_tab()
         }
     }
-    if count == 0u64 { return false }
+    if count == 0u64 && s.locked_queue.is_empty() { return false }
     match session_active_after(loaded.view_of(), state.active) {
         .Some(pos) => s.activate_tab(pos),
         .None => (),
     }
     s.recovery_raw = "".clone()
     s.remember_recovery()
+    s.open_next_locked()
     s.remember_session()
     true
 }

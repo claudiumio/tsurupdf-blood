@@ -39,7 +39,7 @@ pub fn continuous_release_pages(entries: Vec<PageRender>, keep: PageKeepRange) -
 
 /// True while a modal overlay owns the screen.
 pub fn Screen.overlay_open(s: Screen) -> bool {
-    s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || (s.pending_open is .Some(_))
+    s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || (s.pending_open is .Some(_))
 }
 
 /// Thumbnails are rendered one per pass only while the Páginas tab is visible

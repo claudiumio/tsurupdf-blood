@@ -165,6 +165,7 @@ pub fn Screen.shift_tab_strip(mut s: Screen, delta: i64) {
 /// fields in `Screen`; inactive tabs keep their snapshot in `Screen.tabs`.
 pub struct Tab {
     data: Vec<u8>
+    decrypted: bool
     filename: str
     error: Option<str>
     pages: u64
@@ -220,6 +221,7 @@ pub struct Tab {
 fn empty_tab() -> Tab {
     Tab {
         data: Vec.new<u8>(),
+        decrypted: false,
         filename: "",
         error: .None,
         pages: 0u64,
@@ -314,6 +316,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     let history = std.mem.replace(mut s.history, Vec.new<NavSpot>())
     let tab = Tab {
         data, filename, error,
+        decrypted: s.decrypted,
         pages: s.pages,
         labels,
         page: s.page,
@@ -395,6 +398,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
 
 fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.data = t.data
+    s.decrypted = t.decrypted
     s.filename = t.filename
     s.error = t.error
     s.pages = t.pages
@@ -464,7 +468,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
 
 /// Switches to an existing tab position, saving the active document first.
 pub fn Screen.activate_tab(mut s: Screen, pos: u64) {
-    if s.settings_open || s.print_open || s.sign_open || pos >= s.tabs.len() || pos == s.active_at { return }
+    if s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || pos >= s.tabs.len() || pos == s.active_at { return }
     let old = s.snapshot_tab()
     let _ = try { s.tabs.set(s.active_at, move old)? } catch { std.NotFound {} => return }
     s.active_at = pos
@@ -487,7 +491,7 @@ pub fn Screen.add_tab(mut s: Screen) {
 
 /// Runs Cmd/Ctrl+T: reuses a blank tab or adds one, then opens the picker.
 pub fn Screen.open_new_tab(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
-    if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
+    if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     if s.pages == 0u64 {
         s.open_picker()
         cmds.focus(ui.Id.none())
@@ -500,7 +504,7 @@ pub fn Screen.open_new_tab(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 
 /// Runs Cmd/Ctrl+W: closes the active tab or clears the last remaining one.
 pub fn Screen.close_tab(mut s: Screen) {
-    if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.pending_open is .Some(_) { return }
+    if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     if s.tabs.len() <= 1u64 {
         s.load_tab(empty_tab())
         s.remember_recovery()
