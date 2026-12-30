@@ -58,18 +58,20 @@ fn enc_t_iv() -> [u8; 16] {
 }
 
 fn enc_t_info(kind: u64) -> EncInfo {
-    let o: [u8; 32] = [0; 32]
-    let z: [u8; 32] = [0; 32]
+    let o: [u8; 48] = [0; 48]
+    let z: [u8; 48] = [0; 48]
+    let oe: [u8; 32] = [0; 32]
+    let perms: [u8; 16] = [0; 16]
     if kind == 0u64 {
-        EncInfo { v: 1u64, r: 2u64, key_len: 5u64, o: o, u: z, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
+        EncInfo { v: 1u64, r: 2u64, key_len: 5u64, o: o, u: z, oe: oe, ue: oe, perms: perms, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
     } else if kind == 1u64 {
-        EncInfo { v: 2u64, r: 3u64, key_len: 16u64, o: o, u: z, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
+        EncInfo { v: 2u64, r: 3u64, key_len: 16u64, o: o, u: z, oe: oe, ue: oe, perms: perms, p: -4i64, stmf: 1u8, strf: 1u8, encrypt_metadata: true }
     } else {
-        EncInfo { v: 4u64, r: 4u64, key_len: 16u64, o: o, u: z, p: -4i64, stmf: 2u8, strf: 2u8, encrypt_metadata: true }
+        EncInfo { v: 4u64, r: 4u64, key_len: 16u64, o: o, u: z, oe: oe, ue: oe, perms: perms, p: -4i64, stmf: 2u8, strf: 2u8, encrypt_metadata: true }
     }
 }
 
-fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 32] {
+fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 48] {
     let opad = enc_password_padded(owner_pw)
     let upad = enc_password_padded(user_pw)
     let cur: [u8; 16] = std.crypto.md5(opad[0..32u64])
@@ -88,13 +90,13 @@ fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 32] {
     } else {
         enc_bytes_copy(base.view_of())
     }
-    let o: [u8; 32] = [0; 32]
+    let o: [u8; 48] = [0; 48]
     for i in 0..32u64 { o[i] = enc[i] }
     o
 }
 
-fn enc_t_u(info: EncInfo, fk: [u8], id0: [u8; 16]) -> [u8; 32] {
-    let u: [u8; 32] = [0; 32]
+fn enc_t_u(info: EncInfo, fk: [u8], id0: [u8; 16]) -> [u8; 48] {
+    let u: [u8; 48] = [0; 48]
     if info.r == 2u64 {
         let uv = enc_rc4(fk, ENC_PAD[0..32u64])
         for i in 0..32u64 { u[i] = uv[i] }
@@ -115,6 +117,10 @@ fn enc_t_enc_bytes(info: EncInfo, fk: [u8], num: u32, gen: u16, plain: [u8]) -> 
     let ok = enc_obj_key(fk, info.key_len, num, gen, method)
     if method == 1u8 {
         return enc_rc4(ok.key[0..ok.len], plain)
+    }
+    if method == 3u8 {
+        let k32: [u8; 32] = ok.key
+        return enc_aes256_cbc_encrypt(k32, enc_t_iv(), plain)
     }
     let k16: [u8; 16] = [0; 16]
     for i in 0..16u64 { k16[i] = ok.key[i] }
@@ -151,7 +157,7 @@ fn enc_t_encrypt_dict(info: EncInfo, kind: u64) -> Vec<u8> {
 
 fn enc_t_pdf(objs: Vec<Vec<u8>>, encrypt_num: u32, id0: [u8; 16]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
-    out.push_str("%PDF-1.4\n")
+    out.push_str("%PDF-1.7\n")
     let offsets = Vec.new<u64>()
     for i in 0..objs.len() {
         offsets.push(out.len())
@@ -221,6 +227,107 @@ fn enc_t_build(kind: u64, password: str) -> Vec<u8> {
     enc_t_pdf(objs, 8u32, id0)
 }
 
+fn enc_t_v5_key() -> [u8; 32] {
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = i.to_u8() }
+    key
+}
+
+fn enc_t_v5_encrypt_dict(info: EncInfo) -> Vec<u8> {
+    let eb = std.bytes.Bytes.new()
+    eb.push_str("<< /Filter /Standard /V 5 /R ")
+    eb.push_u64(info.r)
+    eb.push_str(" /Length 256 /P -4 /O ")
+    enc_t_hex_string(mut eb, info.o[0..48u64])
+    eb.push_str(" /U ")
+    enc_t_hex_string(mut eb, info.u[0..48u64])
+    eb.push_str(" /OE ")
+    enc_t_hex_string(mut eb, info.oe[0..32u64])
+    eb.push_str(" /UE ")
+    enc_t_hex_string(mut eb, info.ue[0..32u64])
+    eb.push_str(" /Perms ")
+    enc_t_hex_string(mut eb, info.perms[0..16u64])
+    eb.push_str(" /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>")
+    eb.into_vec()
+}
+
+fn enc_t_v5_build(revision: u64, password: str, bad_perms: bool) -> Vec<u8> {
+    let info = EncInfo {
+        v: 5u64,
+        r: revision,
+        key_len: 32u64,
+        o: [0; 48],
+        u: [0; 48],
+        oe: [0; 32],
+        ue: [0; 32],
+        perms: [0; 16],
+        p: -4i64,
+        stmf: 3u8,
+        strf: 3u8,
+        encrypt_metadata: true,
+    }
+    let fk = enc_t_v5_key()
+    let pw = enc_password_bytes(password)
+    let owner_pw = enc_password_bytes("dono")
+    let empty: [u8; 0] = []
+    let user_salt: [u8; 8] = [0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8]
+    let user_key_salt: [u8; 8] = [0x20u8, 0x21u8, 0x22u8, 0x23u8, 0x24u8, 0x25u8, 0x26u8, 0x27u8]
+    let owner_salt: [u8; 8] = [0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8]
+    let owner_key_salt: [u8; 8] = [0x40u8, 0x41u8, 0x42u8, 0x43u8, 0x44u8, 0x45u8, 0x46u8, 0x47u8]
+    let uhash = enc_v5_hash(pw.view_of(), user_salt, empty, revision)
+    for i in 0..32u64 { info.u[i] = uhash[i] }
+    for i in 0..8u64 { info.u[32u64 + i] = user_salt[i]; info.u[40u64 + i] = user_key_salt[i] }
+    let ohash = enc_v5_hash(owner_pw.view_of(), owner_salt, info.u[0..48u64], revision)
+    for i in 0..32u64 { info.o[i] = ohash[i] }
+    for i in 0..8u64 { info.o[32u64 + i] = owner_salt[i]; info.o[40u64 + i] = owner_key_salt[i] }
+    let zero_iv: [u8; 16] = [0; 16]
+    let user_key_hash = enc_v5_hash(pw.view_of(), user_key_salt, empty, revision)
+    let ue_key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { ue_key[i] = user_key_hash[i] }
+    let ue = enc_aes256_cbc_encrypt_raw(ue_key, zero_iv, fk[0..32u64])
+    for i in 0..32u64 { info.ue[i] = ue[i] }
+    let owner_key_hash = enc_v5_hash(owner_pw.view_of(), owner_key_salt, info.u[0..48u64], revision)
+    let oe_key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { oe_key[i] = owner_key_hash[i] }
+    let oe = enc_aes256_cbc_encrypt_raw(oe_key, zero_iv, fk[0..32u64])
+    for i in 0..32u64 { info.oe[i] = oe[i] }
+    let permissions: [u8; 16] = [252u8, 255u8, 255u8, 255u8, 18u8, 52u8, 86u8, 120u8, 84u8, 97u8, 100u8, 98u8, 16u8, 32u8, 48u8, 64u8]
+    let perms_rk = enc_aes256_expand_rk(fk)
+    let encrypted_perms = enc_aes256_encrypt_block(perms_rk, enc_aes_sbox(), permissions)
+    for i in 0..16u64 { info.perms[i] = encrypted_perms[i] }
+    if bad_perms { info.perms[0] = info.perms[0] ^ 1u8 }
+
+    let id0 = enc_t_id0()
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >> >>"))
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(enc_t_bytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"))
+    let content = enc_t_bytes("BT /F1 12 Tf 10 40 Td (Hi) Tj ET")
+    let stream_data = enc_t_enc_bytes(info, fk[0..32u64], 4u32, 0u16, content.view_of())
+    let sb = std.bytes.Bytes.new()
+    sb.push_str("<< /Length ")
+    sb.push_u64(stream_data.len())
+    sb.push_str(" >>\nstream\n")
+    sb.push_bytes(stream_data.view_of())
+    sb.push_str("\nendstream")
+    objs.push(sb.into_vec())
+    let uri = enc_t_bytes("https://example.com/a")
+    let ab = std.bytes.Bytes.new()
+    ab.push_str("<< /Type /Annot /Subtype /Link /Rect [10 10 60 30] /A << /S /URI /URI ")
+    enc_t_hex_enc(mut ab, info, fk[0..32u64], 5u32, 0u16, uri.view_of())
+    ab.push_str(" >> >>")
+    objs.push(ab.into_vec())
+    let title = enc_t_bytes("Titulo")
+    let ib = std.bytes.Bytes.new()
+    ib.push_str("<< /Title ")
+    enc_t_hex_enc(mut ib, info, fk[0..32u64], 6u32, 0u16, title.view_of())
+    ib.push_str(" >>")
+    objs.push(ib.into_vec())
+    objs.push(enc_t_bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+    objs.push(enc_t_v5_encrypt_dict(info))
+    enc_t_pdf(objs, 8u32, id0)
+}
+
 fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
     let id0 = enc_t_id0()
     let zeros: [u8; 32] = [0; 32]
@@ -232,11 +339,10 @@ fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
         enc_t_hex_string(mut eb, zeros[0..32u64])
         eb.push_str(" >>")
     } else if kind == 1u64 {
-        let z48: [u8; 48] = [0; 48]
-        eb.push_str("<< /Filter /Standard /V 5 /R 6 /Length 256 /O ")
-        enc_t_hex_string(mut eb, z48[0..48u64])
+        eb.push_str("<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /Mystery /Length 16 >> >> /StmF /StdCF /StrF /StdCF /P -4 /O ")
+        enc_t_hex_string(mut eb, zeros[0..32u64])
         eb.push_str(" /U ")
-        enc_t_hex_string(mut eb, z48[0..48u64])
+        enc_t_hex_string(mut eb, zeros[0..32u64])
         eb.push_str(" >>")
     } else if kind == 2u64 {
         eb.push_str("<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /P -4 /O ")
@@ -455,10 +561,99 @@ test "rc4 and aes-128 match published vectors" {
     assert enc_bytes_eq(dec.view_of(), body.view_of())
 }
 
+test "aes-256 block encryption matches the FIPS-197 vector" {
+    let key: [u8; 32] = [
+        0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8,
+        0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8,
+    ]
+    let pt: [u8; 16] = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8]
+    let expected: [u8; 16] = [0x8Eu8, 0xA2u8, 0xB7u8, 0xCAu8, 0x51u8, 0x67u8, 0x45u8, 0xBFu8, 0xEAu8, 0xFCu8, 0x49u8, 0x90u8, 0x4B, 0x49, 0x60, 0x89]
+    let rk = enc_aes256_expand_rk(key)
+    let sb = enc_aes_sbox()
+    let ct = enc_aes256_encrypt_block(rk, sb, pt)
+    assert enc_bytes_eq(ct[0..16u64], expected[0..16u64])
+    let back = enc_aes256_decrypt_block(rk, enc_aes_inv_sbox(sb), ct)
+    assert enc_bytes_eq(back[0..16u64], pt[0..16u64])
+}
+
+test "R5 and R6 password hashes match independent reference outputs" {
+    let password = enc_t_bytes("password")
+    let salt: [u8; 8] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8]
+    let empty: [u8; 0] = []
+    let r5_expected: [u8; 32] = [
+        0xABu8, 0x47u8, 0xA5u8, 0x51u8, 0xC8u8, 0x47u8, 0x88u8, 0x48u8,
+        0x19u8, 0x01u8, 0x9Cu8, 0x30u8, 0xE7u8, 0xB5u8, 0x0Cu8, 0xB3u8,
+        0xA2u8, 0x6Du8, 0xF8u8, 0xBEu8, 0x39u8, 0xFBu8, 0xBFu8, 0x39u8,
+        0x43u8, 0xC6u8, 0x1Cu8, 0x55u8, 0x47u8, 0xFCu8, 0x55u8, 0xF7u8,
+    ]
+    let r6_expected: [u8; 32] = [
+        0xBBu8, 0xA2u8, 0xC9u8, 0xD8u8, 0xE7u8, 0x68u8, 0x12u8, 0x06u8,
+        0x75u8, 0x1Au8, 0x9Bu8, 0xB3u8, 0x9F, 0x2C, 0xF5, 0xEB,
+        0x40u8, 0x8Fu8, 0x48u8, 0xFCu8, 0x2Du8, 0x3Au8, 0x44u8, 0xD1u8,
+        0x53u8, 0xBCu8, 0x2Fu8, 0xFFu8, 0xAFu8, 0x9Cu8, 0xC8u8, 0x7Cu8,
+    ]
+    let r5 = enc_v5_hash(password.view_of(), salt, empty, 5u64)
+    let r6 = enc_v5_hash(password.view_of(), salt, empty, 6u64)
+    assert enc_bytes_eq(r5.view_of(), r5_expected[0..32u64])
+    assert enc_bytes_eq(r6.view_of(), r6_expected[0..32u64])
+}
+
 test "owner-only encrypted PDFs open for RC4-40, RC4-128 and AES-128" {
     assert enc_t_works(0u64, "")
     assert enc_t_works(1u64, "")
     assert enc_t_works(2u64, "")
+}
+
+test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
+    let empty_doc = enc_t_v5_build(6u64, "", false)
+    let empty_plain = enc_t_unlock_ok(empty_doc.view_of(), "")?
+    assert extract_text(empty_plain.view_of(), 0u64)?.text == "Hi"
+    let empty_links = page_links(empty_plain.view_of(), 0u64)?
+    assert empty_links.len() == 1u64
+    match empty_links[0].target {
+        .Uri(uri) => assert uri == "https://example.com/a",
+        _ => assert false,
+    }
+    assert enc_t_title(empty_plain.view_of())? == "Titulo"
+    assert page_count(empty_doc.view_of())? == 1u64
+    assert enc_t_open_count(empty_doc.view_of())? == 1u64
+
+    let user_doc = enc_t_v5_build(6u64, "segredo", false)
+    assert enc_t_unlock_msg(user_doc, "") == "needs"
+    assert enc_t_unlock_msg(user_doc, "errada") == "invalid"
+    let user_plain = enc_t_unlock_ok(user_doc.view_of(), "segredo")?
+    assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
+    let links = page_links(user_plain.view_of(), 0u64)?
+    assert links.len() == 1u64
+    match links[0].target {
+        .Uri(uri) => assert uri == "https://example.com/a",
+        _ => assert false,
+    }
+    assert enc_t_title(user_plain.view_of())? == "Titulo"
+    let owner_plain = enc_t_unlock_ok(user_doc.view_of(), "dono")?
+    assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
+    assert enc_t_title(owner_plain.view_of())? == "Titulo"
+}
+
+test "AES-256 R5 unlocks an empty user password and validates Perms" {
+    let doc = enc_t_v5_build(5u64, "", false)
+    let plain = enc_t_unlock_ok(doc.view_of(), "")?
+    assert extract_text(plain.view_of(), 0u64)?.text == "Hi"
+    assert enc_t_title(plain.view_of())? == "Titulo"
+    assert page_count(doc.view_of())? == 1u64
+    assert enc_t_open_count(doc.view_of())? == 1u64
+    let wrong_perms = enc_t_v5_build(5u64, "", true)
+    assert enc_t_unlock_msg(wrong_perms, "") == "invalid"
+
+    let user_doc = enc_t_v5_build(5u64, "segredo", false)
+    assert enc_t_unlock_msg(user_doc, "") == "needs"
+    assert enc_t_unlock_msg(user_doc, "errada") == "invalid"
+    let user_plain = enc_t_unlock_ok(user_doc.view_of(), "segredo")?
+    assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
+    let owner_plain = enc_t_unlock_ok(user_doc.view_of(), "dono")?
+    assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
 }
 
 test "page_count and open_page_count auto-open an empty-password PDF" {
@@ -488,8 +683,8 @@ test "user password returns NeedsPassword and owner password opens" {
 test "unsupported encryption schemes fail with a clear error" {
     let unknown = enc_t_unlock_msg(enc_t_simple_pdf(0u64), "")
     assert unknown.contains("Acme")
-    let v5 = enc_t_unlock_msg(enc_t_simple_pdf(1u64), "")
-    assert v5.contains("AES-256")
+    let cfm = enc_t_unlock_msg(enc_t_simple_pdf(1u64), "")
+    assert cfm.contains("Mystery")
     let meta = enc_t_unlock_msg(enc_t_simple_pdf(2u64), "")
     assert meta.contains("metadata")
     let ident = enc_t_unlock_msg(enc_t_simple_pdf(3u64), "")

@@ -1,12 +1,10 @@
 namespace sumi
 
-// PDF Standard security handler (ISO 32000-1 7.6.3). Supports V1/V2 RC4
-// (R2/R3, 40-128 bit) and V4 crypt filters with RC4 (/V2) or AES-128-CBC
-// (/AESV2) under R4. `unlock` validates the password against /U (or /O for an
-// owner password) and rewrites the document as a plaintext PDF whose strings
-// and streams are decrypted, so every other sumi function accepts the result.
-// V5/V6 AES-256, /Identity crypt filters, explicit /Crypt stream filters and
-// unencrypted metadata (/EncryptMetadata false) fail with a clear Unsupported.
+// PDF Standard security handler (ISO 32000-1 7.6.3 and ISO 32000-2 7.6.4.3).
+// Supports V1/V2 RC4, V4 RC4/AES-128 and V5 AES-256 (R5/R6). `unlock`
+// validates the user or owner password and rewrites the document as plaintext.
+// /Identity crypt filters, explicit /Crypt stream filters and unencrypted
+// metadata (/EncryptMetadata false) fail with a clear Unsupported.
 
 pub enum UnlockError {
     NeedsPassword,
@@ -185,6 +183,157 @@ fn enc_aes_decrypt_block(rk: [u8; 176], inv: [u8; 256], block: [u8; 16]) -> [u8;
 }
 
 @overflow(wrap)
+fn enc_aes256_expand_rk(key: [u8; 32]) -> [u8; 240] {
+    let rk: [u8; 240] = [0; 240]
+    let sb = enc_aes_sbox()
+    let rc: [u8; 7] = [1u8, 2u8, 4u8, 8u8, 16u8, 32u8, 64u8]
+    for i in 0..32u64 { rk[i] = key[i] }
+    for w in 8..60u64 {
+        let i = w * 4u64
+        let t: [u8; 4] = [rk[i - 4u64], rk[i - 3u64], rk[i - 2u64], rk[i - 1u64]]
+        if w % 8u64 == 0u64 {
+            let r0 = sb[t[1].to_u64()] ^ rc[w / 8u64 - 1u64]
+            let r1 = sb[t[2].to_u64()]
+            let r2 = sb[t[3].to_u64()]
+            let r3 = sb[t[0].to_u64()]
+            t[0] = r0
+            t[1] = r1
+            t[2] = r2
+            t[3] = r3
+        } else if w % 8u64 == 4u64 {
+            for j in 0..4u64 { t[j] = sb[t[j].to_u64()] }
+        }
+        for j in 0..4u64 { rk[i + j] = rk[i - 32u64 + j] ^ t[j] }
+    }
+    rk
+}
+
+@overflow(wrap)
+fn enc_aes256_encrypt_block(rk: [u8; 240], sb: [u8; 256], block: [u8; 16]) -> [u8; 16] {
+    let st: [u8; 16] = [0; 16]
+    for i in 0..16u64 { st[i] = block[i] ^ rk[i] }
+    let shift: [u64; 16] = [0u64, 5u64, 10u64, 15u64, 4u64, 9u64, 14u64, 3u64, 8u64, 13u64, 2u64, 7u64, 12u64, 1u64, 6u64, 11u64]
+    for rnd in 1..15u64 {
+        for i in 0..16u64 { st[i] = sb[st[i].to_u64()] }
+        let tmp: [u8; 16] = [0; 16]
+        for i in 0..16u64 { tmp[i] = st[shift[i]] }
+        if rnd < 14u64 {
+            for c in 0..4u64 {
+                let b = c * 4u64
+                let a0 = tmp[b]
+                let a1 = tmp[b + 1u64]
+                let a2 = tmp[b + 2u64]
+                let a3 = tmp[b + 3u64]
+                st[b] = enc_gf_mul(a0, 2u8) ^ enc_gf_mul(a1, 3u8) ^ a2 ^ a3 ^ rk[rnd * 16u64 + b]
+                st[b + 1u64] = a0 ^ enc_gf_mul(a1, 2u8) ^ enc_gf_mul(a2, 3u8) ^ a3 ^ rk[rnd * 16u64 + b + 1u64]
+                st[b + 2u64] = a0 ^ a1 ^ enc_gf_mul(a2, 2u8) ^ enc_gf_mul(a3, 3u8) ^ rk[rnd * 16u64 + b + 2u64]
+                st[b + 3u64] = enc_gf_mul(a0, 3u8) ^ a1 ^ a2 ^ enc_gf_mul(a3, 2u8) ^ rk[rnd * 16u64 + b + 3u64]
+            }
+        } else {
+            for i in 0..16u64 { st[i] = tmp[i] ^ rk[224u64 + i] }
+        }
+    }
+    st
+}
+
+@overflow(wrap)
+fn enc_aes256_decrypt_block(rk: [u8; 240], inv: [u8; 256], block: [u8; 16]) -> [u8; 16] {
+    let ishift: [u64; 16] = [0u64, 13u64, 10u64, 7u64, 4u64, 1u64, 14u64, 11u64, 8u64, 5u64, 2u64, 15u64, 12u64, 9u64, 6u64, 3u64]
+    let st: [u8; 16] = [0; 16]
+    for i in 0..16u64 { st[i] = block[i] ^ rk[224u64 + i] }
+    for step in 1..15u64 {
+        let rnd = 14u64 - step
+        let tmp: [u8; 16] = [0; 16]
+        for i in 0..16u64 { tmp[i] = st[ishift[i]] }
+        for i in 0..16u64 { st[i] = inv[tmp[i].to_u64()] ^ rk[rnd * 16u64 + i] }
+        if rnd > 0u64 {
+            let t2: [u8; 16] = [0; 16]
+            for c in 0..4u64 {
+                let b = c * 4u64
+                let a0 = st[b]
+                let a1 = st[b + 1u64]
+                let a2 = st[b + 2u64]
+                let a3 = st[b + 3u64]
+                t2[b] = enc_gf_mul(a0, 14u8) ^ enc_gf_mul(a1, 11u8) ^ enc_gf_mul(a2, 13u8) ^ enc_gf_mul(a3, 9u8)
+                t2[b + 1u64] = enc_gf_mul(a0, 9u8) ^ enc_gf_mul(a1, 14u8) ^ enc_gf_mul(a2, 11u8) ^ enc_gf_mul(a3, 13u8)
+                t2[b + 2u64] = enc_gf_mul(a0, 13u8) ^ enc_gf_mul(a1, 9u8) ^ enc_gf_mul(a2, 14u8) ^ enc_gf_mul(a3, 11u8)
+                t2[b + 3u64] = enc_gf_mul(a0, 11u8) ^ enc_gf_mul(a1, 13u8) ^ enc_gf_mul(a2, 9u8) ^ enc_gf_mul(a3, 14u8)
+            }
+            for i in 0..16u64 { st[i] = t2[i] }
+        }
+    }
+    st
+}
+
+@overflow(wrap)
+fn enc_aes256_cbc_decrypt_raw(key: [u8; 32], iv: [u8; 16], data: [u8]) -> Vec<u8> fails { pdf.Error } {
+    if data.is_empty() || data.len() % 16u64 != 0u64 {
+        fail .BadDecompress { msg: "AES-256: invalid ciphertext length" }
+    }
+    let rk = enc_aes256_expand_rk(key)
+    let inv = enc_aes_inv_sbox(enc_aes_sbox())
+    let out = Vec.with_capacity<u8>(data.len())
+    let prev: [u8; 16] = [0; 16]
+    for i in 0..16u64 { prev[i] = iv[i] }
+    for b in 0..(data.len() / 16u64) {
+        let base = b * 16u64
+        let ct: [u8; 16] = [0; 16]
+        for i in 0..16u64 { ct[i] = data[base + i] }
+        let dec = enc_aes256_decrypt_block(rk, inv, ct)
+        for i in 0..16u64 { out.push(dec[i] ^ prev[i]); prev[i] = ct[i] }
+    }
+    out
+}
+
+@overflow(wrap)
+fn enc_aes256_cbc_encrypt_raw(key: [u8; 32], iv: [u8; 16], data: [u8]) -> Vec<u8> {
+    let rk = enc_aes256_expand_rk(key)
+    let sb = enc_aes_sbox()
+    let out = Vec.with_capacity<u8>(data.len())
+    let prev: [u8; 16] = [0; 16]
+    for i in 0..16u64 { prev[i] = iv[i] }
+    for b in 0..(data.len() / 16u64) {
+        let base = b * 16u64
+        let block: [u8; 16] = [0; 16]
+        for i in 0..16u64 { block[i] = data[base + i] ^ prev[i] }
+        let ct = enc_aes256_encrypt_block(rk, sb, block)
+        for i in 0..16u64 { out.push(ct[i]); prev[i] = ct[i] }
+    }
+    out
+}
+
+@overflow(wrap)
+fn enc_aes256_cbc_decrypt(key: [u8; 32], data: [u8]) -> Vec<u8> fails { pdf.Error } {
+    if data.len() < 32u64 || (data.len() - 16u64) % 16u64 != 0u64 {
+        fail .BadDecompress { msg: "AES-256: invalid ciphertext length" }
+    }
+    let iv: [u8; 16] = [0; 16]
+    for i in 0..16u64 { iv[i] = data[i] }
+    let raw = enc_aes256_cbc_decrypt_raw(key, iv, data[16u64..])?
+    let n = raw.len()
+    let pad = raw[n - 1u64].to_u64()
+    if pad == 0u64 || pad > 16u64 || pad > n { fail .BadDecompress { msg: "AES-256: invalid padding" } }
+    for i in 0..pad {
+        if raw[n - 1u64 - i] != pad.to_u8() { fail .BadDecompress { msg: "AES-256: invalid padding" } }
+    }
+    raw.truncate(n - pad)
+    raw
+}
+
+@overflow(wrap)
+fn enc_aes256_cbc_encrypt(key: [u8; 32], iv: [u8; 16], plain: [u8]) -> Vec<u8> {
+    let padded = std.bytes.Bytes.new()
+    padded.push_bytes(plain)
+    let pad = 16u64 - (plain.len() % 16u64)
+    for _ in 0..pad { padded.push_byte(pad.to_u8()) }
+    let body = enc_aes256_cbc_encrypt_raw(key, iv, padded.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(iv[0..16u64])
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+@overflow(wrap)
 fn enc_aes_cbc_decrypt(key: [u8; 16], data: [u8]) -> Vec<u8> fails { pdf.Error } {
     if data.len() < 32u64 || (data.len() - 16u64) % 16u64 != 0u64 {
         fail .BadDecompress { msg: "AES: invalid ciphertext length" }
@@ -237,6 +386,120 @@ fn enc_aes_cbc_encrypt(key: [u8; 16], iv: [u8; 16], plain: [u8]) -> Vec<u8> {
         for i in 0..16u64 { prev[i] = ct[i] }
     }
     out.into_vec()
+}
+
+@overflow(wrap)
+fn enc_aes128_cbc_encrypt_raw(key: [u8; 16], iv: [u8; 16], plain: [u8]) -> Vec<u8> {
+    let rk = enc_aes_expand_rk(key)
+    let sb = enc_aes_sbox()
+    let out = Vec.with_capacity<u8>(plain.len())
+    let prev: [u8; 16] = [0; 16]
+    for i in 0..16u64 { prev[i] = iv[i] }
+    for b in 0..(plain.len() / 16u64) {
+        let base = b * 16u64
+        let block: [u8; 16] = [0; 16]
+        for i in 0..16u64 { block[i] = plain[base + i] ^ prev[i] }
+        let ct = enc_aes_encrypt_block(rk, sb, block)
+        for i in 0..16u64 { out.push(ct[i]); prev[i] = ct[i] }
+    }
+    out
+}
+
+fn enc_password_bytes(password: str) -> Vec<u8> {
+    let n = std.num.min<u64>(password.len(), 127u64)
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(password.byte(i)) }
+    out
+}
+
+fn enc_v5_hash(password: [u8], salt: [u8], user_data: [u8], revision: u64) -> Vec<u8> {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(password)
+    input.push_bytes(salt)
+    input.push_bytes(user_data)
+    if revision == 5u64 {
+        let hash: [u8; 32] = std.crypto.sha256(input.view_of())
+        return hash[0..32u64].to_vec()
+    }
+    let initial: [u8; 32] = std.crypto.sha256(input.view_of())
+    let hash: Vec<u8> = initial[0..32u64].to_vec()
+    loop (cur: Vec<u8> = hash, round: u64 = 0u64) {
+        let block = std.bytes.Bytes.new()
+        block.push_bytes(password)
+        block.push_bytes(cur.view_of())
+        block.push_bytes(user_data)
+        let unit = block.into_vec()
+        let repeated = std.bytes.Bytes.new()
+        for _ in 0..64u64 { repeated.push_bytes(unit.view_of()) }
+        let k: [u8; 16] = [0; 16]
+        let iv: [u8; 16] = [0; 16]
+        for i in 0..16u64 {
+            k[i] = cur[i]
+            iv[i] = cur[16u64 + i]
+        }
+        let encrypted = enc_aes128_cbc_encrypt_raw(k, iv, repeated.view_of())
+        let rem = 0u64
+        for i in 0..16u64 { rem = (rem * 256u64 + encrypted[i].to_u64()) % 3u64 }
+        let next = if rem == 0u64 {
+            let h: [u8; 32] = std.crypto.sha256(encrypted.view_of())
+            h[0..32u64].to_vec()
+        } else if rem == 1u64 {
+            let h: [u8; 48] = std.crypto.sha384(encrypted.view_of())
+            h[0..48u64].to_vec()
+        } else {
+            let h: [u8; 64] = std.crypto.sha512(encrypted.view_of())
+            h[0..64u64].to_vec()
+        }
+        let next_round = round + 1u64
+        if next_round >= 64u64 && encrypted[encrypted.len() - 1u64].to_u64() <= next_round - 32u64 {
+            break next[0..32u64].to_vec()
+        }
+        continue(next, next_round)
+    }
+}
+
+fn enc_v5_perms_ok(file_key: [u8], info: EncInfo) -> bool {
+    if file_key.len() != 32u64 { return false }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = file_key[i] }
+    let rk = enc_aes256_expand_rk(key)
+    let inv = enc_aes_inv_sbox(enc_aes_sbox())
+    let plain = enc_aes256_decrypt_block(rk, inv, info.perms)
+    let p = info.p & 0xFFFFFFFFi64
+    if plain[0] != (p & 255i64).to_u8() ||
+        plain[1] != ((p >> 8i64) & 255i64).to_u8() ||
+        plain[2] != ((p >> 16i64) & 255i64).to_u8() ||
+        plain[3] != ((p >> 24i64) & 255i64).to_u8() {
+        return false
+    }
+    let metadata_flag = if info.encrypt_metadata { 84u8 } else { 70u8 }
+    if plain[8] != metadata_flag { return false }
+    plain[9] == 97u8 && plain[10] == 100u8 && plain[11] == 98u8
+}
+
+fn enc_check_user_v5(password: str, info: EncInfo) -> Option<Vec<u8>> {
+    let pw = enc_password_bytes(password)
+    let user_data: [u8; 0] = []
+    let check = enc_v5_hash(pw.view_of(), info.u[32u64..40u64], user_data, info.r)
+    if !enc_bytes_eq(check.view_of(), info.u[0u64..32u64]) { return .None }
+    let hash = enc_v5_hash(pw.view_of(), info.u[40u64..48u64], user_data, info.r)
+    let key: [u8; 32] = [0; 32]
+    let iv: [u8; 16] = [0; 16]
+    for i in 0..32u64 { key[i] = hash[i] }
+    let file_key = try { enc_aes256_cbc_decrypt_raw(key, iv, info.ue[0..32u64])? } catch { _ => return .None }
+    .Some(file_key)
+}
+
+fn enc_check_owner_v5(password: str, info: EncInfo) -> Option<Vec<u8>> {
+    let pw = enc_password_bytes(password)
+    let check = enc_v5_hash(pw.view_of(), info.o[32u64..40u64], info.u[0..48u64], info.r)
+    if !enc_bytes_eq(check.view_of(), info.o[0u64..32u64]) { return .None }
+    let hash = enc_v5_hash(pw.view_of(), info.o[40u64..48u64], info.u[0..48u64], info.r)
+    let key: [u8; 32] = [0; 32]
+    let iv: [u8; 16] = [0; 16]
+    for i in 0..32u64 { key[i] = hash[i] }
+    let file_key = try { enc_aes256_cbc_decrypt_raw(key, iv, info.oe[0..32u64])? } catch { _ => return .None }
+    .Some(file_key)
 }
 
 fn enc_xor_key(key: [u8], x: u8) -> Vec<u8> {
@@ -349,9 +612,14 @@ fn enc_bytes_eq(a: [u8], b: [u8]) -> bool {
     true
 }
 
-pub struct EncObjKey { pub key: [u8; 16], pub len: u64 }
+pub struct EncObjKey { pub key: [u8; 32], pub len: u64 }
 
 fn enc_obj_key(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncObjKey {
+    if method == 3u8 {
+        let key: [u8; 32] = [0; 32]
+        for i in 0..32u64 { key[i] = file_key[i] }
+        return EncObjKey { key: key, len: 32u64 }
+    }
     let buf = std.bytes.Bytes.new()
     buf.push_bytes(file_key)
     let un = num.to_u64()
@@ -368,17 +636,17 @@ fn enc_obj_key(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncObj
         buf.push_byte(0x54u8)
     }
     let d = std.crypto.md5(buf.view_of())
-    let out: [u8; 16] = [0; 16]
+    let out: [u8; 32] = [0; 32]
     let klen = std.num.min<u64>(n + 5u64, 16u64)
     for i in 0..klen { out[i] = d[i] }
     EncObjKey { key: out, len: klen }
 }
 
-struct EncDec { active: bool, method: u8, key: [u8; 16], key_len: u64 }
+struct EncDec { active: bool, method: u8, key: [u8; 32], key_len: u64 }
 
 fn enc_dec_for(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncDec {
     if method == 0u8 {
-        return EncDec { active: true, method: 0u8, key: [0; 16], key_len: 0u64 }
+        return EncDec { active: true, method: 0u8, key: [0; 32], key_len: 0u64 }
     }
     let EncObjKey { key: kk, len: kl } = enc_obj_key(file_key, n, num, gen, method)
     EncDec { active: true, method: method, key: kk, key_len: kl }
@@ -387,6 +655,7 @@ fn enc_dec_for(file_key: [u8], n: u64, num: u32, gen: u16, method: u8) -> EncDec
 fn enc_decrypt_bytes(dec: EncDec, raw: [u8]) -> Vec<u8> fails { pdf.Error } {
     if !dec.active || dec.method == 0u8 { return raw.to_vec() }
     if dec.method == 1u8 { return enc_rc4(dec.key[0..dec.key_len], raw) }
+    if dec.method == 3u8 { return enc_aes256_cbc_decrypt(dec.key, raw)? }
     let key: [u8; 16] = [0; 16]
     for i in 0..16u64 { key[i] = dec.key[i] }
     enc_aes_cbc_decrypt(key, raw)?
@@ -1247,8 +1516,11 @@ pub struct EncInfo {
     pub v: u64,
     pub r: u64,
     pub key_len: u64,
-    pub o: [u8; 32],
-    pub u: [u8; 32],
+    pub o: [u8; 48],
+    pub u: [u8; 48],
+    pub oe: [u8; 32],
+    pub ue: [u8; 32],
+    pub perms: [u8; 16],
     pub p: i64,
     pub stmf: u8,
     pub strf: u8,
@@ -1274,7 +1546,7 @@ fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fa
             } else if enc_bytes_eq(cfm.view_of(), b"None") {
                 fail .Unsupported { what: "crypt filter /None" }
             } else if enc_bytes_eq(cfm.view_of(), b"AESV3") {
-                fail .Unsupported { what: "AES-256 encryption (V5/R6)" }
+                method = 3u8
             } else {
                 let cs = std.text.from_utf8_lossy(cfm.view_of())
                 fail .Unsupported { what: "crypt filter /$cs" }
@@ -1285,12 +1557,17 @@ fn enc_cf_resolve(a: EncArena, cf_node: u32, name: [u8]) -> (u8, Option<u64>) fa
     let len_opt: Option<u64> = .None
     let li = enc_dict_int(a, fn_, "Length", 0i64)
     if li > 0i64 {
-        let raw = li.to_u64()
-        let bytes = if raw <= 32u64 { raw } else { (raw + 7u64) / 8u64 }
-        if bytes >= 5u64 {
-            if bytes <= 16u64 { len_opt = .Some(bytes) } else { len_opt = .Some(16u64) }
+        if method == 3u8 {
+            if li != 32i64 && li != 256i64 { fail .Unsupported { what: "AESV3 crypt filter /Length" } }
+            len_opt = .Some(32u64)
         } else {
-            len_opt = .Some(5u64)
+            let raw = li.to_u64()
+            let bytes = if raw <= 32u64 { raw } else { (raw + 7u64) / 8u64 }
+            if bytes >= 5u64 {
+                if bytes <= 16u64 { len_opt = .Some(bytes) } else { len_opt = .Some(16u64) }
+            } else {
+                len_opt = .Some(5u64)
+            }
         }
     }
     (method, len_opt)
@@ -1318,14 +1595,22 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
     }
     if r_i < 0i64 { fail .Unsupported { what: "encryption dictionary /R is invalid" } }
     let r = r_i.to_u64()
-    if v >= 5u64 || r >= 5u64 { fail .Unsupported { what: "AES-256 encryption (V5/R6)" } }
-    if r != 2u64 && r != 3u64 && r != 4u64 { fail .Unsupported { what: "encryption revision R$r" } }
-    if v == 4u64 {
-        if r != 4u64 { fail .Unsupported { what: "encryption V$v R$r" } }
-    } else if v == 1u64 || v == 2u64 {
-        if r != 2u64 && r != 3u64 { fail .Unsupported { what: "encryption V$v R$r" } }
+    if v == 5u64 {
+        if r != 5u64 && r != 6u64 { fail .Unsupported { what: "encryption V$v R$r" } }
     } else {
-        fail .Unsupported { what: "encryption algorithm V$v" }
+        if r >= 5u64 { fail .Unsupported { what: "AES-256 encryption requires /V 5" } }
+        if r != 2u64 && r != 3u64 && r != 4u64 { fail .Unsupported { what: "encryption revision R$r" } }
+        if v == 4u64 {
+            if r != 4u64 { fail .Unsupported { what: "encryption V$v R$r" } }
+        } else if v == 1u64 || v == 2u64 {
+            if r != 2u64 && r != 3u64 { fail .Unsupported { what: "encryption V$v R$r" } }
+        } else {
+            fail .Unsupported { what: "encryption algorithm V$v" }
+        }
+    }
+    if v == 5u64 {
+        let length = enc_dict_int(a, dict, "Length", 0i64)
+        if length != 256i64 { fail .Unsupported { what: "AES-256 encryption /Length must be 256" } }
     }
     let em = true
     match enc_dict_get(a, dict, "EncryptMetadata") {
@@ -1338,23 +1623,44 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
     if !em { fail .Unsupported { what: "unencrypted metadata (/EncryptMetadata false)" } }
     let .Some(onode) = enc_dict_get(a, dict, "O") else { fail .Unsupported { what: "encryption dictionary missing /O" } }
     let .Some(ob) = enc_node_str_bytes(a, onode) else { fail .Unsupported { what: "encryption /O is not a string" } }
-    if ob.len() < 32u64 { fail .Unsupported { what: "encryption /O shorter than 32 bytes" } }
+    let required_auth_len = if v == 5u64 { 48u64 } else { 32u64 }
+    if (v == 5u64 && ob.len() != required_auth_len) || (v != 5u64 && ob.len() < required_auth_len) {
+        fail .Unsupported { what: "invalid encryption /O length" }
+    }
     let .Some(unode) = enc_dict_get(a, dict, "U") else { fail .Unsupported { what: "encryption dictionary missing /U" } }
     let .Some(ub) = enc_node_str_bytes(a, unode) else { fail .Unsupported { what: "encryption /U is not a string" } }
-    if ub.len() < 32u64 { fail .Unsupported { what: "encryption /U shorter than 32 bytes" } }
+    if (v == 5u64 && ub.len() != required_auth_len) || (v != 5u64 && ub.len() < required_auth_len) {
+        fail .Unsupported { what: "invalid encryption /U length" }
+    }
     let .Some(pnode) = enc_dict_get(a, dict, "P") else { fail .Unsupported { what: "encryption dictionary missing /P" } }
     let .Some(pval) = enc_node_int(a, pnode) else { fail .Unsupported { what: "encryption /P is not an integer" } }
-    let o: [u8; 32] = [0; 32]
-    let u: [u8; 32] = [0; 32]
-    for i in 0..32u64 {
+    let o: [u8; 48] = [0; 48]
+    let u: [u8; 48] = [0; 48]
+    for i in 0..required_auth_len {
         o[i] = ob[i]
         u[i] = ub[i]
+    }
+    let oe: [u8; 32] = [0; 32]
+    let ue: [u8; 32] = [0; 32]
+    let perms: [u8; 16] = [0; 16]
+    if v == 5u64 {
+        let .Some(oen) = enc_dict_get(a, dict, "OE") else { fail .Unsupported { what: "encryption dictionary missing /OE" } }
+        let .Some(oeb) = enc_node_str_bytes(a, oen) else { fail .Unsupported { what: "encryption /OE is not a string" } }
+        let .Some(uen) = enc_dict_get(a, dict, "UE") else { fail .Unsupported { what: "encryption dictionary missing /UE" } }
+        let .Some(ueb) = enc_node_str_bytes(a, uen) else { fail .Unsupported { what: "encryption /UE is not a string" } }
+        let .Some(pn) = enc_dict_get(a, dict, "Perms") else { fail .Unsupported { what: "encryption dictionary missing /Perms" } }
+        let .Some(pb) = enc_node_str_bytes(a, pn) else { fail .Unsupported { what: "encryption /Perms is not a string" } }
+        if oeb.len() != 32u64 || ueb.len() != 32u64 || pb.len() != 16u64 {
+            fail .Unsupported { what: "invalid AES-256 encryption key or permissions length" }
+        }
+        for i in 0..32u64 { oe[i] = oeb[i]; ue[i] = ueb[i] }
+        for i in 0..16u64 { perms[i] = pb[i] }
     }
     let stmf = 1u8
     let strf = 1u8
     let n = 5u64
     let cf_len = 0u64
-    if v == 4u64 {
+    if v == 4u64 || v == 5u64 {
         let .Some(cf_node) = enc_dict_get(a, dict, "CF") else {
             fail .Unsupported { what: "encryption dictionary missing /CF" }
         }
@@ -1383,7 +1689,13 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
             .Some(x) => { cf_len = x },
             .None => match l2 { .Some(y) => { cf_len = y }, .None => {} }
         }
-        if cf_len > 0u64 {
+        if v == 5u64 {
+            if m1 != 3u8 || m2 != 3u8 { fail .Unsupported { what: "V5 requires AESV3 /StmF and /StrF" } }
+            if cf_len > 0u64 && cf_len != 32u64 { fail .Unsupported { what: "AESV3 crypt filter /Length" } }
+            n = 32u64
+        } else if m1 == 3u8 || m2 == 3u8 {
+            fail .Unsupported { what: "AESV3 crypt filter requires /V 5" }
+        } else if cf_len > 0u64 {
             n = cf_len
         } else {
             let tl = enc_dict_int(a, dict, "Length", 0i64)
@@ -1409,6 +1721,9 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
         key_len: n,
         o: o,
         u: u,
+        oe: oe,
+        ue: ue,
+        perms: perms,
         p: pval,
         stmf: stmf,
         strf: strf,
@@ -1756,7 +2071,7 @@ fn enc_rewrite(data: [u8], mut job: EncJob) -> Vec<u8> fails { pdf.Error } {
     out.push_str("%PDF-1.7\n")
     let written: Vec<(u32, u16, u64)> = []
     let total = job.entries.len()
-    let nodec = EncDec { active: false, method: 0u8, key: [0; 16], key_len: 0u64 }
+    let nodec = EncDec { active: false, method: 0u8, key: [0; 32], key_len: 0u64 }
     for num_u in 1..total {
         if num_u <= 0xFFFF_FFFFu64 {
             let num = num_u.to_u32()
@@ -1910,7 +2225,8 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     let sc = try { enc_scan(data)? } catch { e => fail .Invalid { error: e } }
     let .Some(enc_node) = sc.encrypt_node else { return data.to_vec() }
     let info_val = EncInfo {
-        v: 0u64, r: 0u64, key_len: 0u64, o: [0; 32], u: [0; 32], p: 0i64,
+        v: 0u64, r: 0u64, key_len: 0u64, o: [0; 48], u: [0; 48],
+        oe: [0; 32], ue: [0; 32], perms: [0; 16], p: 0i64,
         stmf: 0u8, strf: 0u8, encrypt_metadata: true,
     }
     let enc_num = 0u32
@@ -1935,14 +2251,27 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     let .Some(id0) = enc_id0_of(sc.tr_arena, id_node) else { fail .Unsupported { what: "encryption /ID has no string" } }
     if id0.len() == 0u64 { fail .Unsupported { what: "encryption /ID is empty" } }
     let padded = enc_password_padded(password)
-    let key_opt = enc_check_user(padded, info_val, id0.view_of())
+    let key_opt = if info_val.r >= 5u64 {
+        enc_check_user_v5(password, info_val)
+    } else {
+        enc_check_user(padded, info_val, id0.view_of())
+    }
     let key_final: Option<Vec<u8>> = match key_opt {
         .Some(k) => .Some(k),
-        .None => if password.len() > 0u64 { enc_check_owner(padded, info_val, id0.view_of()) } else { .None },
+        .None => if password.len() > 0u64 {
+            if info_val.r >= 5u64 {
+                enc_check_owner_v5(password, info_val)
+            } else {
+                enc_check_owner(padded, info_val, id0.view_of())
+            }
+        } else { .None },
     }
     let key_bytes = match key_final {
         .Some(k) => k,
         .None => if password.len() == 0u64 { fail .NeedsPassword } else { fail .InvalidPassword },
+    }
+    if info_val.r >= 5u64 && !enc_v5_perms_ok(key_bytes.view_of(), info_val) {
+        fail .InvalidPassword
     }
     let root_pair: Option<(u32, u16)> = match sc.root_node {
         .Some(rn) => enc_ref_pair(sc.tr_arena, rn),
