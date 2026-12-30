@@ -89,15 +89,17 @@ static void push_path_array(id files) {
     }
 }
 
-static void ui_application_open_urls(id self, SEL _cmd, id urls) {
+static void ui_application_open_urls(id self, SEL _cmd, id app, id urls) {
     (void)self;
     (void)_cmd;
+    (void)app;
     push_url_array(urls);
 }
 
-static void ui_application_open_files(id self, SEL _cmd, id files) {
+static void ui_application_open_files(id self, SEL _cmd, id app, id files) {
     (void)self;
     (void)_cmd;
+    (void)app;
     push_path_array(files);
 }
 
@@ -108,8 +110,8 @@ int tsuro_native_install_open_handler(void) {
     SEL files_sel = sel_registerName("application:openFiles:");
     /* A Blood release that defines either one needs this hook revisited. */
     if (!cls || class_getInstanceMethod(cls, urls_sel) || class_getInstanceMethod(cls, files_sel) ||
-        !class_addMethod(cls, urls_sel, (IMP)ui_application_open_urls, "v@:@") ||
-        !class_addMethod(cls, files_sel, (IMP)ui_application_open_files, "v@:@")) {
+        !class_addMethod(cls, urls_sel, (IMP)ui_application_open_urls, "v@:@@") ||
+        !class_addMethod(cls, files_sel, (IMP)ui_application_open_files, "v@:@@")) {
         fprintf(stderr, "tsuro: could not hook Finder open events\n");
         return 0;
     }
