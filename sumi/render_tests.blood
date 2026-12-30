@@ -1191,3 +1191,36 @@ test "render applies group blend mode and alpha when compositing a group" {
     assert px.g >= 124u8 && px.g <= 132u8
     assert px.b >= 22u8 && px.b <= 30u8
 }
+
+test "a /Contents array shares one size limit across its streams" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(tpdf_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents [4 0 R 5 0 R] >>"))
+    let content = std.bytes.Bytes.new()
+    content.push_str("0 0 1 1 re")
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    objs.push(tpdf_stream_obj("", content.view_of()))
+    let data = tpdf_bytes(objs)
+    let doc = pdf.parse_doc(data.view_of())?
+    let pages = pdf.collect_pages(data.view_of(), mut doc)?
+    let pid = pdf.get_obj(data.view_of(), mut doc, pages[0u64].obj_num)?
+
+    // Two 10-byte streams plus one separator each.
+    let out = std.bytes.Bytes.new()
+    append_contents_capped(data.view_of(), mut doc, pid, mut out, 22u64)?
+    assert out.len() == 22u64
+
+    // Each stream fits on its own; only the total is over.
+    for limit in [15u64, 21u64] {
+        let capped = try {
+            let over = std.bytes.Bytes.new()
+            append_contents_capped(data.view_of(), mut doc, pid, mut over, limit)?
+            false
+        } catch {
+            pdf.Error.LimitExceeded { .. } => true,
+            _ => false,
+        }
+        assert capped
+    }
+}
