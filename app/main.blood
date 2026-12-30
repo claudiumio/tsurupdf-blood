@@ -19,6 +19,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     for arg in args.view_of() {
         if arg == "--check-assets" { return if assets_present(root) { 0u8 } else { 3u8 } }
     }
+    let _ = tsuro.native.install_open_handler()
     let prefs_raw = read_prefs()
     let saved_bounds = parse_window_bounds(prefs_raw)
     let (open_w, open_h) = initial_window_size(saved_bounds)
@@ -53,7 +54,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     let session_raw = read_session()
     let arg_path = startup_arg(args.view_of())
-    if arg_path is .Some(path) {
+    let launch_path = match arg_path {
+        .Some(path) => .Some(path),
+        .None => tsuro.native.take_open_path(),
+    }
+    if launch_path is .Some(path) {
         if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
         screen.remember_session()
     } else if !restore_session_tabs(mut screen, session_raw) {
@@ -69,6 +74,8 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
             let _ = sh.clipboard_write(text)
         }
         service_open_link(mut screen)
+        service_os_opens(mut screen)
+        anchor_picker_at_home(mut screen)
         service_open_requests(mut screen)
         service_save(mut screen)
         service_print(mut screen)
@@ -175,6 +182,25 @@ fn register_fonts(mut sh: ui.Window, root: str) needs { ui.WindowHost } {
     let _ = sh.font(FACE_MEDIUM, asset_path(root, "assets/fonts/Inter-Medium.ttf"), 0u8)
     let _ = sh.font(FACE_SEMIBOLD, asset_path(root, "assets/fonts/Inter-SemiBold.ttf"), 0u8)
     let _ = sh.font(FACE_BOLD, asset_path(root, "assets/fonts/Inter-Bold.ttf"), 0u8)
+}
+
+/// File picker starts in the user's home directory; the macOS launcher chdirs
+/// into Contents/Resources, so "." would otherwise list inside the app bundle.
+fn anchor_picker_at_home(mut s: Screen) needs { std.sys.Env } {
+    if s.take_open_list_request() is .Some(request) {
+        let home = try { std.os.env("HOME")? } catch { _ => "".clone() }
+        let start = picker_start_dir(request, home)
+        s.open_list_request = .Some(start)
+    }
+}
+
+/// Opens paths handed by the OS (Finder Open With) as new tabs while no modal
+/// waits for an answer; the active document and its marks stay in place.
+fn service_os_opens(mut s: Screen) needs { tsuro.native.Native } {
+    if !s.os_open_ready() { return }
+    if tsuro.native.take_open_path() is .Some(path) {
+        s.open_from_os(path)
+    }
 }
 
 /// Satisfies picker filesystem requests from the pure Screen state.
