@@ -54,12 +54,11 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     let session_raw = read_session()
     let arg_path = startup_arg(args.view_of())
-    let launch_path = match arg_path {
-        .Some(path) => .Some(path),
-        .None => tsuro.native.take_open_path(),
-    }
-    if launch_path is .Some(path) {
+    if arg_path is .Some(path) {
         if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
+        screen.remember_session()
+    } else if tsuro.native.take_open_path() is .Some(os_path) {
+        if load_doc(mut screen, os_path) is .Some(message) { screen.error = .Some(message) }
         screen.remember_session()
     } else if !restore_session_tabs(mut screen, session_raw) {
         if load_doc(mut screen, DEFAULT_DOC) is .Some(message) { screen.error = .Some(message) }
