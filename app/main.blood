@@ -615,9 +615,9 @@ fn service_sign(mut s: Screen) needs { tsuro.native.Native } {
     s.finish_signatures(move rows)
 }
 
-/// Renders one missing page thumbnail per loop while the sidebar is open.
+/// Renders one missing page thumbnail per loop while the Pages tab is on screen.
 fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
-    if !s.sidebar_visible() || s.thumbs.len() >= s.pages { return }
+    if !s.thumb_work_due() { return }
     let idx = s.thumbs.len()
     let size = try { sumi.page_size(s.data.view_of(), idx, 1.0)? } catch { _ => {
         s.thumbs.push(Thumb.empty())
@@ -758,6 +758,18 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
     if layouts.len() == 0u64 { return }
     let area = stage_size_with(window, s.sidebar_visible(), s.chrome_visible())
     let range = continuous_visible_range(layouts, s.scroll_top, area.height)
+    let keep = continuous_keep_range(range.0, range.1, s.pages, CONT_KEEP_PAGES)
+    let releases = continuous_release_pages(s.page_images, keep)
+    for i in releases {
+        sh.release_image(s.page_images[i].image)
+        s.page_images[i] = PageRender {
+            image: ui.ImageId.none(),
+            width: 0.0,
+            height: 0.0,
+            factor: 0.0,
+            ready: false,
+        }
+    }
     let current = std.num.min(s.page.index().to_u64(), layouts.len() - 1u64)
     s.factor = layouts[current].factor
     let target: Option<u64> = .None
@@ -840,7 +852,7 @@ fn apply_window_bounds(mut sh: ui.Window, saved: Option<WindowBounds>) -> Window
         .None => {
             let (w, h) = initial_window_size(saved)
             WindowBounds { w, h, x: 0.0, y: 0.0, positioned: false }
-        },
+        }
     }
 }
 
