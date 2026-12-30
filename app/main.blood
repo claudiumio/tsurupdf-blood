@@ -760,22 +760,14 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
     let range = continuous_visible_range(layouts, s.scroll_top, area.height)
     let keep = continuous_keep_range(range.0, range.1, s.pages, CONT_KEEP_PAGES)
     let releases = continuous_release_pages(s.page_images, keep)
-    if releases.len() > 0u64 {
-        let blank = Vec.new<u8>()
-        blank.push(0u8)
-        blank.push(0u8)
-        blank.push(0u8)
-        blank.push(0u8)
-        for i in releases {
-            let old = s.page_images[i].image
-            let image = sh.replace_image(old, blank.view_of(), 1u64, 1u64)
-            s.page_images[i] = PageRender {
-                image,
-                width: 0.0,
-                height: 0.0,
-                factor: 0.0,
-                ready: false,
-            }
+    for i in releases {
+        sh.release_image(s.page_images[i].image)
+        s.page_images[i] = PageRender {
+            image: ui.ImageId.none(),
+            width: 0.0,
+            height: 0.0,
+            factor: 0.0,
+            ready: false,
         }
     }
     let current = std.num.min(s.page.index().to_u64(), layouts.len() - 1u64)

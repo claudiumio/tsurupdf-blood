@@ -24,13 +24,13 @@ pub fn continuous_keep_range(first: u64, last: u64, total: u64, margin: u64) -> 
     PageKeepRange { start, end }
 }
 
-/// Indices of ready page renders outside the keep window, so the loop can
-/// release their textures and re-render them only if they scroll back in.
+/// Indices of page renders that hold a texture outside the keep window. Stale
+/// renders count too: invalidation clears `ready` but keeps the texture.
 pub fn continuous_release_pages(entries: Vec<PageRender>, keep: PageKeepRange) -> Vec<u64> {
     let out = Vec.new<u64>()
     for i in 0..entries.len() {
         let entry = entries[i]
-        if entry.ready && (i < keep.start || i >= keep.end) {
+        if !entry.image.is_none() && (i < keep.start || i >= keep.end) {
             out.push(i)
         }
     }
