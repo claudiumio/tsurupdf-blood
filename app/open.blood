@@ -97,6 +97,13 @@ pub fn move_open_selection(current: u64, total: u64, delta: i64) -> u64 {
     next.to_u64()
 }
 
+/// Starting directory for the picker: the user's home instead of the process
+/// working directory, which the macOS launcher moves into the app bundle.
+pub fn picker_start_dir(request: str, home: str) -> str {
+    if request == "." && !home.is_empty() { return home.clone() }
+    request.clone()
+}
+
 /// Opens the modal picker and asks the main loop to list the working directory.
 pub fn Screen.open_picker(mut s: Screen) {
     if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
@@ -209,4 +216,20 @@ pub fn Screen.cancel_pending_open(mut s: Screen) {
         s.pending_open = .None
         s.dirty = true
     }
+}
+
+/// True when no modal dialog needs an answer before an OS-open can become a
+/// tab. The Open picker is not blocking: an OS-open closes it.
+pub fn Screen.os_open_ready(s: Screen) -> bool {
+    !s.note_open && !s.palette_open && !s.settings_open && !s.print_open && !s.sign_open && !(s.password is .Some(_)) && !(s.pending_open is .Some(_))
+}
+
+/// Opens a document handed by the OS (Finder Open With): new tab when the
+/// active tab already holds a document, so its marks are never discarded.
+pub fn Screen.open_from_os(mut s: Screen, path: str) {
+    if path.is_empty() { return }
+    if s.open_dialog { s.close_picker() }
+    if s.pages > 0u64 { s.add_tab() }
+    s.open_file_request = .Some(path.clone())
+    s.dirty = true
 }
