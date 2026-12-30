@@ -1,0 +1,98 @@
+namespace tsuro
+
+fn oso_marked_screen() -> Screen {
+    let s = bare_screen()
+    s.pages = 1u64
+    let rects = Vec.new<sumi.Rect>()
+    rects.push(sumi.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    match make_mark(0u32, MarkKind.Highlight, 0u64, "trecho", move rects) {
+        .Some(mark) => s.marks.push(move mark),
+        .None => assert false,
+    }
+    s
+}
+
+test "open picker starts from the user home instead of working dir" {
+    assert picker_start_dir(".", "/Users/ana") == "/Users/ana"
+    assert picker_start_dir(".", "") == "."
+    assert picker_start_dir("/docs", "/Users/ana") == "/docs"
+    assert picker_start_dir("", "/Users/ana") == ""
+}
+
+test "os open replaces a blank tab and closes the picker" {
+    let s = bare_screen()
+    assert s.os_open_ready()
+    s.open_dialog = true
+    s.open_from_os("/docs/guia.pdf")
+    assert !s.open_dialog
+    assert s.tabs.len() == 1u64 && s.active_at == 0u64
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/docs/guia.pdf",
+        .None => assert false,
+    }
+    assert s.dirty
+}
+
+test "os open adds a new tab and preserves the current document and marks" {
+    let s = oso_marked_screen()
+    s.filename = "atual.pdf".clone()
+    s.path = "/docs/atual.pdf".clone()
+    s.open_from_os("/docs/novo.pdf")
+    assert s.tabs.len() == 2u64 && s.active_at == 1u64
+    assert s.pages == 0u64
+    assert s.tabs[0u64].filename == "atual.pdf"
+    assert s.tabs[0u64].marks.len() == 1u64
+    assert s.marks.is_empty()
+    match s.take_open_file_request() {
+        .Some(path) => assert path == "/docs/novo.pdf",
+        .None => assert false,
+    }
+}
+
+test "os open waits while a modal needs an answer" {
+    let s = bare_screen()
+    assert s.os_open_ready()
+    s.open_dialog = true
+    assert s.os_open_ready()
+    s.print_open = true
+    s.open_dialog = false
+    assert !s.os_open_ready()
+    s.print_open = false
+    s.sign_open = true
+    assert !s.os_open_ready()
+    s.sign_open = false
+    s.settings_open = true
+    assert !s.os_open_ready()
+    s.settings_open = false
+    s.palette_open = true
+    assert !s.os_open_ready()
+    s.palette_open = false
+    s.note_open = true
+    assert !s.os_open_ready()
+    s.note_open = false
+    s.pending_open = .Some("/docs/outro.pdf")
+    assert !s.os_open_ready()
+    s.pending_open = .None
+    s.password = .Some(PasswordPrompt { path: "/docs/locked.pdf".clone(), data: Vec.new<u8>() })
+    assert !s.os_open_ready()
+    s.password = .None
+    assert s.os_open_ready()
+    s.open_from_os("")
+    assert s.take_open_file_request() is .None
+}
+
+test "os open of an already open path focuses its tab instead of duplicating it" {
+    let s = oso_marked_screen()
+    s.path = "/docs/atual.pdf".clone()
+    s.open_from_os("/docs/atual.pdf")
+    assert s.tabs.len() == 1u64 && s.marks.len() == 1u64
+    assert s.take_open_file_request() is .None
+
+    s.add_tab()
+    s.pages = 1u64
+    s.path = "/docs/outro.pdf".clone()
+    s.open_from_os("/docs/atual.pdf")
+    assert s.tabs.len() == 2u64 && s.active_at == 0u64
+    assert s.path == "/docs/atual.pdf" && s.marks.len() == 1u64
+    assert s.take_open_file_request() is .None
+}

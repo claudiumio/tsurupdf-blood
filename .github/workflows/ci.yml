@@ -67,6 +67,12 @@ jobs:
       - name: Fetch dependencies
         run: blood pkg fetch
 
+      - name: Test Finder open hook
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -D_DARWIN_C_SOURCE native/tests/macos_open_test.c \
+            -framework Foundation -lobjc -o "$RUNNER_TEMP/macos_open_test"
+          "$RUNNER_TEMP/macos_open_test"
+
       - name: Check
         run: blood check
 

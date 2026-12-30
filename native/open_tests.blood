@@ -1,0 +1,7 @@
+namespace tsuro.native
+
+test "take_open_path is empty when nothing was handed by the OS" {
+    provide { Native } {
+        assert take_open_path() is .None
+    }
+}
