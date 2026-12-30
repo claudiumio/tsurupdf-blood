@@ -47,6 +47,7 @@ printf '%s\n' "$version" > "$stage/Contents/Resources/VERSION"
 cp "$wgpu" "$stage/Contents/Frameworks/libwgpu_native.dylib"
 cp -R "$root/assets" "$stage/Contents/Resources/assets"
 cp -R "$root/samples" "$stage/Contents/Resources/samples"
+cp "$root/LICENSE" "$stage/Contents/Resources/LICENSE"
 cp "$root/THIRD_PARTY_NOTICES.md" "$stage/Contents/Resources/THIRD_PARTY_NOTICES.md"
 cp -R "$root/licenses" "$stage/Contents/Resources/licenses"
 

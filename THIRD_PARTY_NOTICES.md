@@ -1,6 +1,6 @@
 # Third-party notices — TsuruPDF · Blood
 
-This file ships in every official package (Linux tarball, macOS `.app`/DMG and Windows installer) alongside `licenses/`. It lists the third-party components distributed with the application. The license of TsuruPDF Blood itself is published separately at the repository root.
+This file ships in every official package (Linux tarball, macOS `.app`/DMG and Windows installer) alongside `licenses/`. It lists the third-party components distributed with the application. TsuruPDF Blood itself is licensed under the MIT License; its text ships alongside this file as `LICENSE`.
 
 ## Inter fonts (bundled)
 

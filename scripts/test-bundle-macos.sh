@@ -72,6 +72,7 @@ verify_app() {
   [[ -f "$app/Contents/Resources/assets/fonts/Inter-Regular.ttf" ]]
   [[ -f "$app/Contents/Resources/assets/icons/ori/catalog.tsv" ]]
   [[ -f "$app/Contents/Resources/samples/guia-folio.pdf" ]]
+  [[ -f "$app/Contents/Resources/LICENSE" ]]
   [[ -f "$app/Contents/Resources/THIRD_PARTY_NOTICES.md" ]]
   [[ -f "$app/Contents/Resources/licenses/BLOOD-MIT.txt" ]]
   [[ -f "$app/Contents/Resources/licenses/WGPU-NATIVE-MIT.txt" ]]
@@ -89,7 +90,7 @@ verify_app() {
 fake="$tmp/repo"
 mkdir -p "$fake/scripts" "$fake/app" "$tmp/bin"
 cp "$root/scripts/bundle-macos.sh" "$fake/scripts/"
-cp "$root/THIRD_PARTY_NOTICES.md" "$fake/"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$fake/"
 cp -R "$root/licenses" "$fake/licenses"
 cp -R "$root/assets" "$root/samples" "$fake/"
 cp "$root/app/package.blood" "$fake/app/"

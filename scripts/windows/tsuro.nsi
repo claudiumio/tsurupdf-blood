@@ -36,6 +36,7 @@ Section "TsuruPDF Blood" SecApp
   SetOutPath "$INSTDIR"
   File "${SRC}\tsuro-app.exe"
   File "${SRC}\VERSION"
+  File "${SRC}\LICENSE"
   File "${SRC}\THIRD_PARTY_NOTICES.md"
   SetOutPath "$INSTDIR\assets"
   File /r "${SRC}\assets\*.*"

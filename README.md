@@ -144,3 +144,7 @@ Release contract:
 - [sumi/AGENTS.md](sumi/AGENTS.md) — `sumi/` package notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — licenses of third-party components shipped in the official packages.
 - [assets/brand/README.md](assets/brand/README.md) — logo files and artwork notes.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
