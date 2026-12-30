@@ -13,6 +13,12 @@ fn empty_event() -> ui.engine.HostEvent {
 }
 
 fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, tsuro.native.Native } {
+    let args = std.os.args()
+    let root = asset_root()
+    // Installer smoke test: exits before opening a window.
+    for arg in args.view_of() {
+        if arg == "--check-assets" { return if assets_present(root) { 0u8 } else { 3u8 } }
+    }
     let prefs_raw = read_prefs()
     let saved_bounds = parse_window_bounds(prefs_raw)
     let (open_w, open_h) = initial_window_size(saved_bounds)
@@ -20,14 +26,13 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let initial_bounds = apply_window_bounds(mut sh, saved_bounds)
-    register_fonts(mut sh)
+    register_fonts(mut sh, root)
     let roles = Roles.dark()
     let light_roles = Roles.light()
-    let icons = upload_icons(mut sh, roles, "sun")
-    let icons_light = upload_icons(mut sh, light_roles, "moon")
-    let regular = std.sys.Fs.read("assets/fonts/Inter-Regular.ttf") ?? Vec.new<u8>()
-    let bold = std.sys.Fs.read("assets/fonts/Inter-Bold.ttf") ?? Vec.new<u8>()
-    let args = std.os.args()
+    let icons = upload_icons(mut sh, root, roles, "sun")
+    let icons_light = upload_icons(mut sh, root, light_roles, "moon")
+    let regular = std.sys.Fs.read(asset_path(root, "assets/fonts/Inter-Regular.ttf")) ?? Vec.new<u8>()
+    let bold = std.sys.Fs.read(asset_path(root, "assets/fonts/Inter-Bold.ttf")) ?? Vec.new<u8>()
     let screen = Screen.new(Tokens.from_roles(roles), icons, move regular, move bold)
     screen.icons_light = icons_light
     screen.recents = parse_recents(read_recents())
@@ -126,41 +131,47 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
 }
 
 /// Uploads one tinted Ori icon set; `theme_glyph` is the sun or the moon.
-fn upload_icons(mut sh: ui.Window, roles: Roles, theme_glyph: str) -> Icons needs { ui.WindowHost, std.sys.Fs } {
+fn upload_icons(mut sh: ui.Window, root: str, roles: Roles, theme_glyph: str) -> Icons needs { ui.WindowHost, std.sys.Fs } {
     Icons {
-        open: upload_icon(mut sh, "folder-open", roles.accent, ICON_PX),
-        find: upload_icon(mut sh, "search", roles.label_2, ICON_PX),
-        print: upload_icon(mut sh, "print", roles.label_2, ICON_PX),
-        sign: upload_icon(mut sh, "signature", roles.label_2, ICON_PX),
-        more: upload_icon(mut sh, "more-vertical", roles.label_2, ICON_PX),
-        update: upload_icon(mut sh, "download", roles.accent, ICON_PX),
-        update_restart: upload_icon(mut sh, "refresh", roles.accent_contrast, ICON_PX),
-        continuous: upload_icon(mut sh, "continuous", roles.label_2, ICON_PX),
-        page_single: upload_icon(mut sh, "page-single", roles.label_2, ICON_PX),
-        prev: upload_icon(mut sh, "chevron-left", roles.accent, ICON_PX),
-        next: upload_icon(mut sh, "chevron-right", roles.accent, ICON_PX),
-        zoom_out: upload_icon(mut sh, "zoom-out", roles.accent, ICON_PX),
-        zoom_in: upload_icon(mut sh, "zoom-in", roles.accent, ICON_PX),
-        fit_page: upload_icon(mut sh, "fit-page", roles.label_2, ICON_PX),
-        fit_width: upload_icon(mut sh, "fit-width", roles.label_2, ICON_PX),
-        pages: upload_icon(mut sh, "pages", roles.label_2, ICON_PX),
-        pages_active: upload_icon(mut sh, "pages", roles.accent, ICON_PX),
-        highlighter: upload_icon(mut sh, "highlighter", roles.label, ICON_PX),
-        underline: upload_icon(mut sh, "underline", roles.label, ICON_PX),
-        strike: upload_icon(mut sh, "strike", roles.label, ICON_PX),
-        save_copy: upload_icon(mut sh, "save", roles.label_2, ICON_PX),
-        theme: upload_icon(mut sh, theme_glyph, roles.label_2, ICON_PX),
-        bookmark: upload_icon(mut sh, "bookmark", roles.accent, ICON_PX),
-        note: upload_icon(mut sh, "note", roles.label_2, ICON_PX),
-        rotate: upload_icon(mut sh, "rotate", roles.label_2, ICON_PX),
+        open: upload_icon(mut sh, root, "folder-open", roles.accent, ICON_PX),
+        find: upload_icon(mut sh, root, "search", roles.label_2, ICON_PX),
+        print: upload_icon(mut sh, root, "print", roles.label_2, ICON_PX),
+        sign: upload_icon(mut sh, root, "signature", roles.label_2, ICON_PX),
+        more: upload_icon(mut sh, root, "more-vertical", roles.label_2, ICON_PX),
+        update: upload_icon(mut sh, root, "download", roles.accent, ICON_PX),
+        update_restart: upload_icon(mut sh, root, "refresh", roles.accent_contrast, ICON_PX),
+        continuous: upload_icon(mut sh, root, "continuous", roles.label_2, ICON_PX),
+        page_single: upload_icon(mut sh, root, "page-single", roles.label_2, ICON_PX),
+        prev: upload_icon(mut sh, root, "chevron-left", roles.accent, ICON_PX),
+        next: upload_icon(mut sh, root, "chevron-right", roles.accent, ICON_PX),
+        zoom_out: upload_icon(mut sh, root, "zoom-out", roles.accent, ICON_PX),
+        zoom_in: upload_icon(mut sh, root, "zoom-in", roles.accent, ICON_PX),
+        fit_page: upload_icon(mut sh, root, "fit-page", roles.label_2, ICON_PX),
+        fit_width: upload_icon(mut sh, root, "fit-width", roles.label_2, ICON_PX),
+        pages: upload_icon(mut sh, root, "pages", roles.label_2, ICON_PX),
+        pages_active: upload_icon(mut sh, root, "pages", roles.accent, ICON_PX),
+        highlighter: upload_icon(mut sh, root, "highlighter", roles.label, ICON_PX),
+        underline: upload_icon(mut sh, root, "underline", roles.label, ICON_PX),
+        strike: upload_icon(mut sh, root, "strike", roles.label, ICON_PX),
+        save_copy: upload_icon(mut sh, root, "save", roles.label_2, ICON_PX),
+        theme: upload_icon(mut sh, root, theme_glyph, roles.label_2, ICON_PX),
+        bookmark: upload_icon(mut sh, root, "bookmark", roles.accent, ICON_PX),
+        note: upload_icon(mut sh, root, "note", roles.label_2, ICON_PX),
+        rotate: upload_icon(mut sh, root, "rotate", roles.label_2, ICON_PX),
     }
 }
 
-fn register_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
-    let _ = sh.font(FACE_REGULAR, "assets/fonts/Inter-Regular.ttf", 0u8)
-    let _ = sh.font(FACE_MEDIUM, "assets/fonts/Inter-Medium.ttf", 0u8)
-    let _ = sh.font(FACE_SEMIBOLD, "assets/fonts/Inter-SemiBold.ttf", 0u8)
-    let _ = sh.font(FACE_BOLD, "assets/fonts/Inter-Bold.ttf", 0u8)
+fn assets_present(root: str) -> bool needs { std.sys.Fs } {
+    let font = std.sys.Fs.read(asset_path(root, "assets/fonts/Inter-Regular.ttf")) ?? Vec.new<u8>()
+    let icon = std.sys.Fs.read_text(asset_path(root, "${ORI_DIR}/sun.svg")) ?? ""
+    !font.is_empty() && !icon.is_empty()
+}
+
+fn register_fonts(mut sh: ui.Window, root: str) needs { ui.WindowHost } {
+    let _ = sh.font(FACE_REGULAR, asset_path(root, "assets/fonts/Inter-Regular.ttf"), 0u8)
+    let _ = sh.font(FACE_MEDIUM, asset_path(root, "assets/fonts/Inter-Medium.ttf"), 0u8)
+    let _ = sh.font(FACE_SEMIBOLD, asset_path(root, "assets/fonts/Inter-SemiBold.ttf"), 0u8)
+    let _ = sh.font(FACE_BOLD, asset_path(root, "assets/fonts/Inter-Bold.ttf"), 0u8)
 }
 
 /// Satisfies picker filesystem requests from the pure Screen state.

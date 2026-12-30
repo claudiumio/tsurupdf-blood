@@ -1,0 +1,27 @@
+namespace tsuro
+
+// Windows file associations start the app in the document's folder and there is
+// no launcher to change directory, so bundled assets are found from the exe.
+// Linux and macOS keep resolving from the working directory.
+
+const WINDOWS_BINARY: str = "tsuro-app.exe"
+
+/// Directory holding the installed exe, or `None` for any other executable.
+pub fn windows_asset_root(exe: str) -> Option<str> {
+    if !(exe.ends_with("\\${WINDOWS_BINARY}") || exe.ends_with("/${WINDOWS_BINARY}")) { return .None }
+    let len = exe.len() - WINDOWS_BINARY.len() - 1u64
+    if len == 0u64 { return .None }
+    .Some(exe[0u64..len].clone())
+}
+
+/// `rel` under `root`; an empty root leaves it relative to the working directory.
+pub fn asset_path(root: str, rel: str) -> str {
+    if root.is_empty() { return rel.clone() }
+    "${root}/${rel}"
+}
+
+fn asset_root() -> str needs { std.sys.Process } {
+    if !(std.os.target() is .Windows) { return "".clone() }
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return "".clone() }
+    windows_asset_root(exe) ?? "".clone()
+}

@@ -80,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1        
 
 The Linux tarball extracts to `TsuruPDF-blood-{version}/` with `tsuro-app`, `tsuro-app.bin`, `VERSION`, `libwgpu_native.so`, `assets/`, `samples/` and `scripts/install-linux-desktop.sh`. To open PDFs with a double click, run `./scripts/install-linux-desktop.sh` from the extracted directory (run it again if you move the directory). Run it from the extracted directory so assets and sample PDFs resolve from the working directory; the `tsuro-app` launcher puts its own directory first on `LD_LIBRARY_PATH` for the bundled `libwgpu_native.so`.
 
-The Windows setup is a CurrentUser NSIS installer (no admin): it installs `tsuro-app.exe`, `VERSION`, `assets/` and `samples/` under `%LOCALAPPDATA%\Programs\TsuruPDF Blood`, adds a Start Menu shortcut and a per-user uninstaller. It also accepts `/S` for silent install and `/D=<path>` for another destination; uninstall deletes only the files the installer laid down (leaving user files and preferences intact).
+The Windows setup is a CurrentUser NSIS installer (no admin): it installs `tsuro-app.exe`, `VERSION`, `assets/` and `samples/` under `%LOCALAPPDATA%\Programs\TsuruPDF Blood`, adds a Start Menu shortcut and a per-user uninstaller, and registers TsuruPDF Blood as a PDF handler (the person still picks the default in Windows). It also accepts `/S` for silent install and `/D=<path>` for another destination; uninstall deletes only the files the installer laid down (leaving user files and preferences intact).
 
 ```sh
 tar -xJf dist/TsuruPDF-blood-0.1.0-x86_64-unknown-linux-gnu.tar.xz

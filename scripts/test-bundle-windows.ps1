@@ -31,6 +31,16 @@ try {
   $installed = (Get-Content (Join-Path $InstallDir "VERSION") -Raw).Trim()
   if ($installed -ne $Version) { throw "installed VERSION '$installed' != '$Version'" }
 
+  $openKey = "HKCU:\Software\Classes\TsuruPDF.pdf\shell\open\command"
+  if (-not (Test-Path $openKey)) { throw "installer did not register the PDF handler" }
+  $command = (Get-ItemProperty $openKey).'(default)'
+  $expected = '"' + (Join-Path $InstallDir "tsuro-app.exe") + '" "%1"'
+  if ($command -ne $expected) { throw "unexpected open command: $command" }
+  # A file association starts the app outside its install directory.
+  $check = Start-Process -FilePath (Join-Path $InstallDir "tsuro-app.exe") -ArgumentList "--check-assets" -WorkingDirectory $Tmp -Wait -PassThru
+  if ($check.ExitCode -ne 0) { throw "app cannot find its assets from another directory (code $($check.ExitCode))" }
+  Write-Host "ok pdf handler"
+
   $app = Start-Process -FilePath (Join-Path $InstallDir "tsuro-app.exe") -WorkingDirectory $InstallDir -PassThru
   try {
     $window = $false
@@ -68,6 +78,7 @@ try {
   if (-not (Test-Path $samplesKeep)) { throw "uninstaller deleted a user file in samples" }
   if (Test-Path $Shortcut) { throw "uninstaller left the Start Menu shortcut" }
   if (Test-Path $UninstallKey) { throw "uninstaller left the HKCU uninstall entry" }
+  if (Test-Path "HKCU:\Software\Classes\TsuruPDF.pdf") { throw "uninstaller left the PDF handler" }
   Write-Host "ok installer $Version"
 } finally {
   if ($Installed -and (Test-Path (Join-Path $InstallDir "Uninstall.exe"))) {

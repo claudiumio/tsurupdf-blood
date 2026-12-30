@@ -28,11 +28,12 @@ pub fn tint(doc: str, hex: str) -> str {
 /// Borda: lê o SVG do disco, pinta, rasteriza e sobe para a GPU.
 pub fn upload_icon(
     mut sh: ui.Window,
+    root: str,
     name: str,
     hex: str,
     px: u64,
 ) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } {
-    let doc = std.sys.Fs.read_text("${ORI_DIR}/${name}.svg") ?? ""
+    let doc = std.sys.Fs.read_text(asset_path(root, "${ORI_DIR}/${name}.svg")) ?? ""
     let surface = try { svg.render(tint(doc, hex), px, px)? } catch { _ => return ui.ImageId.none() }
     sh.upload_image(surface.pixels, px, px)
 }
