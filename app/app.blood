@@ -1945,10 +1945,18 @@ fn bind_keys(mut v: ui.View<Msg>, find_open: bool, picker_open: bool) {
     v.key(ui.KeyIn.Char { ch: 116u32 }, ctrl, Msg.NewTab)
     v.key(ui.KeyIn.Char { ch: 119u32 }, cmd, Msg.CloseTab)
     v.key(ui.KeyIn.Char { ch: 119u32 }, ctrl, Msg.CloseTab)
+    // Linux and Windows deliver Ctrl as `cmd`; macOS keeps them apart.
     v.key(ui.KeyIn.Tab, ctrl, Msg.NextTab)
     v.key(ui.KeyIn.Tab, ctrl_shift, Msg.PrevTab)
+    v.key(ui.KeyIn.Tab, cmd, Msg.NextTab)
+    v.key(ui.KeyIn.Tab, cmd_shift, Msg.PrevTab)
     v.key(ui.KeyIn.PageDown, ctrl, Msg.NextTab)
     v.key(ui.KeyIn.PageUp, ctrl, Msg.PrevTab)
+    v.key(ui.KeyIn.PageDown, cmd, Msg.NextTab)
+    v.key(ui.KeyIn.PageUp, cmd, Msg.PrevTab)
+    // Linux reports Shift applied to the brackets.
+    v.key(ui.KeyIn.Char { ch: 125u32 }, cmd_shift, Msg.NextTab)
+    v.key(ui.KeyIn.Char { ch: 123u32 }, cmd_shift, Msg.PrevTab)
     v.key(ui.KeyIn.Char { ch: 93u32 }, cmd_shift, Msg.NextTab)
     v.key(ui.KeyIn.Char { ch: 93u32 }, ctrl_shift, Msg.NextTab)
     v.key(ui.KeyIn.Char { ch: 91u32 }, cmd_shift, Msg.PrevTab)
@@ -2135,24 +2143,37 @@ fn update_badge(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
     }
 }
 
-fn tab_title(name: str, lang: Lang) -> str {
-    if name.is_empty() { return lang.pick("Sem título", "Untitled") }
-    let total = 0u64
-    for _ in name.chars() { total = total + 1u64 }
-    if total <= 16u64 { return name.clone() }
+fn tab_middle_cut(name: str, head: u64, tail: u64, total: u64) -> str {
     let out = ""
     let i = 0u64
     for c in name.chars() {
-        if i < 7u64 { std.text.push_char(mut out, std.text.Char(c)) }
+        if i < head { std.text.push_char(mut out, std.text.Char(c)) }
         i = i + 1u64
     }
     std.text.push_char(mut out, std.text.Char(0x2026u32))
     let j = 0u64
     for c in name.chars() {
-        if j >= total - 7u64 { std.text.push_char(mut out, std.text.Char(c)) }
+        if j >= total - tail { std.text.push_char(mut out, std.text.Char(c)) }
         j = j + 1u64
     }
     out
+}
+
+/// Fits a tab name on one line of `max_w` points, cutting the middle so the
+/// extension and any numbering at the end stay readable.
+fn tab_title<Msg>(mut v: ui.View<Msg>, name: str, font: ui.Font, max_w: f32) -> str {
+    if v.measure_text(name, font) <= max_w { return name.clone() }
+    let total = 0u64
+    for _ in name.chars() { total = total + 1u64 }
+    let keep = std.num.min(total, 15u64)
+    for _ in 0..14u64 {
+        if keep <= 2u64 { break }
+        keep = keep - 1u64
+        let tail = keep / 2u64
+        let candidate = tab_middle_cut(name, keep - tail, tail, total)
+        if v.measure_text(candidate, font) <= max_w { return candidate }
+    }
+    elide_text(mut v, name, font, max_w)
 }
 
 fn tab_strip(mut v: ui.View<Msg>, t: Tokens, s: Screen) {
@@ -2201,7 +2222,12 @@ fn tab_strip_input(e: ui.InputEvent) -> ui.Reply<Msg> {
 }
 
 fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, dirty: bool, width: f32) {
-    let title = tab_title(name, t.lang)
+    let full = if name.is_empty() { t.lang.pick("Sem título", "Untitled").clone() } else { name.clone() }
+    let font = ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_MEDIUM })
+    // Chip minus padding, then the close button and its two gaps (active) or the
+    // border (inactive), then the dirty dot and its gap.
+    let taken = 16.0 + if active { 28.0 } else { 2.0 } + if dirty { 11.0 } else { 0.0 }
+    let title = tab_title(mut v, full, font, width - taken)
     let style = v.style(ui.Style {
         bg: if active { .Some(t.chrome) } else { .None },
         border_w: if active { 0.0 } else { 1.0 },
@@ -2219,7 +2245,7 @@ fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, d
         align: .Center,
     }) { mut v =>
         v.on_click(Msg.SelectTab { index: pos })
-        v.describe(if active { ui.SELECTED } else { 0u8 }, title)
+        v.describe(if active { ui.SELECTED } else { 0u8 }, full)
         if dirty {
             v.rect("tab_dirty", ui.Box {
                 style: v.style(ui.Style { bg: .Some(t.accent), radius: 3.0 }),
@@ -2227,7 +2253,7 @@ fn tab_chip(mut v: ui.View<Msg>, t: Tokens, name: str, pos: u64, active: bool, d
             })
         }
         v.text("tab_name", title, v.style(ui.Style {
-            font: ui.Font.sized(SMALL_PT, if active { FACE_SEMIBOLD } else { FACE_MEDIUM }),
+            font,
             color: .Some(if active { t.ink } else { t.muted }),
         }))
         if active {

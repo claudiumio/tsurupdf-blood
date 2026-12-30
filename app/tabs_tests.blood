@@ -97,6 +97,56 @@ test "ctrl-t adds a picker tab, ctrl-tab switches and cmd-w closes" {
     assert s.tabs.len() == 1u64 && s.filename == "guia.pdf" && s.active_at == 0u64
 }
 
+test "tab shortcuts work when ctrl arrives as cmd" {
+    let s = sel_screen()
+    s.filename = "A.pdf".clone()
+    s.add_tab()
+    s.filename = "B.pdf".clone()
+    s.add_tab()
+    s.filename = "C.pdf".clone()
+    let w = sel_scene(s)
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: cmd })
+    assert s.active_at == 0u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Tab, mods: cmd_shift })
+    assert s.active_at == 2u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.PageDown, mods: cmd })
+    assert s.active_at == 0u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.PageUp, mods: cmd })
+    assert s.active_at == 2u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 125u32 }, mods: cmd_shift })
+    assert s.active_at == 0u64
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 123u32 }, mods: cmd_shift })
+    assert s.active_at == 2u64
+}
+
+test "long tab names stay on one line with an ellipsis" {
+    let s = sel_screen()
+    s.filename = "so-dono-aes256.pdf".clone()
+    s.add_tab()
+    s.filename = "WWWWWWWW-relatorio-WWWWWWWW.pdf".clone()
+    s.marks.push(tab_mark(0u32, "Um"))
+    s.add_tab()
+    s.filename = "curto.pdf".clone()
+    let w = sel_scene(s)
+    let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
+    for i in 0..2u64 {
+        let chip = strip.index(i)
+        let .Some(outer) = w.rect_of(chip) else {
+            assert false
+            return
+        }
+        let .Some(label) = w.rect_of(chip.child("tab_name")) else {
+            assert false
+            return
+        }
+        assert label.h <= 20.0
+        assert label.x + label.w <= outer.x + outer.w
+    }
+}
+
 test "tab strip switches on click and its close button closes the active tab" {
     let s = sel_screen()
     s.filename = "A.pdf".clone()
