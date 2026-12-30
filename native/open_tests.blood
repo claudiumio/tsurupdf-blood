@@ -1,0 +1,14 @@
+namespace tsuro.native
+
+test "take_open_path is empty when nothing was handed by the OS" {
+    provide { Native } {
+        assert take_open_path() is .None
+    }
+}
+
+test "install_open_handler is idempotent" {
+    provide { Native } {
+        let first = install_open_handler()
+        assert install_open_handler() == first
+    }
+}
