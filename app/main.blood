@@ -180,6 +180,7 @@ fn register_fonts(mut sh: ui.Window, root: str) needs { ui.WindowHost } {
 /// Satisfies picker filesystem requests from the pure Screen state.
 fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
     if s.take_open_file_request() is .Some(path) {
+        let from_queue = s.take_queued_open(path)
         if load_doc(mut s, path) is .Some(message) {
             if s.open_dialog {
                 s.open_error = .Some(message)
@@ -188,6 +189,9 @@ fn service_open_requests(mut s: Screen) needs { std.sys.Fs } {
                 s.drop_recent(path)
                 s.note_status(message)
             }
+            if from_queue { s.after_queued_open(true) }
+        } else if from_queue {
+            s.after_queued_open(false)
         }
     }
     if s.take_open_list_request() is .Some(request) {

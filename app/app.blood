@@ -91,6 +91,7 @@ pub enum Msg {
     PasswordSubmit
     PasswordCancel
     PasswordToggle
+    PasswordFocus
     EditNote { index: u64 }
     UndoMark
     RedoMark
@@ -250,6 +251,7 @@ pub struct Screen {
     open_error: Option<str>
     open_list_request: Option<str>
     open_file_request: Option<str>
+    queued_open: Option<str>
     pending_open: Option<str>
     find_open: bool
     find_field: ui.TextField
@@ -315,6 +317,7 @@ pub struct Screen {
     decrypted: bool
     password: Option<PasswordPrompt>
     password_field: ui.TextField
+    password_mask: ui.TextField
     password_error: Option<str>
     password_show: bool
     password_focus: bool
@@ -405,6 +408,7 @@ pub fn Screen.new(
         open_error: .None,
         open_list_request: .None,
         open_file_request: .None,
+        queued_open: .None,
         pending_open: .None,
         find_open: false,
         find_field: ui.TextField {},
@@ -469,6 +473,7 @@ pub fn Screen.new(
         decrypted: false,
         password: .None,
         password_field: ui.TextField {},
+        password_mask: ui.TextField {},
         password_error: .None,
         password_show: false,
         password_focus: false,
@@ -866,19 +871,19 @@ fn app_on(mut s: Screen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .NoteSave => s.save_note(),
         .NoteCancel => s.cancel_note(),
-        .PasswordChanged { change } => {
-            if s.password is .Some(_) {
-                let _ = s.password_field.apply_change(change)
-                s.password_error = .None
-                s.dirty = true
-            }
-        },
+        .PasswordChanged { change } => s.apply_password_change(change),
         .PasswordSubmit => s.submit_password(),
         .PasswordCancel => s.cancel_password(),
         .PasswordToggle => {
             s.password_show = !s.password_show
             s.password_focus = true
             s.dirty = true
+        },
+        .PasswordFocus => {
+            if s.password is .Some(_) {
+                s.password_focus = false
+                cmds.focus(password_input_id())
+            }
         },
         .EditNote { index } => s.edit_note(index, mut cmds),
         .UndoMark => s.undo_mark(),
