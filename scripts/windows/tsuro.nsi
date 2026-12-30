@@ -50,6 +50,16 @@ Section "TsuruPDF Blood" SecApp
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TsuruPDF Blood" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TsuruPDF Blood" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TsuruPDF Blood" "DisplayIcon" "$INSTDIR\assets\brand\tsuru-blood-icon.ico"
+  ; PDF handler, per user. Windows still asks the person to choose the default.
+  WriteRegStr HKCU "Software\Classes\TsuruPDF.pdf" "" "PDF"
+  WriteRegStr HKCU "Software\Classes\TsuruPDF.pdf\DefaultIcon" "" "$INSTDIR\assets\brand\tsuru-blood-icon.ico"
+  WriteRegStr HKCU "Software\Classes\TsuruPDF.pdf\shell\open\command" "" '"$INSTDIR\tsuro-app.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.pdf\OpenWithProgids" "TsuruPDF.pdf" ""
+  WriteRegStr HKCU "Software\TsuruPDF Blood\Capabilities" "ApplicationName" "TsuruPDF Blood"
+  WriteRegStr HKCU "Software\TsuruPDF Blood\Capabilities" "ApplicationDescription" "PDF reader"
+  WriteRegStr HKCU "Software\TsuruPDF Blood\Capabilities\FileAssociations" ".pdf" "TsuruPDF.pdf"
+  WriteRegStr HKCU "Software\RegisteredApplications" "TsuruPDF Blood" "Software\TsuruPDF Blood\Capabilities"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
@@ -64,4 +74,9 @@ Section "Uninstall"
   RMDir "$INSTDIR\samples"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TsuruPDF Blood"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "TsuruPDF Blood"
+  DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "TsuruPDF.pdf"
+  DeleteRegKey HKCU "Software\Classes\TsuruPDF.pdf"
+  DeleteRegKey HKCU "Software\TsuruPDF Blood"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
