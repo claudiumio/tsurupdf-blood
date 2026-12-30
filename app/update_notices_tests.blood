@@ -42,6 +42,7 @@ test "rolling back an interrupted swap removes notices the previous install did 
         let fresh = "${stage}/new"
         std.sys.Fs.make_dir_all("${fresh}/licenses")?
         std.sys.Fs.make_dir_all("${stage}/old")?
+        std.sys.Fs.make_dir_all("${install}/licenses")?
         std.sys.write_text("${fresh}/licenses/BLOOD-MIT.txt", "blood mit")?
         std.sys.write_text("${install}/licenses/BLOOD-MIT.txt", "blood mit")?
         std.sys.write_text("${install}/THIRD_PARTY_NOTICES.md", "new notices")?
