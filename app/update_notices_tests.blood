@@ -1,0 +1,57 @@
+namespace tsuro
+
+// The Linux updater swaps every top-level entry the staged tarball carries,
+// not a fixed list: third-party notices and the licenses/ directory ride along
+// with any other bundled file, and roll back with them after a failed swap.
+
+fn notices_read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+}
+
+test "a swap replaces third-party notices and adds the licenses directory" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-notices-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = "${install}/.update"
+        let fresh = "${stage}/new"
+        std.sys.Fs.make_dir_all("${fresh}/licenses")?
+        std.sys.write_text("${install}/tsuro-app", "old launcher")?
+        std.sys.write_text("${install}/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${install}/THIRD_PARTY_NOTICES.md", "old notices")?
+        std.sys.write_text("${fresh}/tsuro-app", "new launcher")?
+        std.sys.write_text("${fresh}/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${fresh}/THIRD_PARTY_NOTICES.md", "new notices")?
+        std.sys.write_text("${fresh}/licenses/BLOOD-MIT.txt", "blood mit")?
+        assert swap_install(stage, install)
+        assert notices_read("${install}/THIRD_PARTY_NOTICES.md") == "new notices"
+        assert notices_read("${install}/licenses/BLOOD-MIT.txt") == "blood mit"
+        assert notices_read("${stage}/old/THIRD_PARTY_NOTICES.md") == "old notices"
+        assert !std.sys.Fs.exists("${fresh}/licenses")?
+    }
+}
+
+test "rolling back an interrupted swap removes notices the previous install did not have" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-notices-crash")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = "${install}/.update"
+        let fresh = "${stage}/new"
+        std.sys.Fs.make_dir_all("${fresh}/licenses")?
+        std.sys.Fs.make_dir_all("${stage}/old")?
+        std.sys.Fs.make_dir_all("${install}/licenses")?
+        std.sys.write_text("${fresh}/licenses/BLOOD-MIT.txt", "blood mit")?
+        std.sys.write_text("${install}/licenses/BLOOD-MIT.txt", "blood mit")?
+        std.sys.write_text("${install}/THIRD_PARTY_NOTICES.md", "new notices")?
+        std.sys.write_text("${stage}/old/tsuro-app.bin", "old bin")?
+        std.sys.write_text("${install}/tsuro-app.bin", "new bin")?
+        std.sys.write_text("${stage}/swap", "=tsuro-app.bin\n+THIRD_PARTY_NOTICES.md\n+licenses\n")?
+        assert restore_swap(stage, install)
+        assert notices_read("${install}/tsuro-app.bin") == "old bin"
+        assert !std.sys.Fs.exists("${install}/THIRD_PARTY_NOTICES.md")?
+        assert !std.sys.Fs.exists("${install}/licenses")?
+    }
+}

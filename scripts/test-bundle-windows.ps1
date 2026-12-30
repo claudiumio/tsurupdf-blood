@@ -25,7 +25,7 @@ try {
   $install = Start-Process -FilePath $Installer -ArgumentList @("/S", "/D=$InstallDir") -Wait -PassThru
   if ($install.ExitCode -ne 0) { throw "installer exited $($install.ExitCode)" }
   $Installed = $true
-  foreach ($rel in @("tsuro-app.exe", "Uninstall.exe", "VERSION", "assets\fonts\Inter-Regular.ttf", "assets\icons\ori\catalog.tsv", "samples\guia-folio.pdf")) {
+  foreach ($rel in @("tsuro-app.exe", "Uninstall.exe", "VERSION", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses\BLOOD-MIT.txt", "licenses\WGPU-NATIVE-MIT.txt", "licenses\WGPU-NATIVE-APACHE.txt", "assets\fonts\Inter-Regular.ttf", "assets\icons\ori\catalog.tsv", "samples\guia-folio.pdf")) {
     if (-not (Test-Path (Join-Path $InstallDir $rel))) { throw "missing installed file: $rel" }
   }
   $installed = (Get-Content (Join-Path $InstallDir "VERSION") -Raw).Trim()

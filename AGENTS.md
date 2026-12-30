@@ -25,11 +25,12 @@ Before proposing or implementing a change, ask: does this make reading, annotati
   - `probe/` — package `probe`. Headless CLI for render/text/find/outline/save plus `--printers`, `--verify`, `--spool <printer>` and `--default-reader` checks.
   - `scripts/install-linux-desktop.sh` — POC Linux user desktop entry installer for default-reader registration (repo-root `Path`, escaped `Exec`, foreign-entry guard with `--force`). `scripts/test-install-linux-desktop.sh` tests it.
   - `scripts/bundle-linux.sh` — Linux x86_64 build (Blood `app`) packaged as `dist/TsuruPDF-blood-{version}-x86_64-unknown-linux-gnu.tar.xz`; `scripts/test-bundle-linux.sh` tests the tarball and launcher.
-  - `scripts/bundle-macos.sh` — macOS arm64 build (`app` plus `probe`) packaged as `dist/TsuruPDF Blood.app` and `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg`, with a compiled C launcher as `CFBundleExecutable`, `libwgpu_native.dylib`, assets, samples and version. `scripts/test-bundle-macos.sh` tests the DMG, codesign, launcher and bundled probe.
-  - `scripts/bundle-windows.ps1` — builds `blood build app` and a CurrentUser NSIS installer `dist/TsuruPDF-blood-{version}-x86_64-pc-windows-msvc-setup.exe` (`tsuro-app.exe`, `VERSION`, `assets/`, `samples/`; `scripts/windows/tsuro.nsi`). The Windows UI links the native D3D12/DirectWrite shell, so no external DLL is bundled. `scripts/test-bundle-windows.ps1` silently installs/uninstalls the installer, checks the installed window opens and runs `probe.exe`.
+  - `scripts/bundle-macos.sh` — macOS arm64 build (`app` plus `probe`) packaged as `dist/TsuruPDF Blood.app` and `dist/TsuruPDF-blood-{version}-aarch64-apple-darwin.dmg`, with a compiled C launcher as `CFBundleExecutable`, `libwgpu_native.dylib`, assets, samples, third-party notices and version. `scripts/test-bundle-macos.sh` tests the DMG, codesign, launcher and bundled probe.
+  - `scripts/bundle-windows.ps1` — builds `blood build app` and a CurrentUser NSIS installer `dist/TsuruPDF-blood-{version}-x86_64-pc-windows-msvc-setup.exe` (`tsuro-app.exe`, `VERSION`, `assets/`, `samples/`, `THIRD_PARTY_NOTICES.md`, `licenses/`; `scripts/windows/tsuro.nsi`). The Windows UI links the native D3D12/DirectWrite shell, so no external DLL is bundled. `scripts/test-bundle-windows.ps1` silently installs/uninstalls the installer, checks the installed window opens and runs `probe.exe`.
 - `assets/fonts/` — Inter faces (`Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`) and `OFL.txt`.
 - `assets/icons/ori/` — Ori icon set (`*.svg`) and `catalog.tsv`.
 - `assets/brand/` — TsuruPDF · Blood logos (`tsuru-blood-horizontal.png`, `tsuru-blood-icon-1024.png`, Windows `tsuru-blood-icon.ico`).
+- `THIRD_PARTY_NOTICES.md` and `licenses/` — third-party component index and full license texts shipped in every official package.
 - `samples/` — sample PDFs (`guia-folio.pdf`, `sumario-folio.pdf`, `contrato-assinado.pdf`). Read-only fixtures.
 - `.blood/` and `package.lock` — vendored and locked dependencies. Never edit by hand.
 
@@ -61,7 +62,7 @@ powershell -ExecutionPolicy Bypass -File scripts/bundle-windows.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test-bundle-windows.ps1
 ```
 
-- **Run from the repository root.** `app/` loads `assets/fonts/Inter-*.ttf` and `assets/icons/ori/<name>.svg` relative to the working directory. Same for `samples/`.
+- **Run from the repository root during development.** `app/` loads `assets/fonts/Inter-*.ttf` and `assets/icons/ori/<name>.svg` relative to the working directory; on Windows `asset_root()` in `app/asset_path.blood` resolves them from the executable directory instead, so file associations work from any working directory. Same for `samples/`. Packaged launchers set this up: the Linux `tsuro-app` launcher runs from the extracted directory, the macOS launcher changes into `Contents/Resources`, and the Windows installer starts `tsuro-app.exe` from its install directory.
 - `blood check` and `blood test` auto-sync dependencies from disk. Run both before handing work off.
 - Toolchain references: `blood guide`, `blood guide language`, `blood guide traps`, `blood guide std`, `blood guide list`, `blood map`, `blood show <symbol> --sig`.
 

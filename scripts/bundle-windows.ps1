@@ -25,6 +25,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $WinDir "assets") | Out-Nul
 New-Item -ItemType Directory -Force -Path (Join-Path $WinDir "samples") | Out-Null
 Copy-Item (Join-Path $Root "assets\*") (Join-Path $WinDir "assets") -Recurse
 Copy-Item (Join-Path $Root "samples\*") (Join-Path $WinDir "samples") -Recurse
+Copy-Item (Join-Path $Root "LICENSE") (Join-Path $WinDir "LICENSE")
+Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.md") (Join-Path $WinDir "THIRD_PARTY_NOTICES.md")
+Copy-Item (Join-Path $Root "licenses") (Join-Path $WinDir "licenses") -Recurse
 [System.IO.File]::WriteAllText((Join-Path $WinDir "VERSION"), "$Version`n", [System.Text.UTF8Encoding]::new($false))
 
 $UninstallList = Get-ChildItem -Path $WinDir -Recurse -File | Sort-Object FullName | ForEach-Object {

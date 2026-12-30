@@ -23,6 +23,8 @@ trap cleanup EXIT
 fake="$tmp/repo"
 mkdir -p "$fake/scripts" "$fake/app" "$tmp/bin"
 cp "$root/scripts/bundle-linux.sh" "$root/scripts/install-linux-desktop.sh" "$fake/scripts/"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$fake/"
+cp -R "$root/licenses" "$fake/licenses"
 cp -R "$root/assets" "$root/samples" "$fake/"
 cp "$root/app/package.blood" "$fake/app/"
 
@@ -57,6 +59,11 @@ extracted="$tmp/out/TsuruPDF-blood-$version"
 [[ -f "$extracted/assets/fonts/Inter-Regular.ttf" ]]
 [[ -f "$extracted/assets/icons/ori/catalog.tsv" ]]
 [[ -f "$extracted/samples/guia-folio.pdf" ]]
+[[ -f "$extracted/LICENSE" ]]
+[[ -f "$extracted/THIRD_PARTY_NOTICES.md" ]]
+[[ -f "$extracted/licenses/BLOOD-MIT.txt" ]]
+[[ -f "$extracted/licenses/WGPU-NATIVE-MIT.txt" ]]
+[[ -f "$extracted/licenses/WGPU-NATIVE-APACHE.txt" ]]
 
 XDG_DATA_HOME="$tmp/xdg" "$extracted/scripts/install-linux-desktop.sh" >/dev/null
 desktop="$tmp/xdg/applications/tsurupdf.desktop"
