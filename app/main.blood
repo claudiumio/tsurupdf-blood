@@ -556,6 +556,13 @@ fn service_export(mut s: Screen) needs { std.sys.Fs } {
 /// Writes a copy of the document with the session marks as real annotations.
 fn service_save(mut s: Screen) needs { std.sys.Fs } {
     let .Some(requested) = s.take_save_request() else { return }
+    match s.reload_error.clone() {
+        .Some(message) => {
+            s.fail_save(message)
+            return
+        },
+        .None => (),
+    }
     let target = unique_save_target(requested)
     if s.marks.is_empty() {
         s.fail_save(s.lang.pick("Nenhuma marcação para salvar.", "No marks to save."))
@@ -597,6 +604,13 @@ fn render_print_preview(
 /// Keeps the print modal preview in sync with its range, orientation and marks policy.
 fn service_print_preview(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     if !s.print_open || s.print_spooling { return }
+    match s.reload_error.clone() {
+        .Some(message) => {
+            if s.print_error is .None { s.fail_print(message) }
+            return
+        },
+        .None => (),
+    }
     let key = s.print_preview_key()
     if key.is_empty() || key == s.print_preview_rendered_key { return }
     let pages = s.print_preview_pages()
@@ -653,6 +667,13 @@ fn service_print(mut s: Screen) needs { tsuro.native.Native } {
         }
     }
     let .Some(job) = s.take_print_spool_request() else { return }
+    match s.reload_error.clone() {
+        .Some(message) => {
+            s.fail_print(message)
+            return
+        },
+        .None => (),
+    }
     let title = if s.filename.is_empty() { WINDOW_TITLE.clone() } else { s.filename.clone() }
     let with_marks = job.marks is PrintMarks.Include && !s.marks.is_empty()
     let reply = if with_marks {
@@ -696,6 +717,13 @@ fn verify_signatures(data: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.
 /// Verifies every detached signature in the open document on request.
 fn service_sign(mut s: Screen) needs { std.sys.Fs, tsuro.native.Native } {
     if !s.take_sign_request() { return }
+    match s.reload_error.clone() {
+        .Some(message) => {
+            s.fail_signatures(message)
+            return
+        },
+        .None => (),
+    }
     // A signature covers the bytes on disk, not the decrypted copy in memory.
     let rows = if s.decrypted {
         let original = try { std.sys.Fs.read(s.path)? } catch { std.sys.IoError { .. } => {
@@ -762,7 +790,9 @@ fn load_doc(mut s: Screen, path: str) -> Option<str> needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
         return .Some(s.lang.pick("Não foi possível abrir \"${path}\"." , "Could not open \"${path}\"."))
     } }
-    s.open_bytes(path, move bytes)
+    let outcome = s.open_bytes(path, move bytes)
+    s.enforce_tab_memory()
+    outcome
 }
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
@@ -806,6 +836,7 @@ fn scroll_zoom_to_target(mut scene: ui.Scene<Msg>, mut s: Screen) -> bool {
 
 /// Renders the current page when its (page, scale) key differs from the uploaded image.
 fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.WindowHost } {
+    if s.reload_error is .Some(_) { return }
     if s.view_mode is ViewMode.Continuous {
         refresh_continuous(mut sh, mut s, window)
         return
@@ -854,6 +885,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
 
 /// Renders one missing visible page per pass in continuous mode.
 fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.WindowHost } {
+    if s.reload_error is .Some(_) { return }
     s.set_viewport(window)
     let layouts = s.page_layouts()
     if layouts.len() == 0u64 { return }

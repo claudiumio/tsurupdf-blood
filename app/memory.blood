@@ -45,7 +45,7 @@ pub fn Screen.overlay_open(s: Screen) -> bool {
 /// Thumbnails are rendered one per pass only while the Páginas tab is visible
 /// in the sidebar and no modal covers it.
 pub fn Screen.thumb_work_due(s: Screen) -> bool {
-    s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && s.thumbs.len() < s.pages
+    s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && (s.reload_error is .None) && s.thumbs.len() < s.pages
 }
 
 fn queue_release_image(mut ids: Vec<ui.ImageId>, id: ui.ImageId) {
@@ -84,17 +84,31 @@ pub fn Screen.take_release_images(mut s: Screen) -> Vec<ui.ImageId> {
 
 pub const TAB_KEEP_RECENT: u64 = 2u64
 pub const TAB_MEMORY_RECENT_CAP: u64 = 16u64
+pub const FINGERPRINT_CHUNK: u64 = 65536u64
 
-/// Rolling checksum fingerprint used only to notice that a file changed
-/// on disk between releasing a tab's bytes and reading it again.
+/// Fingerprint over size and the first and last 64 KiB. This notices a file
+/// replaced or incrementally updated on disk without scanning a whole large
+/// file on the UI thread; same-size edits buried in the middle are not seen.
 pub fn data_fingerprint(bytes: [u8]) -> u64 {
+    let n = bytes.len()
+    let chunk = std.num.min(n, FINGERPRINT_CHUNK)
+    let tail_start = if n > chunk { n - chunk } else { 0u64 }
     let a = 0u64
     let b = 0u64
-    let n = bytes.len()
-    for i in 0..n {
+    let pos = 0u64
+    for i in 0..chunk {
         let v = bytes[i].to_u64()
-        a = (a * 31u64 + v) % 65521u64
-        b = (b + (i % 251u64 + 1u64) * v) % 65521u64
+        a = (a * 31u64 + v + 1u64) % 65521u64
+        b = (b + (pos % 251u64 + 1u64) * v) % 65521u64
+        pos = pos + 1u64
+    }
+    if tail_start > 0u64 {
+        for i in 0..chunk {
+            let v = bytes[tail_start + i].to_u64()
+            a = (a * 31u64 + v + 1u64) % 65521u64
+            b = (b + (pos % 251u64 + 1u64) * v) % 65521u64
+            pos = pos + 1u64
+        }
     }
     ((n % 4294967296u64) << 32u64) | (a << 16u64) | b
 }
@@ -150,7 +164,9 @@ pub fn Screen.enforce_tab_memory(mut s: Screen) {
         if !s.tabs[i].marks.is_empty() { continue }
         let path = s.tabs[i].path.clone()
         if !path.is_empty() && keep.contains(path) { continue }
-        s.tabs[i].fingerprint = data_fingerprint(s.tabs[i].data.view_of())
+        if s.tabs[i].fingerprint == 0u64 {
+            s.tabs[i].fingerprint = data_fingerprint(s.tabs[i].data.view_of())
+        }
         s.tabs[i].data = Vec.new<u8>()
     }
 }
@@ -195,6 +211,24 @@ pub fn Screen.apply_reloaded_tab(
     let moved = next_page != s.page
     s.page = next_page
     s.error = .None
+    s.reload_error = .None
+    match previous_error {
+        .Some(old) => {
+            match s.status_note {
+                .Some(note) => if note == old.clone() { s.status_note = .None },
+                .None => (),
+            }
+            match s.print_error {
+                .Some(note) => if note == old.clone() { s.print_error = .None },
+                .None => (),
+            }
+            match s.sign_error {
+                .Some(note) => if note == old { s.sign_error = .None },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
     if changed {
         s.selection = .None
         s.select_dragging = false
@@ -202,6 +236,16 @@ pub fn Screen.apply_reloaded_tab(
         s.select_page = .None
         s.clear_link_state()
         s.invalidate_render()
+        s.clear_image_warn()
+        s.release_thumbnail_images()
+        s.reset_continuous_images(pages)
+        s.find_hits = collect_hits(s.data.view_of(), pages, s.find_field.value.clone())
+        if s.find_hits.is_empty() {
+            s.find_current = 0u64
+        } else {
+            s.find_current = std.num.min(s.find_current, s.find_hits.len() - 1u64)
+        }
+        s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
         let message = s.lang.pick("O arquivo mudou no disco; as marcações foram mantidas.", "The file changed on disk; marks were kept.")
         s.note_status(message)
     }

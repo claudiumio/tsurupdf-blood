@@ -513,6 +513,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.tab_reload_request = if s.pages > 0u64 && s.data.is_empty() && !s.path.is_empty() && !s.decrypted {
         .Some(s.path.clone())
     } else { .None }
+    s.reload_error = .None
     s.reset_palette_cache()
     s.title_request = .Some(if s.filename.is_empty() { WINDOW_TITLE.clone() } else { "${s.filename} — ${WINDOW_TITLE}" })
     s.reveal_active_tab()

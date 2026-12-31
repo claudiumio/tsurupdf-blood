@@ -263,3 +263,291 @@ test "finish_tab_reload rereads a valid PDF and keeps viewer state" {
     }
     assert s.status_note is .None
 }
+
+fn tabmem_one_page_pdf() -> Vec<u8> {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(pt_obj("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(pt_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+    objs.push(pt_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Resources << >> /Contents 4 0 R >>"))
+    objs.push(pt_obj("<< /Length 24 >>\nstream\n1 0 0 rg 0 0 20 10 re f\n\nendstream"))
+    pt_pdf(objs)
+}
+
+test "fingerprint uses size and only the first and last 64 KiB" {
+    let big = tabmem_bytes(7u8, 140000u64)
+    let middle = big.clone()
+    middle[70000u64] = 9u8
+    assert data_fingerprint(big.view_of()) == data_fingerprint(middle.view_of())
+    let tail = big.clone()
+    tail[139999u64] = 9u8
+    assert data_fingerprint(big.view_of()) != data_fingerprint(tail.view_of())
+    let grown = tabmem_bytes(7u8, 140001u64)
+    assert data_fingerprint(big.view_of()) != data_fingerprint(grown.view_of())
+}
+
+test "adopt_document seeds the fingerprint and releasing bytes keeps it" {
+    let s = bare_screen()
+    s.adopt_document("a.pdf", tabmem_bytes(3u8, 12u64), 1u64, PageLabels.empty())
+    let expected = data_fingerprint(s.data.view_of())
+    assert expected != 0u64
+    assert s.fingerprint == expected
+    s.path = "/docs/a.pdf".clone()
+    s.add_tab()
+    s.adopt_document("b.pdf", tabmem_bytes(4u8, 12u64), 1u64, PageLabels.empty())
+    s.path = "/docs/b.pdf".clone()
+    s.add_tab()
+    s.adopt_document("c.pdf", tabmem_bytes(5u8, 12u64), 1u64, PageLabels.empty())
+    s.path = "/docs/c.pdf".clone()
+    s.add_tab()
+    s.adopt_document("d.pdf", tabmem_bytes(6u8, 12u64), 1u64, PageLabels.empty())
+    s.path = "/docs/d.pdf".clone()
+    s.enforce_tab_memory()
+    assert s.tabs[0u64].data.is_empty()
+    assert s.tabs[0u64].fingerprint == expected
+    s.tabs[0u64].fingerprint = 777u64
+    s.enforce_tab_memory()
+    assert s.tabs[0u64].fingerprint == 777u64
+}
+
+test "a changed reload revalidates find, outline, thumbnails and page images" {
+    let s = bare_screen()
+    let old = pt_doc()
+    let old_fp = data_fingerprint(old.view_of())
+    s.adopt_document("doc.pdf", old, 2u64, PageLabels.empty())
+    s.path = "/docs/doc.pdf".clone()
+    s.fingerprint = old_fp
+    s.page = PageNo.from_index(1)
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.5))
+    s.scroll_top = 80.0
+    s.marks.push(tabmem_mark("fica"))
+    s.find_field.set("texto")
+    s.find_hits.push(FindHit { page: 1u32, rect: sumi.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } })
+    s.find_current = 0u64
+    s.outline.push(sumi.OutlineItem { title: "Velho".clone(), page: 1u64, depth: 0u64 })
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 71u32 }, w: 10.0, h: 14.0 })
+    s.page_images.push(PageRender { image: ui.ImageId { raw: 72u32 }, width: 20.0, height: 10.0, factor: 1.0, ready: true })
+    s.page_images.push(PageRender { image: ui.ImageId { raw: 73u32 }, width: 10.0, height: 20.0, factor: 1.0, ready: true })
+    s.finish_image_warn(1u64, Vec.new<sumi.UnsupportedImageFormat>())
+    s.data = Vec.new<u8>()
+    let fresh = tabmem_one_page_pdf()
+    let fresh_fp = data_fingerprint(fresh.view_of())
+    assert s.apply_reloaded_tab("/docs/doc.pdf", fresh, 1u64, PageLabels.empty(), Vec.new<sumi.PageSize>(), fresh_fp)
+    assert s.pages == 1u64 && s.page.index() == 0u32
+    assert s.find_hits.is_empty() && s.find_current == 0u64
+    assert s.outline.is_empty()
+    assert s.thumbs.is_empty()
+    assert s.page_images.len() == 1u64 && s.page_images[0u64].image.is_none()
+    assert !s.image_warn.valid && s.image_warn.entries.is_empty()
+    let released = s.take_release_images()
+    assert released.len() == 3u64
+    assert released[0u64].raw == 71u32
+    assert released[1u64].raw == 72u32
+    assert released[2u64].raw == 73u32
+    assert s.marks.len() == 1u64 && s.marks[0u64].text == "fica"
+    assert (s.scroll_top - 80.0).abs() < 0.001
+    match s.zoom {
+        .Manual(f) => assert (f.get() - 1.5).abs() < 0.001,
+        _ => assert false,
+    }
+}
+
+test "a failed reload blocks thumbnails, keeps marks and retries from save, print and sign" {
+    let s = bare_screen()
+    s.adopt_document("sumiu.pdf", pt_doc(), 2u64, PageLabels.empty())
+    s.path = "/docs/sumiu.pdf".clone()
+    s.side_tab = 0u64
+    s.pages_open = true
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.25))
+    s.marks.push(tabmem_mark("fica"))
+    s.data = Vec.new<u8>()
+    let message = s.lang.pick("Não foi possível reler \"/docs/sumiu.pdf\".", "Could not reopen \"/docs/sumiu.pdf\".")
+    s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+    assert !s.thumb_work_due()
+    assert s.pages == 2u64 && s.marks.len() == 1u64
+    match s.reload_error.clone() {
+        .Some(err) => assert err == message,
+        .None => assert false,
+    }
+    assert s.take_tab_reload_request() is .None
+    s.request_tab_reload_retry()
+    match s.take_tab_reload_request() {
+        .Some(path) => assert path == "/docs/sumiu.pdf",
+        .None => assert false,
+    }
+    s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+    s.request_save_copy()
+    assert s.save_request is .Some(_)
+    match s.take_tab_reload_request() {
+        .Some(path) => assert path == "/docs/sumiu.pdf",
+        .None => assert false,
+    }
+    s.save_request = .None
+    s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_print(mut cmds)
+    assert s.print_open && s.print_list_request
+    match s.take_tab_reload_request() {
+        .Some(path) => assert path == "/docs/sumiu.pdf",
+        .None => assert false,
+    }
+    s.close_print()
+    s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+    let cmds2 = ui.Cmds.new<Msg>()
+    s.open_signatures(mut cmds2)
+    assert s.sign_open && s.sign_request
+    match s.take_tab_reload_request() {
+        .Some(path) => assert path == "/docs/sumiu.pdf",
+        .None => assert false,
+    }
+}
+
+test "save, print preview and sign report a failed reload with the same message" {
+    provide { std.sys.Host, ui.WindowHost, tsuro.native.Native } {
+        let s = bare_screen()
+        s.adopt_document("sumiu.pdf", pt_doc(), 2u64, PageLabels.empty())
+        s.path = "/docs/sumiu.pdf".clone()
+        s.marks.push(tabmem_mark("fica"))
+        s.data = Vec.new<u8>()
+        let message = s.reload_failure_message("/docs/sumiu.pdf")
+        s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+
+        s.save_request = .Some("/docs/sumiu-marcado.pdf".clone())
+        service_save(mut s)
+        assert status_marks_text(s) == message
+        s.status_note = .None
+
+        let cmds = ui.Cmds.new<Msg>()
+        s.open_print(mut cmds)
+        let _ = s.take_tab_reload_request()
+        let _ = s.take_print_list_request()
+        let sh = ui.Window.headless(.Dark)
+        service_print_preview(mut sh, mut s)
+        match s.print_error.clone() {
+            .Some(err) => assert err == message,
+            .None => assert false,
+        }
+        s.close_print()
+
+        s.fail_tab_reload("/docs/sumiu.pdf", message.clone())
+        let cmds2 = ui.Cmds.new<Msg>()
+        s.open_signatures(mut cmds2)
+        let _ = s.take_tab_reload_request()
+        service_sign(mut s)
+        match s.sign_error.clone() {
+            .Some(err) => assert err == message,
+            .None => assert false,
+        }
+    }
+}
+
+test "service reload replaces a changed file with fewer pages and keeps viewer state" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-tab-reload")?
+        defer tmp.close_quiet()
+        let path = "${tmp.path()}/muda.pdf"
+        let old = pt_doc()
+        std.sys.Fs.write(path, old)?
+        let s = bare_screen()
+        let loaded = std.sys.Fs.read(path)?
+        assert s.open_bytes(path, loaded) is .None
+        assert s.pages == 2u64
+        s.page = PageNo.from_index(1)
+        s.zoom = Zoom.Manual(ZoomFactor.new(1.5))
+        s.scroll_top = 90.0
+        s.view_mode = ViewMode.Continuous
+        s.marks.push(tabmem_mark("fica"))
+        s.thumbs.push(Thumb { image: ui.ImageId { raw: 91u32 }, w: 10.0, h: 14.0 })
+        s.page_images.push(PageRender { image: ui.ImageId { raw: 92u32 }, width: 1.0, height: 1.0, factor: 1.0, ready: true })
+        s.page_images.push(PageRender { image: ui.ImageId { raw: 93u32 }, width: 1.0, height: 1.0, factor: 1.0, ready: true })
+        s.data = Vec.new<u8>()
+        let fresh = tabmem_one_page_pdf()
+        std.sys.Fs.write(path, fresh)?
+        s.tab_reload_request = .Some(path.clone())
+        service_tab_reload(mut s)
+        assert s.pages == 1u64 && s.page.index() == 0u32
+        assert s.marks.len() == 1u64 && s.marks[0u64].text == "fica"
+        assert (s.scroll_top - 90.0).abs() < 0.001
+        match s.zoom {
+            .Manual(f) => assert (f.get() - 1.5).abs() < 0.001,
+            _ => assert false,
+        }
+        assert s.thumbs.is_empty()
+        assert s.page_images.len() == 1u64
+        assert s.reload_error is .None
+        let released = s.take_release_images()
+        assert released.len() == 3u64
+        assert released[0u64].raw == 91u32
+        assert released[1u64].raw == 92u32
+        assert released[2u64].raw == 93u32
+    }
+}
+
+test "service reload reports a truncated file once and retries only on demand" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-tab-reload")?
+        defer tmp.close_quiet()
+        let path = "${tmp.path()}/truncado.pdf"
+        let good = pt_doc()
+        std.sys.Fs.write(path, good)?
+        let s = bare_screen()
+        let loaded = std.sys.Fs.read(path)?
+        assert s.open_bytes(path, loaded) is .None
+        s.marks.push(tabmem_mark("fica"))
+        s.data = Vec.new<u8>()
+        let raw = std.sys.Fs.read(path)?
+        let cut = Vec.new<u8>()
+        let limit = std.num.min(raw.len(), 16u64)
+        for i in 0..limit { cut.push(raw[i]) }
+        std.sys.Fs.write(path, cut)?
+        s.tab_reload_request = .Some(path.clone())
+        service_tab_reload(mut s)
+        assert s.pages == 2u64
+        assert s.data.is_empty()
+        assert s.marks.len() == 1u64 && s.marks[0u64].text == "fica"
+        match s.reload_error.clone() {
+            .Some(err) => assert err.contains("Não foi possível reler"),
+            .None => assert false,
+        }
+        assert status_marks_text(s).contains("Não foi possível reler")
+        assert s.take_tab_reload_request() is .None
+        s.request_save_copy()
+        match s.take_tab_reload_request() {
+            .Some(req) => assert req == path,
+            .None => assert false,
+        }
+    }
+}
+
+test "service reload notes a missing file, then succeeds on a later retry without switching tabs" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-tab-reload")?
+        defer tmp.close_quiet()
+        let path = "${tmp.path()}/sumiu.pdf"
+        let s = bare_screen()
+        s.adopt_document("sumiu.pdf", pt_doc(), 2u64, PageLabels.empty())
+        s.path = path.clone()
+        s.marks.push(tabmem_mark("fica"))
+        s.data = Vec.new<u8>()
+        s.tab_reload_request = .Some(path.clone())
+        service_tab_reload(mut s)
+        assert s.pages == 2u64 && s.data.is_empty()
+        assert s.marks.len() == 1u64 && s.marks[0u64].text == "fica"
+        match s.reload_error.clone() {
+            .Some(err) => assert err.contains("Não foi possível reler"),
+            .None => assert false,
+        }
+        assert s.take_tab_reload_request() is .None
+        s.request_tab_reload_retry()
+        match s.take_tab_reload_request() {
+            .Some(req) => assert req == path,
+            .None => assert false,
+        }
+        std.sys.Fs.write(path, pt_doc())?
+        s.request_tab_reload_retry()
+        service_tab_reload(mut s)
+        assert s.data.len() > 0u64 && s.pages == 2u64
+        assert s.reload_error is .None
+        assert s.marks.len() == 1u64 && s.marks[0u64].text == "fica"
+        assert s.status_note is .None
+    }
+}
