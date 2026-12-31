@@ -353,6 +353,7 @@ pub struct Screen {
     pages_open: bool
     side_tab: u64
     thumbs: Vec<Thumb>
+    release_images: Vec<ui.ImageId>
     outline: Vec<sumi.OutlineItem>
     positions: Vec<ReadingPos>
     positions_request: Option<str>
@@ -510,6 +511,7 @@ pub fn Screen.new(
         pages_open: true,
         side_tab: 0u64,
         thumbs: Vec.new<Thumb>(),
+        release_images: Vec.new<ui.ImageId>(),
         outline: Vec.new<sumi.OutlineItem>(),
         positions: Vec.new<ReadingPos>(),
         positions_request: .None,
