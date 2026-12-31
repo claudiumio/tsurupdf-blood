@@ -218,6 +218,7 @@ pub struct Screen {
     tokens: Tokens
     icons: Icons
     data: Vec<u8>
+    fingerprint: u64
     fonts_regular: Vec<u8>
     fonts_bold: Vec<u8>
     filename: str
@@ -364,6 +365,9 @@ pub struct Screen {
     session_request: Option<str>
     history: Vec<NavSpot>
     history_at: u64
+    recent_docs: Vec<str>
+    tab_reload_request: Option<str>
+    reload_error: Option<str>
     tabs: Vec<Tab>
     active_at: u64
     tab_offset: u64
@@ -379,6 +383,7 @@ pub fn Screen.new(
     Screen {
         tokens, icons,
         data: Vec.new<u8>(),
+        fingerprint: 0u64,
         fonts_regular, fonts_bold,
         filename: "",
         error: .None,
@@ -523,6 +528,9 @@ pub fn Screen.new(
         session_request: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
+        recent_docs: Vec.new<str>(),
+        tab_reload_request: .None,
+        reload_error: .None,
         tabs: start_tabs(),
         active_at: 0u64,
         tab_offset: 0u64,
@@ -546,6 +554,7 @@ pub fn Screen.take_dirty(mut s: Screen) -> bool {
 pub fn Screen.go_page(mut s: Screen, target: PageNo) {
     let next = clamp_page(target, s.page_count())
     if next != s.page {
+        s.request_tab_reload_retry()
         s.page = next
         s.clear_selection()
         s.clear_link_state()
@@ -560,6 +569,7 @@ pub fn Screen.go_page(mut s: Screen, target: PageNo) {
 
 /// Request a zoom mode change; the main loop re-renders only when the scale differs.
 pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
+    s.request_tab_reload_retry()
     let changed = !zoom_same(s.zoom, zoom)
     s.zoom = zoom
     s.clear_link_state()
@@ -574,6 +584,7 @@ pub fn Screen.go_zoom(mut s: Screen, zoom: Zoom) {
 /// Rotates the current page 90° clockwise for display; marks and saving keep PDF coordinates.
 pub fn Screen.rotate_page(mut s: Screen) {
     if s.pages == 0u64 { return }
+    s.request_tab_reload_retry()
     s.rotation = rotation_next(s.rotation)
     s.selection = .None
     s.select_dragging = false
@@ -611,6 +622,7 @@ pub fn Screen.page_layouts(s: Screen) -> Vec<PageLayout> {
 
 /// Switches between single-page and continuous scroll, re-anchoring the page.
 pub fn Screen.toggle_view_mode(mut s: Screen) {
+    s.request_tab_reload_retry()
     s.view_mode = match s.view_mode {
         .Single => ViewMode.Continuous,
         .Continuous => ViewMode.Single,
@@ -1664,6 +1676,7 @@ pub fn Screen.finish_export(mut s: Screen, target: str) {
 /// Asks the main loop to write a copy with the session marks, next to the document.
 pub fn Screen.request_save_copy(mut s: Screen) {
     if s.marks.is_empty() || s.path.is_empty() { return }
+    s.request_tab_reload_retry()
     s.save_request = .Some(save_target(s.path))
 }
 
@@ -1738,6 +1751,13 @@ pub fn Screen.close_find(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 }
 
 pub fn Screen.refresh_find(mut s: Screen) {
+    if s.reload_error is .Some(_) {
+        s.request_tab_reload_retry()
+        s.find_hits = Vec.new<FindHit>()
+        s.find_current = 0u64
+        s.dirty = true
+        return
+    }
     let hits = collect_hits(s.data.view_of(), s.pages, s.find_field.value)
     s.find_hits = hits
     s.find_current = 0u64
@@ -1815,6 +1835,9 @@ pub fn Screen.adopt_document(
     s.status_note = .None
     s.clipboard_request = .None
     s.thumbs = Vec.new<Thumb>()
+    s.fingerprint = data_fingerprint(s.data.view_of())
+    s.reload_error = .None
+    s.tab_reload_request = .None
     s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
     s.history = Vec.new<NavSpot>()
     s.history_at = 0u64

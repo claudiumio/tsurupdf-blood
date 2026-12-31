@@ -45,7 +45,7 @@ pub fn Screen.overlay_open(s: Screen) -> bool {
 /// Thumbnails are rendered one per pass only while the Páginas tab is visible
 /// in the sidebar and no modal covers it.
 pub fn Screen.thumb_work_due(s: Screen) -> bool {
-    s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && s.thumbs.len() < s.pages
+    s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && (s.reload_error is .None) && s.thumbs.len() < s.pages
 }
 
 fn queue_release_image(mut ids: Vec<ui.ImageId>, id: ui.ImageId) {
@@ -76,4 +76,249 @@ pub fn Screen.retire_active_images(mut s: Screen) {
 /// `Window.release_image`.
 pub fn Screen.take_release_images(mut s: Screen) -> Vec<ui.ImageId> {
     std.mem.replace(mut s.release_images, Vec.new<ui.ImageId>())
+}
+
+// Tab-document memory budget: keep bytes only for the active document and the
+// two most recently used tabs. Tabs with a password-decrypted document or
+// unsaved session marks stay in memory; the rest reread the file on return.
+
+pub const TAB_KEEP_RECENT: u64 = 2u64
+pub const TAB_MEMORY_RECENT_CAP: u64 = 16u64
+pub const FINGERPRINT_CHUNK: u64 = 65536u64
+
+/// Fingerprint over size and the first and last 64 KiB. This notices a file
+/// replaced or incrementally updated on disk without scanning a whole large
+/// file on the UI thread; same-size edits buried in the middle are not seen.
+pub fn data_fingerprint(bytes: [u8]) -> u64 {
+    let n = bytes.len()
+    let chunk = std.num.min(n, FINGERPRINT_CHUNK)
+    let tail_start = if n > chunk { n - chunk } else { 0u64 }
+    let a = 0u64
+    let b = 0u64
+    let pos = 0u64
+    for i in 0..chunk {
+        let v = bytes[i].to_u64()
+        a = (a * 31u64 + v + 1u64) % 65521u64
+        b = (b + (pos % 251u64 + 1u64) * v) % 65521u64
+        pos = pos + 1u64
+    }
+    if tail_start > 0u64 {
+        for i in 0..chunk {
+            let v = bytes[tail_start + i].to_u64()
+            a = (a * 31u64 + v + 1u64) % 65521u64
+            b = (b + (pos % 251u64 + 1u64) * v) % 65521u64
+            pos = pos + 1u64
+        }
+    }
+    ((n % 4294967296u64) << 32u64) | (a << 16u64) | b
+}
+
+pub fn Screen.push_recent_doc(mut s: Screen, path: str) {
+    if path.is_empty() { return }
+    let out = Vec.new<str>()
+    out.push(path.clone())
+    for i in 0..s.recent_docs.len() {
+        if out.len() >= TAB_MEMORY_RECENT_CAP { break }
+        let other = s.recent_docs[i].clone()
+        if other != path { out.push(other) }
+    }
+    s.recent_docs = out
+}
+
+fn Screen.has_open_document(s: Screen, path: str) -> bool {
+    if s.pages > 0u64 && !s.path.is_empty() && s.path == path { return true }
+    for i in 0..s.tabs.len() {
+        if i == s.active_at { continue }
+        let t = s.tabs[i]
+        if t.pages > 0u64 && !t.path.is_empty() && t.path == path { return true }
+    }
+    false
+}
+
+/// Releases the document bytes of inactive tabs outside the active-plus-two
+/// recent window. Password-decrypted tabs and tabs with unsaved session marks
+/// keep their bytes.
+pub fn Screen.enforce_tab_memory(mut s: Screen) {
+    let active_doc = s.pages > 0u64 && !s.path.is_empty()
+    if active_doc { s.push_recent_doc(s.path.clone()) }
+
+    let open = Vec.new<str>()
+    for i in 0..s.recent_docs.len() {
+        if open.len() >= TAB_MEMORY_RECENT_CAP { break }
+        let p = s.recent_docs[i].clone()
+        if p.is_empty() || open.contains(p.clone()) { continue }
+        if s.has_open_document(p.clone()) { open.push(p) }
+    }
+    s.recent_docs = open
+
+    let keep_n = if active_doc { TAB_KEEP_RECENT + 1u64 } else { TAB_KEEP_RECENT }
+    let keep = Vec.new<str>()
+    for i in 0..s.recent_docs.len() {
+        if keep.len() >= keep_n { break }
+        keep.push(s.recent_docs[i].clone())
+    }
+    for i in 0..s.tabs.len() {
+        if i == s.active_at { continue }
+        if s.tabs[i].data.is_empty() { continue }
+        if s.tabs[i].decrypted { continue }
+        if !s.tabs[i].marks.is_empty() { continue }
+        let path = s.tabs[i].path.clone()
+        if !path.is_empty() && keep.contains(path) { continue }
+        if s.tabs[i].fingerprint == 0u64 {
+            s.tabs[i].fingerprint = data_fingerprint(s.tabs[i].data.view_of())
+        }
+        s.tabs[i].data = Vec.new<u8>()
+    }
+}
+
+pub fn Screen.take_tab_reload_request(mut s: Screen) -> Option<str> {
+    std.mem.replace(mut s.tab_reload_request, .None)
+}
+
+/// Asks for one reload attempt after a failed attempt, only when a user action
+/// that needs the document bytes asks for it.
+pub fn Screen.request_tab_reload_retry(mut s: Screen) {
+    if s.reload_error is .None { return }
+    if s.pages == 0u64 || !s.data.is_empty() || s.path.is_empty() || s.decrypted { return }
+    s.tab_reload_request = .Some(s.path.clone())
+}
+
+pub fn Screen.reload_failure_message(s: Screen, path: str) -> str {
+    s.lang.pick("Não foi possível reler \"${path}\".", "Could not reopen \"${path}\".")
+}
+
+pub fn Screen.fail_tab_reload(mut s: Screen, path: str, message: str) {
+    if s.path != path { return }
+    s.reload_error = .Some(message.clone())
+    s.error = .None
+    s.note_status(message)
+    s.dirty = true
+}
+
+fn Screen.release_thumbnail_images(mut s: Screen) {
+    for i in 0..s.thumbs.len() {
+        let id = s.thumbs[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+    s.thumbs = Vec.new<Thumb>()
+}
+
+fn Screen.reset_continuous_images(mut s: Screen, pages: u64) {
+    for i in 0..s.page_images.len() {
+        let id = s.page_images[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+    let entries = Vec.new<PageRender>()
+    for _ in 0..pages {
+        entries.push(PageRender {
+            image: ui.ImageId.none(),
+            width: 0.0,
+            height: 0.0,
+            factor: 0.0,
+            ready: false,
+        })
+    }
+    s.page_images = entries
+}
+
+/// Installs the bytes reread for the active tab without resetting the viewer
+/// state: page, zoom, scroll position, marks and history stay as they were.
+pub fn Screen.apply_reloaded_tab(
+    mut s: Screen,
+    path: str,
+    move data: Vec<u8>,
+    pages: u64,
+    move labels: PageLabels,
+    move page_sizes: Vec<sumi.PageSize>,
+    fingerprint: u64,
+) -> bool {
+    if s.path != path || s.pages == 0u64 || !s.data.is_empty() { return false }
+    let previous_error = s.reload_error.clone()
+    let changed = (s.fingerprint != 0u64 && s.fingerprint != fingerprint) || pages != s.pages
+    s.data = data
+    s.pages = pages
+    s.labels = labels
+    s.fingerprint = fingerprint
+    if page_sizes.len() == pages {
+        s.page_sizes = page_sizes
+    } else {
+        s.page_sizes = Vec.new<sumi.PageSize>()
+    }
+    let next_page = clamp_page(s.page, pages)
+    let moved = next_page != s.page
+    s.page = next_page
+    s.error = .None
+    s.reload_error = .None
+    match previous_error {
+        .Some(old) => {
+            match s.status_note {
+                .Some(note) => if note == old.clone() { s.status_note = .None },
+                .None => (),
+            }
+            match s.print_error {
+                .Some(note) => if note == old.clone() { s.print_error = .None },
+                .None => (),
+            }
+            match s.sign_error {
+                .Some(note) => if note == old { s.sign_error = .None },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    if changed {
+        s.selection = .None
+        s.select_dragging = false
+        s.select_chars = Vec.new<sumi.TextChar>()
+        s.select_page = .None
+        s.clear_link_state()
+        s.invalidate_render()
+        s.clear_image_warn()
+        s.release_thumbnail_images()
+        s.reset_continuous_images(pages)
+        s.find_hits = collect_hits(s.data.view_of(), pages, s.find_field.value.clone())
+        if s.find_hits.is_empty() {
+            s.find_current = 0u64
+        } else {
+            s.find_current = std.num.min(s.find_current, s.find_hits.len() - 1u64)
+        }
+        s.outline = try { sumi.outline(s.data.view_of(), pages)? } catch { _ => Vec.new<sumi.OutlineItem>() }
+        let message = s.lang.pick("O arquivo mudou no disco; as marcações foram mantidas.", "The file changed on disk; marks were kept.")
+        s.note_status(message)
+    }
+    if moved {
+        s.zoom_scroll_target = .None
+        s.scroll_page_request = if s.view_mode is ViewMode.Continuous {
+            .Some(next_page.index().to_u64())
+        } else { .Some(0u64) }
+    } else {
+        s.scroll_page_request = .None
+        s.zoom_scroll_target = .Some(s.scroll_top)
+    }
+    s.dirty = true
+    true
+}
+
+pub fn Screen.finish_tab_reload(mut s: Screen, path: str, move bytes: Vec<u8>) {
+    if s.path != path || s.pages == 0u64 || !s.data.is_empty() { return }
+    if sumi.is_encrypted(bytes.view_of()) {
+        let message = s.reload_failure_message(path)
+        s.fail_tab_reload(path, message)
+        return
+    }
+    let pages = try { sumi.open_page_count(bytes.view_of())? } catch { _ => {
+        let message = s.reload_failure_message(path)
+        s.fail_tab_reload(path, message)
+        return
+    } }
+    if pages == 0u64 {
+        let message = s.reload_failure_message(path)
+        s.fail_tab_reload(path, message)
+        return
+    }
+    let entries = try { sumi.page_labels(bytes.view_of(), pages)? } catch { _ => Vec.new<Option<str>>() }
+    let labels = PageLabels.from_labels(entries)
+    let sizes = try { sumi.page_sizes(bytes.view_of())? } catch { _ => Vec.new<sumi.PageSize>() }
+    let fingerprint = data_fingerprint(bytes.view_of())
+    let _ = s.apply_reloaded_tab(path, move bytes, pages, move labels, move sizes, fingerprint)
 }
