@@ -1,0 +1,117 @@
+namespace sumi
+
+fn unsup_add_obj(mut out: std.bytes.Bytes, mut offs: Vec<u64>, body: str) {
+    offs.push(out.len())
+    out.push_str(body)
+}
+
+fn unsup_finish(mut out: std.bytes.Bytes, offs: [u64]) -> Vec<u8> {
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn unsup_test_pdf(content: str, xobjects: str, bodies: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    unsup_add_obj(mut out, mut offs, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    unsup_add_obj(mut out, mut offs, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    let res = if xobjects.len() > 0u64 {
+        "/Resources << /XObject << ${xobjects} >> >>"
+    } else {
+        "/Resources << >>"
+    }
+    unsup_add_obj(mut out, mut offs, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] ${res} /Contents 4 0 R >>\nendobj\n")
+    unsup_add_obj(mut out, mut offs, "4 0 obj\n<< /Length ${content.len()} >>\nstream\n${content}\nendstream\nendobj\n")
+    for b in bodies {
+        unsup_add_obj(mut out, mut offs, b.clone())
+    }
+    unsup_finish(mut out, offs.view_of())
+}
+
+fn unsup_kind_code(kind: UnsupportedImageFormat) -> u64 {
+    match kind {
+        .Jbig2 => 1u64,
+        .Jpx => 2u64,
+    }
+}
+
+test "image support reports a drawn JBIG2 image once" {
+    let content = "q /Im1 Do Q q /Im1 Do Q"
+    let img = "5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode >>\nstream\n0000\nendstream\nendobj\n"
+    let data = unsup_test_pdf(content, "/Im1 5 0 R", [img])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert unsup_kind_code(got[0]) == 1u64
+}
+
+test "image support reports JPX inside a filter array" {
+    let content = "q /Im1 Do Q"
+    let img = "5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCII85Decode /JPXDecode] >>\nstream\n0000\nendstream\nendobj\n"
+    let data = unsup_test_pdf(content, "/Im1 5 0 R", [img])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert unsup_kind_code(got[0]) == 2u64
+}
+
+test "image support ignores supported images and pages with no image" {
+    let supported = "5 0 obj\n<< /Length 3 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 >>\nstream\n000\nendstream\nendobj\n"
+    let data = unsup_test_pdf("q /Im1 Do Q", "/Im1 5 0 R", [supported])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 0u64
+
+    let vector = unsup_test_pdf("0 0 10 10 re f", "", [])
+    let none = page_unsupported_images(vector.view_of(), 0u64)?
+    assert none.len() == 0u64
+}
+
+test "image support follows Form XObjects" {
+    let content = "/Fm1 Do"
+    let form = "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 6 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n"
+    let img = "6 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n0000\nendstream\nendobj\n"
+    let data = unsup_test_pdf(content, "/Fm1 5 0 R", [form, img])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert unsup_kind_code(got[0]) == 2u64
+}
+
+test "image support reports inline JPX and JBIG2 images" {
+    let content = "q BI /W 1 /H 1 /CS /RGB /BPC 8 /F /JPXDecode ID 0000 EI Q"
+    let data = unsup_test_pdf(content, "", [])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert unsup_kind_code(got[0]) == 2u64
+
+    let jbig2 = "q BI /W 1 /H 1 /CS /G /BPC 1 /F /JBIG2Decode ID 00 EI Q"
+    let data2 = unsup_test_pdf(jbig2, "", [])
+    let got2 = page_unsupported_images(data2.view_of(), 0u64)?
+    assert got2.len() == 1u64
+    assert unsup_kind_code(got2[0]) == 1u64
+}
+
+test "image support keeps first-draw order for both formats" {
+    let content = "/ImA Do /ImB Do /ImA Do"
+    let jbig2 = "5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode >>\nstream\n0000\nendstream\nendobj\n"
+    let jpx = "6 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n0000\nendstream\nendobj\n"
+    let data = unsup_test_pdf(content, "/ImA 5 0 R /ImB 6 0 R", [jbig2, jpx])
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 2u64
+    assert unsup_kind_code(got[0]) == 1u64
+    assert unsup_kind_code(got[1]) == 2u64
+}
