@@ -36,12 +36,32 @@ try {
   $command = (Get-ItemProperty $openKey).'(default)'
   $expected = '"' + (Join-Path $InstallDir "tsuro-app.exe") + '" "%1"'
   if ($command -ne $expected) { throw "unexpected open command: $command" }
+  $openWith = "HKCU:\Software\Classes\.pdf\OpenWithProgids"
+  if (-not (Test-Path $openWith) -or -not ((Get-Item $openWith).GetValueNames() -contains "TsuruPDF.pdf")) {
+    throw "installer did not register TsuruPDF.pdf in OpenWithProgids"
+  }
+  $caps = "HKCU:\Software\TsuruPDF Blood\Capabilities"
+  if (-not (Test-Path $caps)) { throw "installer did not register the app capabilities" }
+  $cap = Get-ItemProperty $caps
+  if ($cap.ApplicationName -ne "TsuruPDF Blood") { throw "unexpected capabilities ApplicationName" }
+  if ($cap.ApplicationDescription -ne "PDF reader") { throw "unexpected capabilities ApplicationDescription" }
+  $fileAssoc = "HKCU:\Software\TsuruPDF Blood\Capabilities\FileAssociations"
+  if (-not (Test-Path $fileAssoc)) { throw "installer did not register the .pdf file association" }
+  if ((Get-ItemProperty $fileAssoc).'.pdf' -ne "TsuruPDF.pdf") { throw "unexpected .pdf file association" }
+  $registered = "HKCU:\Software\RegisteredApplications"
+  if (-not (Test-Path $registered)) { throw "installer did not register the app in RegisteredApplications" }
+  $capPath = (Get-ItemProperty $registered).'TsuruPDF Blood'
+  if ($capPath -ne 'Software\TsuruPDF Blood\Capabilities') { throw "unexpected RegisteredApplications entry: $capPath" }
+  Write-Host "ok pdf association entries"
   # A file association starts the app outside its install directory.
   $check = Start-Process -FilePath (Join-Path $InstallDir "tsuro-app.exe") -ArgumentList "--check-assets" -WorkingDirectory $Tmp -Wait -PassThru
   if ($check.ExitCode -ne 0) { throw "app cannot find its assets from another directory (code $($check.ExitCode))" }
   Write-Host "ok pdf handler"
 
-  $app = Start-Process -FilePath (Join-Path $InstallDir "tsuro-app.exe") -WorkingDirectory $InstallDir -PassThru
+  $argPdf = Join-Path $Tmp ("argumento-" + [guid]::NewGuid().ToString() + ".pdf")
+  $argName = Split-Path -Leaf $argPdf
+  Copy-Item (Join-Path $InstallDir "samples\guia-folio.pdf") $argPdf
+  $app = Start-Process -FilePath (Join-Path $InstallDir "tsuro-app.exe") -ArgumentList "`"$argPdf`"" -WorkingDirectory $InstallDir -PassThru
   try {
     $window = $false
     for ($i = 0; $i -lt 80; $i++) {
@@ -51,13 +71,25 @@ try {
       if ($app.MainWindowHandle -ne 0) { $window = $true; break }
     }
     if (-not $window) { throw "installed app did not open a window within 20s" }
-    Write-Host "ok app window"
+    # The title mirrors the loaded file; a unique copied name proves the argument
+    # was opened instead of the sample or the restored session.
+    $titled = $false
+    for ($i = 0; $i -lt 40; $i++) {
+      $app.Refresh()
+      if ($app.HasExited) { throw "installed app exited while opening $argName (code $($app.ExitCode))" }
+      $title = $app.MainWindowTitle
+      if ($title -and $title.Contains($argName)) { $titled = $true; break }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not $titled) { throw "app did not load the PDF passed as argument ($argName); window title: '$($app.MainWindowTitle)'" }
+    Write-Host "ok app window and argument"
   } finally {
     $app.Refresh()
     if (-not $app.HasExited) {
       $app.CloseMainWindow() | Out-Null
       if (-not $app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit(5000) | Out-Null }
     }
+    Remove-Item $argPdf -Force -ErrorAction SilentlyContinue
   }
 
   $assetsKeep = Join-Path $InstallDir "assets\user-keep.txt"
@@ -79,6 +111,15 @@ try {
   if (Test-Path $Shortcut) { throw "uninstaller left the Start Menu shortcut" }
   if (Test-Path $UninstallKey) { throw "uninstaller left the HKCU uninstall entry" }
   if (Test-Path "HKCU:\Software\Classes\TsuruPDF.pdf") { throw "uninstaller left the PDF handler" }
+  if (Test-Path "HKCU:\Software\TsuruPDF Blood") { throw "uninstaller left the app capabilities" }
+  $openWith = "HKCU:\Software\Classes\.pdf\OpenWithProgids"
+  if ((Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains "TsuruPDF.pdf")) {
+    throw "uninstaller left TsuruPDF.pdf in OpenWithProgids"
+  }
+  $registered = "HKCU:\Software\RegisteredApplications"
+  if ((Test-Path $registered) -and ((Get-Item $registered).GetValueNames() -contains "TsuruPDF Blood")) {
+    throw "uninstaller left the RegisteredApplications entry"
+  }
   Write-Host "ok installer $Version"
 } finally {
   if ($Installed -and (Test-Path (Join-Path $InstallDir "Uninstall.exe"))) {

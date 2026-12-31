@@ -47,3 +47,33 @@ pub fn Screen.overlay_open(s: Screen) -> bool {
 pub fn Screen.thumb_work_due(s: Screen) -> bool {
     s.sidebar_visible() && s.side_tab == 0u64 && !s.overlay_open() && s.thumbs.len() < s.pages
 }
+
+fn queue_release_image(mut ids: Vec<ui.ImageId>, id: ui.ImageId) {
+    if id.is_none() { return }
+    for i in 0..ids.len() {
+        if ids[i].raw == id.raw { return }
+    }
+    ids.push(id)
+}
+
+/// Hands the active document's GPU textures (page image, continuous page
+/// images and thumbnails) to the release queue before dropping them. Tab
+/// snapshots keep their own textures, so switching tabs must not call this.
+pub fn Screen.retire_active_images(mut s: Screen) {
+    let page = s.image
+    queue_release_image(mut s.release_images, page)
+    for i in 0..s.page_images.len() {
+        let id = s.page_images[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+    for i in 0..s.thumbs.len() {
+        let id = s.thumbs[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+}
+
+/// Image ids no tab references anymore; the main loop frees each one with
+/// `Window.release_image`.
+pub fn Screen.take_release_images(mut s: Screen) -> Vec<ui.ImageId> {
+    std.mem.replace(mut s.release_images, Vec.new<ui.ImageId>())
+}

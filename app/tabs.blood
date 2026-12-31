@@ -550,6 +550,7 @@ pub fn Screen.open_new_tab(mut s: Screen, mut cmds: ui.Cmds<Msg>) {
 pub fn Screen.close_tab(mut s: Screen) {
     if s.open_dialog || s.note_open || s.palette_open || s.settings_open || s.print_open || s.sign_open || s.password is .Some(_) || s.pending_open is .Some(_) { return }
     if s.tabs.len() <= 1u64 {
+        s.retire_active_images()
         s.load_tab(empty_tab())
         s.remember_recovery()
         s.remember_session()
@@ -561,6 +562,7 @@ pub fn Screen.close_tab(mut s: Screen) {
     let next_at = if at + 1u64 < total { at } else { at - 1u64 }
     s.active_at = next_at
     let next = std.mem.replace(mut s.tabs[next_at], empty_tab())
+    s.retire_active_images()
     s.load_tab(move next)
     s.remember_recovery()
     s.remember_session()
