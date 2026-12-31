@@ -41,3 +41,66 @@ test "thumbnail rendering waits for the Pages tab and pauses under a modal" {
     for _ in 0..1200u64 { s.thumbs.push(Thumb.empty()) }
     assert !s.thumb_work_due()
 }
+
+test "closing a tab queues its page, continuous and thumbnail textures for release" {
+    let s = bare_screen()
+    s.adopt_document("um.pdf", Vec.new<u8>(), 2u64, PageLabels.empty())
+    s.image = ui.ImageId { raw: 11u32 }
+    s.page_images.push(PageRender { image: ui.ImageId { raw: 12u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true })
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 13u32 }, w: 100.0, h: 140.0 })
+    s.add_tab()
+    assert s.take_release_images().is_empty()
+    s.image = ui.ImageId { raw: 21u32 }
+    s.page_images.push(PageRender { image: ui.ImageId { raw: 22u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true })
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 23u32 }, w: 100.0, h: 140.0 })
+    s.close_tab()
+    let released = s.take_release_images()
+    assert released.len() == 3u64
+    assert released[0u64].raw == 21u32
+    assert released[1u64].raw == 22u32
+    assert released[2u64].raw == 23u32
+    assert s.tabs.len() == 1u64
+    assert s.image.raw == 11u32
+    assert s.page_images[0u64].image.raw == 12u32
+    assert s.thumbs[0u64].image.raw == 13u32
+    assert s.take_release_images().is_empty()
+}
+
+test "closing the last tab queues its textures and clears the document" {
+    let s = bare_screen()
+    s.adopt_document("um.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
+    s.image = ui.ImageId { raw: 31u32 }
+    s.page_images.push(PageRender { image: ui.ImageId { raw: 32u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true })
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 33u32 }, w: 100.0, h: 140.0 })
+    s.close_tab()
+    let released = s.take_release_images()
+    assert released.len() == 3u64
+    assert released[0u64].raw == 31u32
+    assert released[1u64].raw == 32u32
+    assert released[2u64].raw == 33u32
+    assert s.pages == 0u64
+    assert s.image.is_none() && s.page_images.is_empty() && s.thumbs.is_empty()
+    assert s.take_release_images().is_empty()
+}
+
+test "switching tabs keeps each tab's textures until it closes" {
+    let s = bare_screen()
+    s.adopt_document("um.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
+    s.image = ui.ImageId { raw: 41u32 }
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 42u32 }, w: 100.0, h: 140.0 })
+    s.add_tab()
+    s.activate_tab(0u64)
+    assert s.take_release_images().is_empty()
+    assert s.image.raw == 41u32
+    s.activate_tab(1u64)
+    assert s.take_release_images().is_empty()
+    s.close_tab()
+    assert s.take_release_images().is_empty()
+    assert s.image.raw == 41u32
+    s.close_tab()
+    let released = s.take_release_images()
+    assert released.len() == 2u64
+    assert released[0u64].raw == 41u32
+    assert released[1u64].raw == 42u32
+    assert s.pages == 0u64
+}

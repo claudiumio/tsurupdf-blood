@@ -107,6 +107,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         service_title(mut sh, mut screen)
         service_print_preview(mut sh, mut screen)
         service_thumbs(mut sh, mut screen)
+        service_release_images(mut sh, mut screen)
         let vp = ui.Scene.vp(scene)
         let window = Viewport { width: vp.w, height: vp.h }
         let resized = vp.w != last_w || vp.h != last_h
@@ -716,6 +717,14 @@ fn service_thumbs(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
     let image = sh.upload_image(canvas.rgba.view_of(), canvas.width, canvas.height)
     s.thumbs.push(Thumb { image, w: canvas.width.to_f32(), h: canvas.height.to_f32() })
     s.dirty = true
+}
+
+/// Frees GPU textures whose tabs were closed since the last pass.
+fn service_release_images(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHost } {
+    let ids = s.take_release_images()
+    for i in 0..ids.len() {
+        sh.release_image(ids[i])
+    }
 }
 
 /// Reads the file and opens it; returns an error message without touching the
