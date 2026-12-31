@@ -221,6 +221,14 @@ fn Screen.reset_continuous_images(mut s: Screen, pages: u64) {
     s.page_images = entries
 }
 
+/// Drops the previous document's continuous page and thumbnail textures when
+/// the active tab takes another one. The single-page texture stays in
+/// `Screen.image`, where the next render replaces it.
+pub fn Screen.reset_page_textures(mut s: Screen, pages: u64) {
+    s.reset_continuous_images(pages)
+    s.release_thumbnail_images()
+}
+
 /// Installs the bytes reread for the active tab without resetting the viewer
 /// state: page, zoom, scroll position, marks and history stay as they were.
 pub fn Screen.apply_reloaded_tab(

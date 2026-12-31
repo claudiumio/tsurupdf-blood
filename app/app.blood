@@ -1800,8 +1800,7 @@ pub fn Screen.adopt_document(
     } else {
         for _ in 0..pages { s.page_sizes.push(sumi.PageSize { width: 612.0, height: 792.0 }) }
     }
-    s.page_images = Vec.new<PageRender>()
-    for _ in 0..pages { s.page_images.push(empty_page_render()) }
+    s.reset_page_textures(pages)
     s.scroll_top = 0.0
     s.scroll_page_request = if pages > 0u64 { .Some(0u64) } else { .None }
     s.zoom_scroll_target = .None
@@ -1834,7 +1833,6 @@ pub fn Screen.adopt_document(
     s.export_request = .None
     s.status_note = .None
     s.clipboard_request = .None
-    s.thumbs = Vec.new<Thumb>()
     s.fingerprint = data_fingerprint(s.data.view_of())
     s.reload_error = .None
     s.tab_reload_request = .None
