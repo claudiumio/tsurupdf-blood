@@ -175,14 +175,50 @@ pub fn Screen.take_tab_reload_request(mut s: Screen) -> Option<str> {
     std.mem.replace(mut s.tab_reload_request, .None)
 }
 
+/// Asks for one reload attempt after a failed attempt, only when a user action
+/// that needs the document bytes asks for it.
+pub fn Screen.request_tab_reload_retry(mut s: Screen) {
+    if s.reload_error is .None { return }
+    if s.pages == 0u64 || !s.data.is_empty() || s.path.is_empty() || s.decrypted { return }
+    s.tab_reload_request = .Some(s.path.clone())
+}
+
 pub fn Screen.reload_failure_message(s: Screen, path: str) -> str {
     s.lang.pick("Não foi possível reler \"${path}\".", "Could not reopen \"${path}\".")
 }
 
 pub fn Screen.fail_tab_reload(mut s: Screen, path: str, message: str) {
     if s.path != path { return }
+    s.reload_error = .Some(message.clone())
+    s.error = .None
     s.note_status(message)
     s.dirty = true
+}
+
+fn Screen.release_thumbnail_images(mut s: Screen) {
+    for i in 0..s.thumbs.len() {
+        let id = s.thumbs[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+    s.thumbs = Vec.new<Thumb>()
+}
+
+fn Screen.reset_continuous_images(mut s: Screen, pages: u64) {
+    for i in 0..s.page_images.len() {
+        let id = s.page_images[i].image
+        queue_release_image(mut s.release_images, id)
+    }
+    let entries = Vec.new<PageRender>()
+    for _ in 0..pages {
+        entries.push(PageRender {
+            image: ui.ImageId.none(),
+            width: 0.0,
+            height: 0.0,
+            factor: 0.0,
+            ready: false,
+        })
+    }
+    s.page_images = entries
 }
 
 /// Installs the bytes reread for the active tab without resetting the viewer
@@ -197,7 +233,8 @@ pub fn Screen.apply_reloaded_tab(
     fingerprint: u64,
 ) -> bool {
     if s.path != path || s.pages == 0u64 || !s.data.is_empty() { return false }
-    let changed = s.fingerprint != 0u64 && s.fingerprint != fingerprint
+    let previous_error = s.reload_error.clone()
+    let changed = (s.fingerprint != 0u64 && s.fingerprint != fingerprint) || pages != s.pages
     s.data = data
     s.pages = pages
     s.labels = labels
