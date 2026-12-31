@@ -233,11 +233,12 @@ fn enc_t_v5_key() -> [u8; 32] {
     key
 }
 
-fn enc_t_v5_encrypt_dict(info: EncInfo) -> Vec<u8> {
+fn enc_t_v5_encrypt_dict(info: EncInfo, with_length: bool) -> Vec<u8> {
     let eb = std.bytes.Bytes.new()
     eb.push_str("<< /Filter /Standard /V 5 /R ")
     eb.push_u64(info.r)
-    eb.push_str(" /Length 256 /P -4 /O ")
+    if with_length { eb.push_str(" /Length 256") }
+    eb.push_str(" /P -4 /O ")
     enc_t_hex_string(mut eb, info.o[0..48u64])
     eb.push_str(" /U ")
     enc_t_hex_string(mut eb, info.u[0..48u64])
@@ -251,7 +252,26 @@ fn enc_t_v5_encrypt_dict(info: EncInfo) -> Vec<u8> {
     eb.into_vec()
 }
 
+fn enc_t_v5_valid_perms() -> [u8; 16] {
+    [252u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 84u8, 97u8, 100u8, 98u8, 16u8, 32u8, 48u8, 64u8]
+}
+
 fn enc_t_v5_build(revision: u64, password: str, bad_perms: bool) -> Vec<u8> {
+    enc_t_v5_build_opts(revision, password, bad_perms, enc_t_v5_valid_perms(), true)
+}
+
+fn enc_t_v5_build_bad_reserved(revision: u64, password: str) -> Vec<u8> {
+    let perms: [u8; 16] = [252u8, 255u8, 255u8, 255u8, 18u8, 52u8, 86u8, 120u8, 84u8, 97u8, 100u8, 98u8, 16u8, 32u8, 48u8, 64u8]
+    enc_t_v5_build_opts(revision, password, false, perms, true)
+}
+
+fn enc_t_v5_build_nolength(revision: u64, password: str) -> Vec<u8> {
+    enc_t_v5_build_opts(revision, password, false, enc_t_v5_valid_perms(), false)
+}
+
+fn enc_t_v5_build_opts(
+    revision: u64, password: str, bad_perms: bool, permissions: [u8; 16], with_length: bool,
+) -> Vec<u8> {
     let info = EncInfo {
         v: 5u64,
         r: revision,
@@ -291,7 +311,6 @@ fn enc_t_v5_build(revision: u64, password: str, bad_perms: bool) -> Vec<u8> {
     for i in 0..32u64 { oe_key[i] = owner_key_hash[i] }
     let oe = enc_aes256_cbc_encrypt_raw(oe_key, zero_iv, fk[0..32u64])
     for i in 0..32u64 { info.oe[i] = oe[i] }
-    let permissions: [u8; 16] = [252u8, 255u8, 255u8, 255u8, 18u8, 52u8, 86u8, 120u8, 84u8, 97u8, 100u8, 98u8, 16u8, 32u8, 48u8, 64u8]
     let perms_rk = enc_aes256_expand_rk(fk)
     let encrypted_perms = enc_aes256_encrypt_block(perms_rk, enc_aes_sbox(), permissions)
     for i in 0..16u64 { info.perms[i] = encrypted_perms[i] }
@@ -324,12 +343,61 @@ fn enc_t_v5_build(revision: u64, password: str, bad_perms: bool) -> Vec<u8> {
     ib.push_str(" >>")
     objs.push(ib.into_vec())
     objs.push(enc_t_bytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
-    objs.push(enc_t_v5_encrypt_dict(info))
+    objs.push(enc_t_v5_encrypt_dict(info, with_length))
     enc_t_pdf(objs, 8u32, id0)
 }
 
-fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
+fn enc_t_simple_pdf_with_dict(enc_dict: Vec<u8>) -> Vec<u8> {
     let id0 = enc_t_id0()
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
+    objs.push(enc_t_bytes("<< /Type /Pages /Kids [] /Count 0 >>"))
+    objs.push(enc_dict)
+    enc_t_pdf(objs, 3u32, id0)
+}
+
+fn enc_t_v5_bad_dict(kind: u64) -> Vec<u8> {
+    let z48: [u8; 48] = [0; 48]
+    let z32: [u8; 32] = [0; 32]
+    let z16: [u8; 16] = [0; 16]
+    let eb = std.bytes.Bytes.new()
+    eb.push_str("<< /Filter /Standard /V ")
+    let v = if kind == 8u64 { 4u64 } else { 5u64 }
+    eb.push_u64(v)
+    eb.push_str(" /R ")
+    let r = if kind == 8u64 || kind == 7u64 { 4u64 } else { 6u64 }
+    eb.push_u64(r)
+    eb.push_str(" /Length ")
+    let length = if kind == 8u64 || kind == 9u64 { 128u64 } else { 256u64 }
+    eb.push_u64(length)
+    eb.push_str(" /P -4 /O ")
+    let o_len = if kind == 6u64 { 47u64 } else { 48u64 }
+    enc_t_hex_string(mut eb, z48[0..o_len])
+    eb.push_str(" /U ")
+    let u_len = if kind == 10u64 { 49u64 } else { 48u64 }
+    enc_t_hex_string(mut eb, z48[0..u_len])
+    if v == 5u64 && kind != 0u64 {
+        eb.push_str(" /OE ")
+        let oe_len = if kind == 2u64 { 31u64 } else { 32u64 }
+        enc_t_hex_string(mut eb, z32[0..oe_len])
+    }
+    if v == 5u64 && kind != 1u64 {
+        eb.push_str(" /UE ")
+        let ue_len = if kind == 11u64 { 33u64 } else { 32u64 }
+        enc_t_hex_string(mut eb, z32[0..ue_len])
+    }
+    if v == 5u64 && kind != 3u64 {
+        eb.push_str(" /Perms ")
+        let perms_len = if kind == 4u64 { 15u64 } else { 16u64 }
+        enc_t_hex_string(mut eb, z16[0..perms_len])
+    }
+    eb.push_str(" /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /DocOpen >> >> /StmF ")
+    if kind == 5u64 { eb.push_str("/Identity") } else { eb.push_str("/StdCF") }
+    eb.push_str(" /StrF /StdCF >>")
+    enc_t_simple_pdf_with_dict(eb.into_vec())
+}
+
+fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
     let zeros: [u8; 32] = [0; 32]
     let eb = std.bytes.Bytes.new()
     if kind == 0u64 {
@@ -357,11 +425,7 @@ fn enc_t_simple_pdf(kind: u64) -> Vec<u8> {
         enc_t_hex_string(mut eb, zeros[0..32u64])
         eb.push_str(" >>")
     }
-    let objs = Vec.new<Vec<u8>>()
-    objs.push(enc_t_bytes("<< /Type /Catalog /Pages 2 0 R >>"))
-    objs.push(enc_t_bytes("<< /Type /Pages /Kids [] /Count 0 >>"))
-    objs.push(eb.into_vec())
-    enc_t_pdf(objs, 3u32, id0)
+    enc_t_simple_pdf_with_dict(eb.into_vec())
 }
 
 fn enc_t_title(data: [u8]) -> str fails { pdf.Error } {
@@ -627,6 +691,8 @@ test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
     assert enc_t_unlock_msg(corrupt_perms, "") == "needs"
     assert enc_t_unlock_msg(corrupt_perms, "errada") == "invalid"
     assert enc_t_unlock_msg(corrupt_perms, "segredo") == "invalid-pdf"
+    let reserved_perms = enc_t_v5_build_bad_reserved(6u64, "segredo")
+    assert enc_t_unlock_msg(reserved_perms, "segredo") == "invalid-pdf"
     let user_plain = enc_t_unlock_ok(user_doc.view_of(), "segredo")?
     assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
     let links = page_links(user_plain.view_of(), 0u64)?
@@ -650,6 +716,8 @@ test "AES-256 R5 unlocks an empty user password and validates Perms" {
     assert enc_t_open_count(doc.view_of())? == 1u64
     let wrong_perms = enc_t_v5_build(5u64, "", true)
     assert enc_t_unlock_msg(wrong_perms, "") == "invalid-pdf"
+    let reserved_perms = enc_t_v5_build_bad_reserved(5u64, "")
+    assert enc_t_unlock_msg(reserved_perms, "") == "invalid-pdf"
 
     let user_doc = enc_t_v5_build(5u64, "segredo", false)
     assert enc_t_unlock_msg(user_doc, "") == "needs"
@@ -658,6 +726,34 @@ test "AES-256 R5 unlocks an empty user password and validates Perms" {
     assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
     let owner_plain = enc_t_unlock_ok(user_doc.view_of(), "dono")?
     assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
+}
+
+test "AES-256 V5 accepts a missing /Length" {
+    let doc = enc_t_v5_build_nolength(6u64, "segredo")
+    assert enc_t_unlock_msg(doc, "") == "needs"
+    assert enc_t_unlock_msg(doc, "errada") == "invalid"
+    let plain = enc_t_unlock_ok(doc.view_of(), "segredo")?
+    assert extract_text(plain.view_of(), 0u64)?.text == "Hi"
+    let owner_plain = enc_t_unlock_ok(doc.view_of(), "dono")?
+    assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
+    let r5 = enc_t_v5_build_nolength(5u64, "")
+    let r5_plain = enc_t_unlock_ok(r5.view_of(), "")?
+    assert extract_text(r5_plain.view_of(), 0u64)?.text == "Hi"
+}
+
+test "malformed AES-256 encryption dictionaries fail with clear errors" {
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(0u64), "") == "encryption dictionary missing /OE"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(1u64), "") == "encryption dictionary missing /UE"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(3u64), "") == "encryption dictionary missing /Perms"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(2u64), "") == "invalid AES-256 encryption key or permissions length"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(4u64), "") == "invalid AES-256 encryption key or permissions length"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(11u64), "") == "invalid AES-256 encryption key or permissions length"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(6u64), "") == "invalid encryption /O length"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(10u64), "") == "invalid encryption /U length"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(7u64), "") == "encryption V5 R4"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(5u64), "") == "crypt filter /Identity"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(8u64), "") == "AESV3 crypt filter requires /V 5"
+    assert enc_t_unlock_msg(enc_t_v5_bad_dict(9u64), "") == "AES-256 encryption /Length must be 256"
 }
 
 test "page_count and open_page_count auto-open an empty-password PDF" {
