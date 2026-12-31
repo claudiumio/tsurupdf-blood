@@ -218,6 +218,7 @@ pub struct Screen {
     tokens: Tokens
     icons: Icons
     data: Vec<u8>
+    fingerprint: u64
     fonts_regular: Vec<u8>
     fonts_bold: Vec<u8>
     filename: str
@@ -363,6 +364,8 @@ pub struct Screen {
     session_request: Option<str>
     history: Vec<NavSpot>
     history_at: u64
+    recent_docs: Vec<str>
+    tab_reload_request: Option<str>
     tabs: Vec<Tab>
     active_at: u64
     tab_offset: u64
@@ -378,6 +381,7 @@ pub fn Screen.new(
     Screen {
         tokens, icons,
         data: Vec.new<u8>(),
+        fingerprint: 0u64,
         fonts_regular, fonts_bold,
         filename: "",
         error: .None,
@@ -521,6 +525,8 @@ pub fn Screen.new(
         session_request: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
+        recent_docs: Vec.new<str>(),
+        tab_reload_request: .None,
         tabs: start_tabs(),
         active_at: 0u64,
         tab_offset: 0u64,

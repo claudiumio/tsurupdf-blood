@@ -88,6 +88,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
         let next_startup_wait = startup_waiting && !startup_polled
         anchor_picker_at_home(mut screen)
         service_open_requests(mut screen)
+        service_tab_reload(mut screen)
         service_save(mut screen)
         service_print(mut screen)
         service_sign(mut screen)
@@ -213,6 +214,7 @@ fn startup_fallback(mut s: Screen, session_raw: str) needs { std.sys.Fs } {
         if load_doc(mut s, DEFAULT_DOC) is .Some(message) { s.error = .Some(message) }
         s.remember_session()
     }
+    s.enforce_tab_memory()
 }
 
 /// Opens paths handed by the OS (Finder Open With) as new tabs while no modal
@@ -725,6 +727,18 @@ fn service_release_images(mut sh: ui.Window, mut s: Screen) needs { ui.WindowHos
     for i in 0..ids.len() {
         sh.release_image(ids[i])
     }
+}
+
+/// Rereads a tab whose bytes were released by the tab memory policy.
+fn service_tab_reload(mut s: Screen) needs { std.sys.Fs } {
+    let .Some(path) = s.take_tab_reload_request() else { return }
+    if s.path != path || s.pages == 0u64 || !s.data.is_empty() { return }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
+        let message = s.reload_failure_message(path)
+        s.fail_tab_reload(path, message)
+        return
+    } }
+    s.finish_tab_reload(path, move bytes)
 }
 
 /// Reads the file and opens it; returns an error message without touching the

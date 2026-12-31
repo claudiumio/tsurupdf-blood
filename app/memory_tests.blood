@@ -104,3 +104,162 @@ test "switching tabs keeps each tab's textures until it closes" {
     assert released[1u64].raw == 42u32
     assert s.pages == 0u64
 }
+
+fn tabmem_bytes(marker: u8, len: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for _ in 0..len { out.push(marker) }
+    out
+}
+
+fn tabmem_mark(text: str) -> Mark {
+    Mark {
+        page: 0u32,
+        kind: MarkKind.Highlight,
+        color: sumi.Rgba { r: 255u8, g: 214u8, b: 64u8, a: 160u8 },
+        text: text.clone(),
+        note: .None,
+        rects: Vec.new<sumi.Rect>(),
+    }
+}
+
+fn tabmem_install(mut s: Screen, name: str, bytes: Vec<u8>, pages: u64) {
+    s.adopt_document(name, move bytes, pages, PageLabels.empty())
+    s.path = "/docs/${name}".clone()
+}
+
+test "tab memory keeps only the active document and the two most recent tabs" {
+    let s = bare_screen()
+    tabmem_install(mut s, "a.pdf", tabmem_bytes(1u8, 10u64), 1u64)
+    s.add_tab()
+    tabmem_install(mut s, "b.pdf", tabmem_bytes(2u8, 10u64), 1u64)
+    s.add_tab()
+    tabmem_install(mut s, "c.pdf", tabmem_bytes(3u8, 10u64), 1u64)
+    s.add_tab()
+    tabmem_install(mut s, "d.pdf", tabmem_bytes(4u8, 10u64), 1u64)
+
+    assert s.data.len() == 10u64
+    assert s.tabs.len() == 4u64
+    assert s.tabs[0u64].data.is_empty()
+    assert s.tabs[1u64].data.len() == 10u64
+    assert s.tabs[2u64].data.len() == 10u64
+    assert s.take_tab_reload_request() is .None
+
+    s.activate_tab(0u64)
+    assert s.path == "/docs/a.pdf" && s.data.is_empty()
+    match s.take_tab_reload_request() {
+        .Some(path) => assert path == "/docs/a.pdf",
+        .None => assert false,
+    }
+    assert s.tabs[1u64].data.is_empty()
+    assert s.tabs[2u64].data.len() == 10u64
+    assert s.tabs[3u64].data.len() == 10u64
+}
+
+test "tab memory keeps encrypted and unsaved-mark tabs in memory" {
+    let s = bare_screen()
+    tabmem_install(mut s, "a.pdf", tabmem_bytes(1u8, 10u64), 1u64)
+    s.decrypted = true
+    s.add_tab()
+    tabmem_install(mut s, "b.pdf", tabmem_bytes(2u8, 10u64), 1u64)
+    s.marks.push(tabmem_mark("B"))
+    s.add_tab()
+    tabmem_install(mut s, "c.pdf", tabmem_bytes(3u8, 10u64), 1u64)
+    s.add_tab()
+    tabmem_install(mut s, "d.pdf", tabmem_bytes(4u8, 10u64), 1u64)
+    s.add_tab()
+    tabmem_install(mut s, "e.pdf", tabmem_bytes(5u8, 10u64), 1u64)
+    s.add_tab()
+
+    assert s.tabs.len() == 6u64
+    assert s.tabs[0u64].data.len() == 10u64
+    assert s.tabs[1u64].data.len() == 10u64
+    assert s.tabs[2u64].data.is_empty()
+    assert s.tabs[3u64].data.len() == 10u64
+    assert s.tabs[4u64].data.len() == 10u64
+}
+
+test "rereading a released tab keeps page, zoom, scroll and marks" {
+    let s = bare_screen()
+    let old = tabmem_bytes(5u8, 8u64)
+    let old_fp = data_fingerprint(old.view_of())
+    s.adopt_document("a.pdf", old, 3u64, PageLabels.empty())
+    s.path = "/docs/a.pdf".clone()
+    s.page = PageNo.from_index(2)
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.5))
+    s.scroll_top = 140.0
+    s.view_mode = ViewMode.Continuous
+    s.fingerprint = old_fp
+    s.data = Vec.new<u8>()
+    s.marks.push(tabmem_mark("trecho"))
+    let sizes = Vec.new<sumi.PageSize>()
+    for _ in 0..3u64 { sizes.push(sumi.PageSize { width: 612.0, height: 792.0 }) }
+    let fresh = tabmem_bytes(5u8, 8u64)
+    let fresh_fp = data_fingerprint(fresh.view_of())
+    assert s.apply_reloaded_tab("/docs/a.pdf", fresh, 3u64, PageLabels.empty(), sizes, fresh_fp)
+
+    assert s.data.len() == 8u64
+    assert s.page.index() == 2u32
+    match s.zoom {
+        .Manual(f) => assert (f.get() - 1.5).abs() < 0.001,
+        _ => assert false,
+    }
+    assert (s.scroll_top - 140.0).abs() < 0.001
+    assert s.marks.len() == 1u64 && s.marks[0u64].text == "trecho"
+    assert s.zoom_scroll_target is .Some(_)
+    assert s.scroll_page_request is .None
+    assert s.status_note is .None
+}
+
+test "rereading after the file changed notes it and keeps marks" {
+    let s = bare_screen()
+    let old = tabmem_bytes(1u8, 8u64)
+    let old_fp = data_fingerprint(old.view_of())
+    s.adopt_document("a.pdf", old, 2u64, PageLabels.empty())
+    s.path = "/docs/a.pdf".clone()
+    s.fingerprint = old_fp
+    s.data = Vec.new<u8>()
+    s.marks.push(tabmem_mark("guardada"))
+    s.page = PageNo.from_index(1)
+    let changed = tabmem_bytes(2u8, 8u64)
+    let fp = data_fingerprint(changed.view_of())
+    let sizes = Vec.new<sumi.PageSize>()
+    for _ in 0..2u64 { sizes.push(sumi.PageSize { width: 612.0, height: 792.0 }) }
+    assert s.apply_reloaded_tab("/docs/a.pdf", changed, 2u64, PageLabels.empty(), sizes, fp)
+
+    assert s.marks.len() == 1u64 && s.marks[0u64].text == "guardada"
+    assert s.page.index() == 1u32
+    assert status_marks_text(s) == s.lang.pick("O arquivo mudou no disco; as marcações foram mantidas.", "The file changed on disk; marks were kept.")
+}
+
+test "a released tab whose file disappeared keeps its marks and notes the failure" {
+    let s = bare_screen()
+    s.adopt_document("a.pdf", tabmem_bytes(1u8, 8u64), 2u64, PageLabels.empty())
+    s.path = "/docs/a.pdf".clone()
+    s.data = Vec.new<u8>()
+    s.marks.push(tabmem_mark("guardadinha"))
+    let message = s.lang.pick("Não foi possível reler \"/docs/a.pdf\".", "Could not reopen \"/docs/a.pdf\".")
+    s.fail_tab_reload("/docs/a.pdf", message.clone())
+
+    assert s.path == "/docs/a.pdf" && s.pages == 2u64
+    assert s.marks.len() == 1u64 && s.marks[0u64].text == "guardadinha"
+    assert status_marks_text(s) == message
+}
+
+test "finish_tab_reload rereads a valid PDF and keeps viewer state" {
+    let s = bare_screen()
+    s.adopt_document("extrato.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
+    s.path = "/docs/extrato.pdf".clone()
+    s.zoom = Zoom.Manual(ZoomFactor.new(1.25))
+    s.marks.push(tabmem_mark("marca"))
+    s.data = Vec.new<u8>()
+    let plain = try { sumi.unlock(pw_t_owner_only().view_of(), "")? } catch { _ => Vec.new<u8>() }
+    s.finish_tab_reload("/docs/extrato.pdf", plain)
+
+    assert s.data.len() > 0u64 && s.pages == 1u64
+    assert s.marks.len() == 1u64 && s.marks[0u64].text == "marca"
+    match s.zoom {
+        .Manual(f) => assert (f.get() - 1.25).abs() < 0.001,
+        _ => assert false,
+    }
+    assert s.status_note is .None
+}

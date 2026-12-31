@@ -209,6 +209,7 @@ pub fn Screen.shift_tab_strip(mut s: Screen, delta: i64) {
 /// fields in `Screen`; inactive tabs keep their snapshot in `Screen.tabs`.
 pub struct Tab {
     data: Vec<u8>
+    fingerprint: u64
     decrypted: bool
     filename: str
     error: Option<str>
@@ -265,6 +266,7 @@ pub struct Tab {
 fn empty_tab() -> Tab {
     Tab {
         data: Vec.new<u8>(),
+        fingerprint: 0u64,
         decrypted: false,
         filename: "",
         error: .None,
@@ -326,6 +328,8 @@ pub fn start_tabs() -> Vec<Tab> {
 }
 
 fn Screen.snapshot_tab(mut s: Screen) -> Tab {
+    s.push_recent_doc(s.path.clone())
+    let fingerprint = s.fingerprint
     let data = std.mem.replace(mut s.data, Vec.new<u8>())
     let filename = std.mem.replace(mut s.filename, "")
     let error = std.mem.replace(mut s.error, .None)
@@ -359,7 +363,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
     let outline = std.mem.replace(mut s.outline, Vec.new<sumi.OutlineItem>())
     let history = std.mem.replace(mut s.history, Vec.new<NavSpot>())
     let tab = Tab {
-        data, filename, error,
+        data, fingerprint, filename, error,
         decrypted: s.decrypted,
         pages: s.pages,
         labels,
@@ -442,6 +446,7 @@ fn Screen.snapshot_tab(mut s: Screen) -> Tab {
 
 fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.data = t.data
+    s.fingerprint = t.fingerprint
     s.decrypted = t.decrypted
     s.filename = t.filename
     s.error = t.error
@@ -496,6 +501,7 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.palette_field = t.palette_field
     s.palette_selected = t.palette_selected
     s.path = t.path
+    s.push_recent_doc(s.path.clone())
     s.save_request = t.save_request
     s.export_request = t.export_request
     s.status_note = t.status_note
@@ -504,6 +510,9 @@ fn Screen.load_tab(mut s: Screen, move t: Tab) {
     s.outline = t.outline
     s.history = t.history
     s.history_at = t.history_at
+    s.tab_reload_request = if s.pages > 0u64 && s.data.is_empty() && !s.path.is_empty() && !s.decrypted {
+        .Some(s.path.clone())
+    } else { .None }
     s.reset_palette_cache()
     s.title_request = .Some(if s.filename.is_empty() { WINDOW_TITLE.clone() } else { "${s.filename} — ${WINDOW_TITLE}" })
     s.reveal_active_tab()
@@ -518,6 +527,7 @@ pub fn Screen.activate_tab(mut s: Screen, pos: u64) {
     s.active_at = pos
     let next = std.mem.replace(mut s.tabs[pos], empty_tab())
     s.load_tab(move next)
+    s.enforce_tab_memory()
     s.remember_recovery()
     s.remember_session()
 }
@@ -529,6 +539,7 @@ pub fn Screen.add_tab(mut s: Screen) {
     s.tabs.push(empty_tab())
     s.active_at = s.tabs.len() - 1u64
     s.load_tab(empty_tab())
+    s.enforce_tab_memory()
     s.remember_recovery()
     s.remember_session()
 }
@@ -552,6 +563,7 @@ pub fn Screen.close_tab(mut s: Screen) {
     if s.tabs.len() <= 1u64 {
         s.retire_active_images()
         s.load_tab(empty_tab())
+        s.enforce_tab_memory()
         s.remember_recovery()
         s.remember_session()
         return
@@ -564,6 +576,7 @@ pub fn Screen.close_tab(mut s: Screen) {
     let next = std.mem.replace(mut s.tabs[next_at], empty_tab())
     s.retire_active_images()
     s.load_tab(move next)
+    s.enforce_tab_memory()
     s.remember_recovery()
     s.remember_session()
 }
