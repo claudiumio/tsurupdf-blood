@@ -46,7 +46,7 @@ test "closing a tab queues its page, continuous and thumbnail textures for relea
     let s = bare_screen()
     s.adopt_document("um.pdf", Vec.new<u8>(), 2u64, PageLabels.empty())
     s.image = ui.ImageId { raw: 11u32 }
-    s.page_images.push(PageRender { image: ui.ImageId { raw: 12u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true })
+    s.page_images[0u64] = PageRender { image: ui.ImageId { raw: 12u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true }
     s.thumbs.push(Thumb { image: ui.ImageId { raw: 13u32 }, w: 100.0, h: 140.0 })
     s.add_tab()
     assert s.take_release_images().is_empty()
