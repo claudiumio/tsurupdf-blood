@@ -1,0 +1,182 @@
+namespace sumi
+
+fn us_test_finish(mut out: std.bytes.Bytes, offs: Vec<u64>) -> Vec<u8> {
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    out.into_vec()
+}
+
+fn us_test_image_pdf(filter_tok: str, content: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_str(content)
+    out.push_str("\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter ")
+    out.push_str(filter_tok)
+    out.push_str(" /Length 2 >>\nstream\nab\nendstream\nendobj\n")
+    us_test_finish(mut out, offs)
+}
+
+fn us_test_plain_pdf(content: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length ")
+    out.push_u64(content.len())
+    out.push_str(" >>\nstream\n")
+    out.push_str(content)
+    out.push_str("\nendstream\nendobj\n")
+    us_test_finish(mut out, offs)
+}
+
+fn us_test_two_page_pdf() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /Resources << /XObject << /Im1 5 0 R >> >> >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length 3 >>\nstream\nq Q\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode /Length 2 >>\nstream\nab\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 7 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("7 0 obj\n<< /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n")
+    us_test_finish(mut out, offs)
+}
+
+fn us_test_form_pdf() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("4 0 obj\n<< /Length 7 >>\nstream\n/Fm1 Do\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im1 6 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("6 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCII85Decode /JBIG2Decode] /Length 2 >>\nstream\nab\nendstream\nendobj\n")
+    us_test_finish(mut out, offs)
+}
+
+fn us_test_annot_pdf() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    offs.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [6 0 R] >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("5 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode /Length 2 >>\nstream\nab\nendstream\nendobj\n")
+    offs.push(out.len())
+    out.push_str("6 0 obj\n<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] /AP << /N 7 0 R >> >>\nendobj\n")
+    offs.push(out.len())
+    out.push_str("7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Resources << /XObject << /Im1 5 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n")
+    us_test_finish(mut out, offs)
+}
+
+test "unsupported image: drawn JBIG2 XObject is reported" {
+    let data = us_test_image_pdf("/JBIG2Decode", "/Im1 Do")
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert got[0] == UnsupportedImage.Jbig2
+}
+
+test "unsupported image: drawn JPX XObject is reported" {
+    let data = us_test_image_pdf("/JPXDecode", "q 1 0 0 1 0 0 cm /Im1 Do Q")
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert got[0] == UnsupportedImage.Jpx
+}
+
+test "unsupported image: supported filter and undrawn image report nothing" {
+    let dct = us_test_image_pdf("/DCTDecode", "/Im1 Do")
+    let got_dct = page_unsupported_images(dct.view_of(), 0u64)?
+    assert got_dct.len() == 0u64
+    let unused = us_test_image_pdf("/JBIG2Decode", "0 0 m 10 10 l S")
+    let got_unused = page_unsupported_images(unused.view_of(), 0u64)?
+    assert got_unused.len() == 0u64
+}
+
+test "unsupported image: report is per page and follows inherited resources" {
+    let data = us_test_two_page_pdf()
+    let first = page_unsupported_images(data.view_of(), 0u64)?
+    assert first.len() == 0u64
+    let second = page_unsupported_images(data.view_of(), 1u64)?
+    assert second.len() == 1u64
+    assert second[0] == UnsupportedImage.Jbig2
+}
+
+test "unsupported image: filter array and Form XObject are followed" {
+    let data = us_test_form_pdf()
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert got[0] == UnsupportedImage.Jbig2
+}
+
+test "unsupported image: inline images report both kinds once in fixed order" {
+    let content = "BI /W 1 /H 1 /CS /G /BPC 8 /F /JPXDecode ID ab EI BI /W 1 /H 1 /CS /G /BPC 8 /F [/A85 /JBIG2Decode] ID ab EI"
+    let data = us_test_plain_pdf(content)
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 2u64
+    assert got[0] == UnsupportedImage.Jbig2
+    assert got[1] == UnsupportedImage.Jpx
+}
+
+test "unsupported image: annotation appearance stream is followed" {
+    let data = us_test_annot_pdf()
+    let got = page_unsupported_images(data.view_of(), 0u64)?
+    assert got.len() == 1u64
+    assert got[0] == UnsupportedImage.Jbig2
+}
