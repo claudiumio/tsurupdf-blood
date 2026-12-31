@@ -122,7 +122,7 @@ fn tabmem_mark(text: str) -> Mark {
     }
 }
 
-fn tabmem_install(mut s: Screen, name: str, bytes: Vec<u8>, pages: u64) {
+fn tabmem_install(mut s: Screen, name: str, move bytes: Vec<u8>, pages: u64) {
     s.adopt_document(name, move bytes, pages, PageLabels.empty())
     s.path = "/docs/${name}".clone()
 }

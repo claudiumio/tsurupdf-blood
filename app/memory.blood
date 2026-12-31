@@ -176,7 +176,7 @@ pub fn Screen.apply_reloaded_tab(
     path: str,
     move data: Vec<u8>,
     pages: u64,
-    labels: PageLabels,
+    move labels: PageLabels,
     move page_sizes: Vec<sumi.PageSize>,
     fingerprint: u64,
 ) -> bool {
@@ -239,5 +239,5 @@ pub fn Screen.finish_tab_reload(mut s: Screen, path: str, move bytes: Vec<u8>) {
     let labels = PageLabels.from_labels(entries)
     let sizes = try { sumi.page_sizes(bytes.view_of())? } catch { _ => Vec.new<sumi.PageSize>() }
     let fingerprint = data_fingerprint(bytes.view_of())
-    let _ = s.apply_reloaded_tab(path, move bytes, pages, labels, move sizes, fingerprint)
+    let _ = s.apply_reloaded_tab(path, move bytes, pages, move labels, move sizes, fingerprint)
 }
