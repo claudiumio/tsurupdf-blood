@@ -242,3 +242,23 @@ pub fn Screen.open_from_os(mut s: Screen, path: str) {
     s.open_file_request = .Some(path.clone())
     s.dirty = true
 }
+
+/// First document choice at launch. An explicit launcher argument wins, then
+/// a Finder/Open With path already queued. On macOS AppKit delivers a cold
+/// launch open event only after the event loop starts, so without either the
+/// app waits one poll before restoring the session or opening the sample.
+pub enum StartupDoc {
+    Open(str)
+    WaitForOs
+    Fallback
+}
+
+pub fn startup_doc(arg: Option<str>, queued: Option<str>, macos: bool) -> StartupDoc {
+    match arg {
+        .Some(path) => StartupDoc.Open(path.clone()),
+        .None => match queued {
+            .Some(path) => StartupDoc.Open(path.clone()),
+            .None => if macos { StartupDoc.WaitForOs } else { StartupDoc.Fallback },
+        },
+    }
+}

@@ -122,7 +122,7 @@ test "tab shortcuts work when ctrl arrives as cmd" {
     assert s.active_at == 2u64
 }
 
-test "long tab names stay on one line with an ellipsis" {
+test "long tab names keep an ellipsis and the .pdf extension on one line" {
     let s = sel_screen()
     s.filename = "so-dono-aes256.pdf".clone()
     s.add_tab()
@@ -131,6 +131,7 @@ test "long tab names stay on one line with an ellipsis" {
     s.add_tab()
     s.filename = "curto.pdf".clone()
     let w = sel_scene(s)
+    let sh = anchor_step(mut w, s)
     let strip = ui.key("window").child("content").child("topbar").child("tab_strip")
     for i in 0..2u64 {
         let chip = strip.index(i)
@@ -144,6 +145,32 @@ test "long tab names stay on one line with an ellipsis" {
         }
         assert label.h <= 20.0
         assert label.x + label.w <= outer.x + outer.w
+        let texts = anchor_run_texts(w, sh, label)
+        assert texts.len() == 1u64
+        assert texts[0u64].contains("…")
+        assert texts[0u64].ends_with(".pdf")
+    }
+    let short_label = strip.index(2u64).child("tab_name")
+    let short_texts = anchor_run_texts(w, sh, anchor_rect(w, short_label))
+    assert short_texts.len() == 1u64 && short_texts[0u64] == "curto.pdf"
+}
+
+test "tab title cut search stays within four probes" {
+    assert tab_keep_max(0u64) == 0u64
+    assert tab_keep_max(2u64) == 0u64
+    assert tab_keep_max(3u64) == 2u64
+    assert tab_keep_max(15u64) == 14u64
+    assert tab_keep_max(31u64) == 14u64
+
+    let max_keep = tab_keep_max(31u64)
+    for limit in 0u64..14u64 {
+        let (best, probes) = loop (search: TabCutSearch = tab_cut_search(max_keep), probes: u64 = 0u64) {
+            let .Some(keep) = search.next() else { break (search.best, probes) }
+            continue(search.record(keep, keep <= limit), probes + 1u64)
+        }
+        let expected = if limit >= TAB_TITLE_KEEP_MIN { limit } else { 0u64 }
+        assert best == expected
+        assert probes <= 4u64
     }
 }
 

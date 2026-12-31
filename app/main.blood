@@ -54,26 +54,38 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
     let _ = sh.set_theme(if screen.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     let session_raw = read_session()
     let arg_path = startup_arg(args.view_of())
-    if arg_path is .Some(path) {
-        if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
-        screen.remember_session()
-    } else if tsuro.native.take_open_path() is .Some(os_path) {
-        if load_doc(mut screen, os_path) is .Some(message) { screen.error = .Some(message) }
-        screen.remember_session()
-    } else if !restore_session_tabs(mut screen, session_raw) {
-        if load_doc(mut screen, DEFAULT_DOC) is .Some(message) { screen.error = .Some(message) }
-        screen.remember_session()
+    let queued_path = match arg_path.clone() {
+        .Some(_) => Option<str>.None,
+        .None => tsuro.native.take_open_path(),
+    }
+    let startup = startup_doc(arg_path, queued_path, std.os.target() is .MacOs)
+    let startup_wait = match startup {
+        StartupDoc.Open(path) => {
+            if load_doc(mut screen, path) is .Some(message) { screen.error = .Some(message) }
+            screen.remember_session()
+            false
+        },
+        StartupDoc.Fallback => {
+            startup_fallback(mut screen, session_raw)
+            false
+        },
+        StartupDoc.WaitForOs => true,
     }
     let scene_w = initial_bounds.w.round()
     let scene_h = initial_bounds.h.round()
     let scene = ui.Scene.new<Msg>(scene_w, scene_h)
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(EV_CAP, empty_event())
-    let _ = loop (last_w: f32 = scene_w, last_h: f32 = scene_h, update_job: Option<std.sys.IoChild> = .None, bounds: WindowBounds = initial_bounds, applied_fullscreen: bool = false) {
+    let _ = loop (last_w: f32 = scene_w, last_h: f32 = scene_h, update_job: Option<std.sys.IoChild> = .None, bounds: WindowBounds = initial_bounds, applied_fullscreen: bool = false, awaiting_startup: bool = startup_wait, startup_polled: bool = false) {
         if screen.take_clipboard_request() is .Some(text) {
             let _ = sh.clipboard_write(text)
         }
         service_open_link(mut screen)
-        service_os_opens(mut screen)
+        let os_opened = service_os_opens(mut screen)
+        let startup_waiting = awaiting_startup && !os_opened
+        if startup_waiting && startup_polled {
+            startup_fallback(mut screen, session_raw)
+        }
+        let next_startup_wait = startup_waiting && !startup_polled
         anchor_picker_at_home(mut screen)
         service_open_requests(mut screen)
         service_save(mut screen)
@@ -134,7 +146,8 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, 
             close_update(mut screen, move job)
             break 0u8
         }
-        continue(vp.w, vp.h, move job, next_bounds, next_fullscreen)
+        let next_startup_polled = if next_startup_wait { true } else { startup_polled }
+        continue(vp.w, vp.h, move job, next_bounds, next_fullscreen, next_startup_wait, next_startup_polled)
     };
     0u8
 }
@@ -193,13 +206,24 @@ fn anchor_picker_at_home(mut s: Screen) needs { std.sys.Env } {
     }
 }
 
+/// Restores the last session, or opens the sample when nothing can be restored.
+fn startup_fallback(mut s: Screen, session_raw: str) needs { std.sys.Fs } {
+    if !restore_session_tabs(mut s, session_raw) {
+        if load_doc(mut s, DEFAULT_DOC) is .Some(message) { s.error = .Some(message) }
+        s.remember_session()
+    }
+}
+
 /// Opens paths handed by the OS (Finder Open With) as new tabs while no modal
 /// waits for an answer; the active document and its marks stay in place.
-fn service_os_opens(mut s: Screen) needs { tsuro.native.Native } {
-    if !s.os_open_ready() { return }
+/// Returns whether a queued path was consumed.
+fn service_os_opens(mut s: Screen) -> bool needs { tsuro.native.Native } {
+    if !s.os_open_ready() { return false }
     if tsuro.native.take_open_path() is .Some(path) {
         s.open_from_os(path)
+        return true
     }
+    false
 }
 
 /// Satisfies picker filesystem requests from the pure Screen state.

@@ -143,6 +143,48 @@ pub fn tab_strip_shift(total: u64, active: u64, available: f32, offset: u64, del
     current + std.num.min(delta.to_u64(), max_start - current)
 }
 
+pub const TAB_TITLE_KEEP_MIN: u64 = 2u64
+pub const TAB_TITLE_KEEP_MAX: u64 = 14u64
+
+/// Most characters a middle-cut tab title keeps besides the ellipsis:
+/// `min(total, 15) - 1`, the same cap the old linear scan used.
+pub fn tab_keep_max(total: u64) -> u64 {
+    if total > TAB_TITLE_KEEP_MAX + 1u64 {
+        TAB_TITLE_KEEP_MAX
+    } else if total > TAB_TITLE_KEEP_MIN {
+        total - 1u64
+    } else {
+        0u64
+    }
+}
+
+/// Binary-search bounds for the longest middle cut that fits after the widest
+/// cut was measured and rejected. `next` yields one candidate count to measure;
+/// `record` narrows the range, so at most four candidates are probed per tab.
+pub struct TabCutSearch {
+    lo: u64
+    hi: u64
+    best: u64
+}
+
+pub fn tab_cut_search(max_keep: u64) -> TabCutSearch {
+    let hi = if max_keep > TAB_TITLE_KEEP_MIN { max_keep - 1u64 } else { 0u64 }
+    TabCutSearch { lo: TAB_TITLE_KEEP_MIN, hi, best: 0u64 }
+}
+
+pub fn TabCutSearch.next(s: TabCutSearch) -> Option<u64> {
+    if s.lo > s.hi { .None } else { .Some((s.lo + s.hi) / 2u64) }
+}
+
+pub fn TabCutSearch.record(s: TabCutSearch, keep: u64, fits: bool) -> TabCutSearch {
+    if fits {
+        TabCutSearch { lo: keep + 1u64, hi: s.hi, best: keep }
+    } else {
+        let hi = if keep > 0u64 { keep - 1u64 } else { 0u64 }
+        TabCutSearch { lo: s.lo, hi, best: s.best }
+    }
+}
+
 fn Screen.strip_available(s: Screen) -> f32 {
     let has_doc = s.pages > 0u64
     let status = find_status(s.find_field.value, s.find_current, s.find_hits.len(), s.lang)
