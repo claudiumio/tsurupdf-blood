@@ -22,7 +22,7 @@ fn unsup_finish(mut out: std.bytes.Bytes, offs: [u64]) -> Vec<u8> {
     out.push_str(" /Root 1 0 R >>\nstartxref\n")
     out.push_u64(xref)
     out.push_str("\n%%EOF\n")
-    out.into_vec()
+    std.mem.replace(mut out, std.bytes.Bytes.new()).into_vec()
 }
 
 fn unsup_test_pdf(content: str, xobjects: str, bodies: [str]) -> Vec<u8> {
