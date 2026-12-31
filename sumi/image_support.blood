@@ -135,12 +135,15 @@ fn us_scan_annots(
     for a in move anns {
         let ap_opt = std.mem.replace(mut a.ap, .None)
         if ap_opt is .Some(app) {
-            if ad_appearance_matrix(app.matrix, app.bbox, a.rect) is .Some(_) {
-                let resources = match app.resources {
-                    .Some(r) => Option.Some(r),
-                    .None => page_resources,
-                }
-                us_scan_stream(app.content.view_of(), data, mut doc, resources, 0u64, mut out)
+            match ad_appearance_matrix(app.matrix, app.bbox, a.rect) {
+                .Some(_) => {
+                    let resources = match app.resources {
+                        .Some(r) => Option.Some(r),
+                        .None => page_resources,
+                    }
+                    us_scan_stream(app.content.view_of(), data, mut doc, resources, 0u64, mut out)
+                },
+                .None => {}
             }
         }
     }
