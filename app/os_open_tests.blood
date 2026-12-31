@@ -120,3 +120,78 @@ test "macOS cold launch waits for a Finder path before opening the sample" {
         _ => assert false,
     }
 }
+
+test "startup argument skips launcher flags and decodes file URLs" {
+    let empty = Vec.new<str>()
+    assert startup_arg(empty.view_of()) is .None
+
+    let only_flags = Vec.new<str>()
+    only_flags.push("--theme=dark".clone())
+    only_flags.push("-psn_0_123".clone())
+    only_flags.push("--".clone())
+    assert startup_arg(only_flags.view_of()) is .None
+
+    let args = Vec.new<str>()
+    args.push("--theme=dark".clone())
+    args.push("/docs/guia.pdf".clone())
+    args.push("/docs/outro.pdf".clone())
+    match startup_arg(args.view_of()) {
+        .Some(path) => assert path == "/docs/guia.pdf",
+        .None => assert false,
+    }
+
+    let after_sep = Vec.new<str>()
+    after_sep.push("--".clone())
+    after_sep.push("--odd name.pdf".clone())
+    match startup_arg(after_sep.view_of()) {
+        .Some(path) => assert path == "--odd name.pdf",
+        .None => assert false,
+    }
+
+    let uri = Vec.new<str>()
+    uri.push("file:///tmp/meu%20guia.pdf".clone())
+    match startup_arg(uri.view_of()) {
+        .Some(path) => assert path == "/tmp/meu guia.pdf",
+        .None => assert false,
+    }
+
+    let local = Vec.new<str>()
+    local.push("file://localhost/tmp/caf%C3%A9.pdf".clone())
+    match startup_arg(local.view_of()) {
+        .Some(path) => assert path == "/tmp/café.pdf",
+        .None => assert false,
+    }
+
+    let win = Vec.new<str>()
+    win.push("C:\\Users\\ana\\guia.pdf".clone())
+    match startup_arg(win.view_of()) {
+        .Some(path) => assert path == "C:\\Users\\ana\\guia.pdf",
+        .None => assert false,
+    }
+}
+
+test "PDF passed as launch argument becomes the loaded document" {
+    provide { std.sys.Host } {
+        let args = Vec.new<str>()
+        args.push("--theme=dark".clone())
+        args.push("samples/sumario-folio.pdf".clone())
+        let arg = startup_arg(args.view_of())
+        let s = bare_screen()
+        match startup_doc(arg, .None, false) {
+            StartupDoc.Open(path) => {
+                match load_doc(mut s, path) {
+                    .None => (),
+                    .Some(_) => assert false,
+                }
+            },
+            _ => assert false,
+        }
+        assert s.path == "samples/sumario-folio.pdf"
+        assert s.filename == "sumario-folio.pdf"
+        assert s.pages > 0u64
+        match s.take_title_request() {
+            .Some(title) => assert title == "sumario-folio.pdf — TsuruPDF",
+            .None => assert false,
+        }
+    }
+}
