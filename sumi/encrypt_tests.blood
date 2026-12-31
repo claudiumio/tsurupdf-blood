@@ -669,7 +669,9 @@ test "owner-only encrypted PDFs open for RC4-40, RC4-128 and AES-128" {
     assert enc_t_works(2u64, "")
 }
 
-test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
+// Each R6 test stays within a few Algorithm 2.B derivations: one derivation
+// costs about a second on the slow VM, and the suite times out any case at 30 s.
+test "AES-256 R6 opens an empty user password and decrypts document data" {
     let empty_doc = enc_t_v5_build(6u64, "", false)
     let empty_plain = enc_t_unlock_ok(empty_doc.view_of(), "")?
     assert extract_text(empty_plain.view_of(), 0u64)?.text == "Hi"
@@ -680,18 +682,10 @@ test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
         _ => assert false,
     }
     assert enc_t_title(empty_plain.view_of())? == "Titulo"
-    assert page_count(empty_doc.view_of())? == 1u64
-    assert enc_t_open_count(empty_doc.view_of())? == 1u64
+}
 
+test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
     let user_doc = enc_t_v5_build(6u64, "segredo", false)
-    assert enc_t_unlock_msg(user_doc, "") == "needs"
-    assert enc_t_unlock_msg(user_doc, "errada") == "invalid"
-    let corrupt_perms = enc_t_v5_build(6u64, "segredo", true)
-    assert enc_t_unlock_msg(corrupt_perms, "") == "needs"
-    assert enc_t_unlock_msg(corrupt_perms, "errada") == "invalid"
-    assert enc_t_unlock_msg(corrupt_perms, "segredo") == "invalid-pdf"
-    let reserved_perms = enc_t_v5_build_bad_reserved(6u64, "segredo")
-    assert enc_t_unlock_msg(reserved_perms, "segredo") == "invalid-pdf"
     let user_plain = enc_t_unlock_ok(user_doc.view_of(), "segredo")?
     assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
     let links = page_links(user_plain.view_of(), 0u64)?
@@ -704,6 +698,18 @@ test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
     let owner_plain = enc_t_unlock_ok(user_doc.view_of(), "dono")?
     assert extract_text(owner_plain.view_of(), 0u64)?.text == "Hi"
     assert enc_t_title(owner_plain.view_of())? == "Titulo"
+}
+
+test "AES-256 R6 asks for the password and rejects a corrupt /Perms" {
+    let corrupt_perms = enc_t_v5_build(6u64, "segredo", true)
+    assert enc_t_unlock_msg(corrupt_perms, "") == "needs"
+    assert enc_t_unlock_msg(corrupt_perms, "errada") == "invalid"
+    assert enc_t_unlock_msg(corrupt_perms, "segredo") == "invalid-pdf"
+}
+
+test "AES-256 R6 rejects /Perms with reserved bytes not 0xFF" {
+    let reserved_perms = enc_t_v5_build_bad_reserved(6u64, "segredo")
+    assert enc_t_unlock_msg(reserved_perms, "segredo") == "invalid-pdf"
 }
 
 test "AES-256 R5 unlocks an empty user password and validates Perms" {

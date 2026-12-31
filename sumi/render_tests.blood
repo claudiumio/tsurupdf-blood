@@ -807,7 +807,8 @@ test "small paints under a clip do not cost a page each" {
 }
 
 // Painting each clip path into its own page-sized layer took several seconds
-// here; the mask now only visits the pixels the path covers.
+// here; the mask now only visits the pixels the path covers. The cost is
+// asserted in pixels visited instead of elapsed time.
 test "many small clips do not cost a page layer each" {
     let content = std.bytes.Bytes.new()
     for i in 0..600u64 {
@@ -821,11 +822,26 @@ test "many small clips do not cost a page layer each" {
     objs.push(tpdf_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2000 2000] /Resources << >> /Contents 4 0 R >>"))
     objs.push(tpdf_stream_obj("", content.view_of()))
     let data = tpdf_bytes(objs)
-    let started = std.perf.now_ns()
     let c = render_page(data.view_of(), 0u64, 1.0)?
-    assert std.perf.now_ns() - started < 4_000_000_000u64
     assert rp_pixel(c, 11u64, 1999u64).r == 0u8
     assert rp_pixel(c, 13u64, 1999u64).r == 255u8
+
+    let page = Canvas.new(2000u64, 2000u64, Rgba.rgb(255u8, 255u8, 255u8))
+    let empty = Vec.new<u8>()
+    let work = Vec.filled(1u64, 0u64)
+    for i in 0..600u64 {
+        let bottom = 2000.0f32 - 3.0f32 * i.to_f32()
+        let path = Path.new()
+        path.move_to(Pt { x: 10.0f32, y: bottom - 2.0f32 })
+        path.line_to(Pt { x: 12.0f32, y: bottom - 2.0f32 })
+        path.line_to(Pt { x: 12.0f32, y: bottom })
+        path.line_to(Pt { x: 10.0f32, y: bottom })
+        path.close()
+        let (_mask, visits) = clip_mask(page, path, .NonZero, empty.view_of())
+        work[0u64] = work[0u64] + visits
+    }
+    // A page-sized layer per clip would visit 2000 * 2000 pixels 600 times.
+    assert work[0u64] > 0u64 && work[0u64] <= 600u64 * 64u64
 }
 
 test "images too large to cache their taps still average every covered pixel" {
