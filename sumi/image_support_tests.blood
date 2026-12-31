@@ -116,13 +116,13 @@ fn us_test_annot_pdf() -> Vec<u8> {
     offs.push(out.len())
     out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
     offs.push(out.len())
-    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [6 0 R] >>\nendobj\n")
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [5 0 R] >>\nendobj\n")
     offs.push(out.len())
-    out.push_str("5 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode /Length 2 >>\nstream\nab\nendstream\nendobj\n")
+    out.push_str("4 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode /Length 2 >>\nstream\nab\nendstream\nendobj\n")
     offs.push(out.len())
-    out.push_str("6 0 obj\n<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] /AP << /N 7 0 R >> >>\nendobj\n")
+    out.push_str("5 0 obj\n<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] /AP << /N 6 0 R >> >>\nendobj\n")
     offs.push(out.len())
-    out.push_str("7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Resources << /XObject << /Im1 5 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n")
+    out.push_str("6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 5 5] /Resources << /XObject << /Im1 4 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream\nendobj\n")
     us_test_finish(mut out, offs)
 }
 
