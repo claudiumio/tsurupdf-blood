@@ -2162,18 +2162,29 @@ fn tab_middle_cut(name: str, head: u64, tail: u64, total: u64) -> str {
 }
 
 /// Fits a tab name on one line of `max_w` points, cutting the middle so the
-/// extension and any numbering at the end stay readable.
+/// extension and any numbering at the end stay readable. Measures the full
+/// name, the widest cut and at most four binary-search cuts, then falls back
+/// to prefix elision only when not even the narrowest middle cut fits.
 fn tab_title<Msg>(mut v: ui.View<Msg>, name: str, font: ui.Font, max_w: f32) -> str {
+    if name.is_empty() || max_w <= 0.0 { return "".clone() }
     if v.measure_text(name, font) <= max_w { return name.clone() }
     let total = 0u64
     for _ in name.chars() { total = total + 1u64 }
-    let keep = std.num.min(total, 15u64)
-    for _ in 0..14u64 {
-        if keep <= 2u64 { break }
-        keep = keep - 1u64
-        let tail = keep / 2u64
-        let candidate = tab_middle_cut(name, keep - tail, tail, total)
-        if v.measure_text(candidate, font) <= max_w { return candidate }
+    let max_keep = tab_keep_max(total)
+    if max_keep >= TAB_TITLE_KEEP_MIN {
+        let top_tail = max_keep / 2u64
+        let top = tab_middle_cut(name, max_keep - top_tail, top_tail, total)
+        if v.measure_text(top, font) <= max_w { return top }
+        let best = loop (search: TabCutSearch = tab_cut_search(max_keep)) {
+            let .Some(keep) = search.next() else { break search.best }
+            let cut_tail = keep / 2u64
+            let candidate = tab_middle_cut(name, keep - cut_tail, cut_tail, total)
+            continue(search.record(keep, v.measure_text(candidate, font) <= max_w))
+        }
+        if best >= TAB_TITLE_KEEP_MIN {
+            let best_tail = best / 2u64
+            return tab_middle_cut(name, best - best_tail, best_tail, total)
+        }
     }
     elide_text(mut v, name, font, max_w)
 }
