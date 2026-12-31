@@ -258,11 +258,14 @@ fn paint_path(
 const PDF_TRANSPARENT: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
 
 // Coverage mask for the intersection of the current clip and path.
-fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> {
+// Returns the mask and how many pixels were visited to build it.
+fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> (Vec<u8>, u64) {
     let width = canvas.width
     let out = Vec.filled(width * canvas.height, 0u8)
     let subs = flatten(path, FLATTEN_TOLERANCE)
+    let work = Vec.filled(1u64, 0u64)
     coverage_rows(width, canvas.height, subs, rule, |y: u64, left: u64, row: [f32]| -> () {
+        work[0u64] = work[0u64] + row.len()
         for x in 0..row.len() {
             let a = (row[x].clamp(0.0, 1.0) * 255.0).round().to_u8()
             let i = y * width + left + x
@@ -273,7 +276,7 @@ fn clip_mask(canvas: Canvas, path: Path, rule: FillRule, prev: [u8]) -> Vec<u8> 
             }
         }
     })
-    out
+    (out, work[0u64])
 }
 
 fn composite(mut canvas: Canvas, layer: Canvas, clip: [u8]) {
@@ -502,7 +505,8 @@ fn build_soft_mask(
                 bpath.line_to(dev(eff, b.x + b.w, b.y + b.h))
                 bpath.line_to(dev(eff, b.x, b.y + b.h))
                 bpath.close()
-                mask_clip = clip_mask(mask_canvas, bpath, .NonZero, empty.view_of())
+                let (built_clip, _visits) = clip_mask(mask_canvas, bpath, .NonZero, empty.view_of())
+                mask_clip = built_clip
             }
             run_stream(
                 decoded.view_of(), mut mask_canvas, inner_gs, page_matrix,
@@ -3056,7 +3060,7 @@ fn run_stream(
                     }
                 } else if op == "W" || op == "W*" {
                     let rule: FillRule = if op == "W*" { .EvenOdd } else { .NonZero }
-                    let next_clip = clip_mask(canvas, path, rule, clip.view_of())
+                    let (next_clip, _visits) = clip_mask(canvas, path, rule, clip.view_of())
                     clip = next_clip
                 } else if op == "f" || op == "F" || op == "f*" || op == "S" || op == "s"
                     || op == "B" || op == "B*" || op == "b" || op == "b*" {
@@ -3131,7 +3135,7 @@ fn run_stream(
                     text_clip = Path.new()
                 } else if op == "ET" {
                     if !text_clip.is_empty() {
-                        let next_clip = clip_mask(canvas, text_clip, .NonZero, clip.view_of())
+                        let (next_clip, _visits) = clip_mask(canvas, text_clip, .NonZero, clip.view_of())
                         clip = next_clip
                         text_clip = Path.new()
                     }
@@ -3279,7 +3283,8 @@ fn run_stream(
                                             bpath.line_to(dev(eff, b.x + b.w, b.y + b.h))
                                             bpath.line_to(dev(eff, b.x, b.y + b.h))
                                             bpath.close()
-                                            form_clip = clip_mask(canvas, bpath, .NonZero, clip.view_of())
+                                            let (built_form_clip, _visits) = clip_mask(canvas, bpath, .NonZero, clip.view_of())
+                                            form_clip = built_form_clip
                                         }
                                         if grouped {
                                             let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
