@@ -359,7 +359,7 @@ fn ad_rect_clip_mask(canvas: Canvas, page_matrix: Matrix, r: Rect, opacity: f32)
         path.close()
     }
     let empty = Vec.new<u8>()
-    let mask = clip_mask(canvas, path, .NonZero, empty.view_of())
+    let (mask, _visits) = clip_mask(canvas, path, .NonZero, empty.view_of())
     let alpha = opacity.clamp(0.0, 1.0)
     let out = Vec.new<u8>()
     for i in 0..mask.len() {
