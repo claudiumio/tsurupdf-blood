@@ -2271,7 +2271,7 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
         .None => if password.len() == 0u64 { fail .NeedsPassword } else { fail .InvalidPassword },
     }
     if info_val.r >= 5u64 && !enc_v5_perms_ok(key_bytes.view_of(), info_val) {
-        fail .InvalidPassword
+        fail .Invalid { error: .BadDecompress { msg: "AES-256: invalid /Perms" } }
     }
     let root_pair: Option<(u32, u16)> = match sc.root_node {
         .Some(rn) => enc_ref_pair(sc.tr_arena, rn),
