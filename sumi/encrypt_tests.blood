@@ -623,6 +623,10 @@ test "AES-256 R6 unlocks user and owner passwords and decrypts document data" {
     let user_doc = enc_t_v5_build(6u64, "segredo", false)
     assert enc_t_unlock_msg(user_doc, "") == "needs"
     assert enc_t_unlock_msg(user_doc, "errada") == "invalid"
+    let corrupt_perms = enc_t_v5_build(6u64, "segredo", true)
+    assert enc_t_unlock_msg(corrupt_perms, "") == "needs"
+    assert enc_t_unlock_msg(corrupt_perms, "errada") == "invalid"
+    assert enc_t_unlock_msg(corrupt_perms, "segredo") == "invalid-pdf"
     let user_plain = enc_t_unlock_ok(user_doc.view_of(), "segredo")?
     assert extract_text(user_plain.view_of(), 0u64)?.text == "Hi"
     let links = page_links(user_plain.view_of(), 0u64)?
@@ -645,7 +649,7 @@ test "AES-256 R5 unlocks an empty user password and validates Perms" {
     assert page_count(doc.view_of())? == 1u64
     assert enc_t_open_count(doc.view_of())? == 1u64
     let wrong_perms = enc_t_v5_build(5u64, "", true)
-    assert enc_t_unlock_msg(wrong_perms, "") == "invalid"
+    assert enc_t_unlock_msg(wrong_perms, "") == "invalid-pdf"
 
     let user_doc = enc_t_v5_build(5u64, "segredo", false)
     assert enc_t_unlock_msg(user_doc, "") == "needs"
