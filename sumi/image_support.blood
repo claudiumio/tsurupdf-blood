@@ -1,0 +1,174 @@
+namespace sumi
+
+// Per-page report of images the renderer skips because their /Filter chain
+// uses JBIG2Decode (ISO 32000-1 7.4.8) or JPXDecode (7.4.9). Only images the
+// page actually paints are reported: image XObjects reached by Do from page
+// content, nested Form XObjects, inline images, and annotation appearance
+// streams, matching run_stream's traversal and depth limit.
+
+@derive(Copy, Eq)
+pub enum UnsupportedImage {
+    Jbig2,
+    Jpx,
+}
+
+fn us_span_kind(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> Option<UnsupportedImage> {
+    let pool = doc.arena.pool()
+    let objstm = doc.objstm_pool.view_of()
+    if pdf.span_eq(data, pool, objstm, sp, "JBIG2Decode") { return .Some(UnsupportedImage.Jbig2) }
+    if pdf.span_eq(data, pool, objstm, sp, "JPXDecode") { return .Some(UnsupportedImage.Jpx) }
+    .None
+}
+
+fn us_dict_filter(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<UnsupportedImage> fails { pdf.Error } {
+    let fid_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Filter")
+    let .Some(fid0) = fid_opt else { return .None }
+    let fid = pdf.resolve_obj(data, mut doc, fid0)?
+    match pdf.arena_get(doc.arena, fid) {
+        .Name(sp) => us_span_kind(data, doc, sp),
+        .Array { start, len } => {
+            let s = start.to_u64()
+            let n = len.to_u64()
+            let total = doc.arena.items().len()
+            if s > total || n > total - s { return .None }
+            for i in 0..n {
+                let item = doc.arena.items()[s + i]
+                let irid = pdf.resolve_obj(data, mut doc, item)?
+                match pdf.arena_get(doc.arena, irid) {
+                    .Name(sp) => {
+                        let kind_opt = us_span_kind(data, doc, sp)
+                        if kind_opt is .Some(kind) { return .Some(kind) }
+                    },
+                    _ => {}
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn us_inline_kind(entries: [(Token, Token)]) -> Option<UnsupportedImage> {
+    for name in inline_filter_names(entries) {
+        if name == "JBIG2Decode" { return .Some(UnsupportedImage.Jbig2) }
+        if name == "JPXDecode" { return .Some(UnsupportedImage.Jpx) }
+    }
+    .None
+}
+
+fn us_note(mut out: Vec<UnsupportedImage>, kind: UnsupportedImage) {
+    for k in out {
+        if k == kind { return }
+    }
+    out.push(kind)
+}
+
+fn us_scan_xobject(
+    data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: str,
+    depth: u64, mut out: Vec<UnsupportedImage>,
+) fails { pdf.Error } {
+    // Same Do limit as run_stream: at depth 8 the decoder ignores Do entirely.
+    if depth >= MAX_FORM_DEPTH { return }
+    let xref = xobject_ref(data, mut doc, resources, name)?
+    let .Some(xref_id) = xref else { return }
+    let sid = pdf.resolve_obj(data, mut doc, xref_id)?
+    match pdf.arena_get(doc.arena, sid) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let sub = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Subtype")
+            let .Some(sub_id) = sub else { return }
+            if pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), sub_id, "Image") {
+                let kind_opt: Option<UnsupportedImage> = try { us_dict_filter(data, mut doc, dict)? } catch {
+                    _ => Option<UnsupportedImage>.None
+                }
+                if kind_opt is .Some(kind) { us_note(mut out, kind) }
+                return
+            }
+            if !pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), sub_id, "Form") { return }
+            let fres: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources") {
+                .Some(r) => Option.Some(r),
+                .None => resources,
+            }
+            let raw = data[data_start..(data_start + data_len)]
+            let decoded_opt: Option<Vec<u8>> = try { Option.Some(decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?) } catch {
+                _ => Option<Vec<u8>>.None
+            }
+            let .Some(decoded) = decoded_opt else { return }
+            us_scan_stream(decoded.view_of(), data, mut doc, fres, depth + 1u64, mut out)
+        },
+        _ => {}
+    }
+}
+
+fn us_scan_stream(
+    stream: [u8], data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>,
+    depth: u64, mut out: Vec<UnsupportedImage>,
+) {
+    let toks = parse_tokens(stream)
+    let name = ""
+    for tok in move toks {
+        match tok {
+            .Name(s) => { name = s }
+            .InlineImage(img) => {
+                let kind_opt = us_inline_kind(img.entries.view_of())
+                if kind_opt is .Some(kind) { us_note(mut out, kind) }
+                name = ""
+            },
+            .Op(op) => {
+                if op == "Do" && !name.is_empty() {
+                    let _ = try {
+                        us_scan_xobject(data, mut doc, resources, name, depth, mut out)?
+                        true
+                    } catch { _ => false }
+                }
+                name = ""
+            },
+            _ => {}
+        }
+    }
+}
+
+fn us_scan_annots(
+    data: [u8], mut doc: pdf.Doc, page_index: u64, page_resources: Option<pdf.ObjId>,
+    mut out: Vec<UnsupportedImage>,
+) {
+    let anns = try { an_page_annotations(data, mut doc, page_index)? } catch { _ => Vec.new<Annotation>() }
+    for a in move anns {
+        let ap_opt = std.mem.replace(mut a.ap, .None)
+        if ap_opt is .Some(app) {
+            if ad_appearance_matrix(app.matrix, app.bbox, a.rect) is .Some(_) {
+                let resources = match app.resources {
+                    .Some(r) => Option.Some(r),
+                    .None => page_resources,
+                }
+                us_scan_stream(app.content.view_of(), data, mut doc, resources, 0u64, mut out)
+            }
+        }
+    }
+}
+
+fn us_order(seen: Vec<UnsupportedImage>) -> Vec<UnsupportedImage> {
+    let out = Vec.new<UnsupportedImage>()
+    let has_jbig2 = false
+    let has_jpx = false
+    for k in seen {
+        if k == UnsupportedImage.Jbig2 { has_jbig2 = true }
+        if k == UnsupportedImage.Jpx { has_jpx = true }
+    }
+    if has_jbig2 { out.push(UnsupportedImage.Jbig2) }
+    if has_jpx { out.push(UnsupportedImage.Jpx) }
+    out
+}
+
+/// Images the page paints in formats the renderer cannot decode yet, one entry
+/// per distinct format in fixed order (Jbig2, then Jpx). Empty when none.
+pub fn page_unsupported_images(data: [u8], page_index: u64) -> Vec<UnsupportedImage> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let page = find_page(data, mut doc, page_index)?
+    let pid = pdf.get_obj(data, mut doc, page.obj_num)?
+    let content = std.bytes.Bytes.new()
+    append_contents(data, mut doc, pid, mut content)?
+    let out = Vec.new<UnsupportedImage>()
+    us_scan_stream(content.view_of(), data, mut doc, page.inh_resources, 0u64, mut out)
+    us_scan_annots(data, mut doc, page_index, page.inh_resources, mut out)
+    us_order(out)
+}
