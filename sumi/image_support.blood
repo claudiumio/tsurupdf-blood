@@ -1,0 +1,143 @@
+namespace sumi
+
+// Per-page report of images the renderer skips because their stream filter
+// is not decoded yet: JBIG2Decode (ISO 32000-1 7.4.8) and JPXDecode (7.4.9).
+// stream.blood returns empty samples for these filters and render.blood's
+// load_image drops the image; this scan follows the same page content,
+// Form XObjects and inline images so app/ can warn after rendering.
+
+@derive(Copy, Eq)
+pub enum UnsupportedImageFormat {
+    Jbig2
+    Jpx
+}
+
+/// Image formats used by images drawn on page_index that render_page skips.
+/// Empty when every image on the page is supported or the page draws no image.
+/// No duplicates; order is first draw.
+pub fn page_unsupported_images(data: [u8], page_index: u64) -> Vec<UnsupportedImageFormat> fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let page = find_page(data, mut doc, page_index)?
+    let pid = pdf.get_obj(data, mut doc, page.obj_num)?
+    let content = std.bytes.Bytes.new()
+    append_contents(data, mut doc, pid, mut content)?
+    let out = Vec.new<UnsupportedImageFormat>()
+    unsup_scan_stream(content.view_of(), data, mut doc, page.inh_resources, mut out, 0u64)?
+    out
+}
+
+fn unsup_push(mut out: Vec<UnsupportedImageFormat>, kind: UnsupportedImageFormat) {
+    let seen = false
+    for i in 0..out.len() {
+        if out[i] == kind { seen = true }
+    }
+    if !seen { out.push(kind) }
+}
+
+fn unsup_filter_kind(name: str) -> Option<UnsupportedImageFormat> {
+    if name == "JBIG2Decode" || name == "JPXDecode" {
+        let kind: UnsupportedImageFormat = if name == "JBIG2Decode" { .Jbig2 } else { .Jpx }
+        return .Some(kind)
+    }
+    .None
+}
+
+fn unsup_span_kind(data: [u8], doc: pdf.Doc, sp: pdf.ByteSpan) -> Option<UnsupportedImageFormat> {
+    let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    unsup_filter_kind(name)
+}
+
+fn unsup_dict_filter_kind(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<UnsupportedImageFormat> fails { pdf.Error } {
+    let fid_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Filter")
+    let .Some(fid0) = fid_opt else { return .None }
+    let fid = pdf.resolve_obj(data, mut doc, fid0)?
+    match pdf.arena_get(doc.arena, fid) {
+        .Name(sp) => unsup_span_kind(data, doc, sp),
+        .Array { start, len } => {
+            for i in 0..len.to_u64() {
+                let item = doc.arena.items()[start.to_u64() + i]
+                let irid = pdf.resolve_obj(data, mut doc, item)?
+                match pdf.arena_get(doc.arena, irid) {
+                    .Name(sp) => {
+                        let k = unsup_span_kind(data, doc, sp)
+                        if k is .Some(kind) { return .Some(kind) }
+                    },
+                    _ => {}
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn unsup_scan_xobject(
+    data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>, name: str,
+    mut out: Vec<UnsupportedImageFormat>, depth: u64,
+) fails { pdf.Error } {
+    let xref_opt = xobject_ref(data, mut doc, resources, name)?
+    if xref_opt is .Some(xref) {
+        unsup_scan_object(data, mut doc, xref, resources, mut out, depth)?
+    }
+}
+
+fn unsup_scan_object(
+    data: [u8], mut doc: pdf.Doc, xref: pdf.ObjId, resources: Option<pdf.ObjId>,
+    mut out: Vec<UnsupportedImageFormat>, depth: u64,
+) fails { pdf.Error } {
+    let sid = pdf.resolve_obj(data, mut doc, xref)?
+    match pdf.arena_get(doc.arena, sid) {
+        .Stream { dict, data_src: .Main, data_start, data_len } => {
+            let sub_opt = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Subtype")
+            let is_image = match sub_opt {
+                .Some(id) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), id, "Image"),
+                .None => false,
+            }
+            let is_form = match sub_opt {
+                .Some(id) => pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), id, "Form"),
+                .None => false,
+            }
+            if is_image {
+                let kind_opt = unsup_dict_filter_kind(data, mut doc, dict)?
+                if kind_opt is .Some(kind) { unsup_push(mut out, kind) }
+            } else if is_form && depth < MAX_FORM_DEPTH {
+                let fres: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, "Resources") {
+                    .Some(r) => Option.Some(r),
+                    .None => resources,
+                }
+                let raw = data[data_start..(data_start + data_len)]
+                let decoded = decode_stream(data, mut doc, dict, raw, pdf.MAX_STREAM_DECODE)?
+                unsup_scan_stream(decoded.view_of(), data, mut doc, fres, mut out, depth + 1u64)?
+            }
+        },
+        _ => {}
+    }
+}
+
+fn unsup_scan_stream(
+    stream: [u8], data: [u8], mut doc: pdf.Doc, resources: Option<pdf.ObjId>,
+    mut out: Vec<UnsupportedImageFormat>, depth: u64,
+) fails { pdf.Error } {
+    let toks = parse_tokens(stream)
+    let name = ""
+    for tok in move toks {
+        match tok {
+            .Name(s) => { name = s },
+            .Op(op) => {
+                if op == "Do" {
+                    unsup_scan_xobject(data, mut doc, resources, name, mut out, depth)?
+                }
+                name = ""
+            },
+            .InlineImage(img) => {
+                name = ""
+                let filters = inline_filter_names(img.entries.view_of())
+                for i in 0..filters.len() {
+                    let kind_opt = unsup_filter_kind(filters[i].clone())
+                    if kind_opt is .Some(kind) { unsup_push(mut out, kind) }
+                }
+            },
+            _ => {}
+        }
+    }
+}

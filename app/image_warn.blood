@@ -1,0 +1,120 @@
+namespace tsuro
+
+// Status-bar warning when the active page draws images the renderer skips:
+// JBIG2Decode and JPXDecode (ISO 32000-1 7.4.8 / 7.4.9). The engine call
+// parses the whole document, so the main loop stores one result per page of
+// the open document and never runs on frames or while the tab has no bytes.
+
+pub struct ImageWarnPage {
+    page: u64
+    formats: Vec<sumi.UnsupportedImageFormat>
+}
+
+pub struct ImageWarnCache {
+    valid: bool
+    path: str
+    filename: str
+    pages: u64
+    data_len: u64
+    entries: Vec<ImageWarnPage>
+}
+
+pub fn empty_image_warn() -> ImageWarnCache {
+    ImageWarnCache {
+        valid: false,
+        path: "",
+        filename: "",
+        pages: 0u64,
+        data_len: 0u64,
+        entries: Vec.new<ImageWarnPage>(),
+    }
+}
+
+/// Localized status-bar message naming the unsupported image formats on the
+/// page, or None when every image is supported.
+pub fn unsupported_image_note(formats: Vec<sumi.UnsupportedImageFormat>, lang: Lang) -> Option<str> {
+    let jbig2 = false
+    let jpx = false
+    for i in 0..formats.len() {
+        let f = formats[i]
+        if f is sumi.UnsupportedImageFormat.Jbig2 { jbig2 = true }
+        if f is sumi.UnsupportedImageFormat.Jpx { jpx = true }
+    }
+    if !jbig2 && !jpx { return .None }
+    if jbig2 && jpx {
+        return .Some(lang.pick(
+            "Esta página tem imagens JBIG2 e JPEG 2000 que o TsuruPDF ainda não exibe.",
+            "This page has JBIG2 and JPEG 2000 images that TsuruPDF cannot show yet.",
+        ))
+    }
+    if jbig2 {
+        return .Some(lang.pick(
+            "Esta página tem uma imagem JBIG2 que o TsuruPDF ainda não exibe.",
+            "This page has a JBIG2 image that TsuruPDF cannot show yet.",
+        ))
+    }
+    .Some(lang.pick(
+        "Esta página tem uma imagem JPEG 2000 que o TsuruPDF ainda não exibe.",
+        "This page has a JPEG 2000 image that TsuruPDF cannot show yet.",
+    ))
+}
+
+fn image_warn_same_doc(s: Screen) -> bool {
+    if !s.image_warn.valid { return false }
+    if s.image_warn.path != s.path { return false }
+    if s.image_warn.filename != s.filename { return false }
+    if s.image_warn.pages != s.pages { return false }
+    if s.image_warn.data_len != s.data.len() { return false }
+    true
+}
+
+/// Page index the active document should be scanned for, or None while the
+/// tab has no bytes in memory (released by the tab memory policy) or no page.
+pub fn Screen.image_warn_target(s: Screen) -> Option<u64> {
+    if s.pages == 0u64 || s.data.is_empty() { return .None }
+    let page = s.page.index().to_u64()
+    if page >= s.pages { return .None }
+    .Some(page)
+}
+
+/// True once the active document and page already have a cached scan result.
+pub fn Screen.image_warn_cached(s: Screen, page: u64) -> bool {
+    if !image_warn_same_doc(s) { return false }
+    for i in 0..s.image_warn.entries.len() {
+        if s.image_warn.entries[i].page == page { return true }
+    }
+    false
+}
+
+/// Stores the engine scan for one page of the active document.
+pub fn Screen.finish_image_warn(mut s: Screen, page: u64, move formats: Vec<sumi.UnsupportedImageFormat>) {
+    if !image_warn_same_doc(s) {
+        s.image_warn = empty_image_warn()
+        s.image_warn.valid = true
+        s.image_warn.path = s.path.clone()
+        s.image_warn.filename = s.filename.clone()
+        s.image_warn.pages = s.pages
+        s.image_warn.data_len = s.data.len()
+    }
+    s.image_warn.entries.push(ImageWarnPage { page, formats })
+    s.dirty = true
+}
+
+/// Clears the per-page scan cache when the active tab holds no bytes.
+pub fn Screen.clear_image_warn(mut s: Screen) {
+    let had = s.image_warn.valid || s.image_warn.entries.len() > 0u64
+    s.image_warn = empty_image_warn()
+    if had { s.dirty = true }
+}
+
+/// Status-bar warning for the active page, re-localized from the cached scan.
+pub fn Screen.image_warn_text(s: Screen) -> Option<str> {
+    if s.pages == 0u64 || s.data.is_empty() || !image_warn_same_doc(s) { return .None }
+    let page = s.page.index().to_u64()
+    for i in 0..s.image_warn.entries.len() {
+        if s.image_warn.entries[i].page == page {
+            return unsupported_image_note(s.image_warn.entries[i].formats, s.lang)
+        }
+    }
+    .None
+}

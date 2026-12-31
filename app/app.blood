@@ -330,6 +330,7 @@ pub struct Screen {
     save_request: Option<str>
     export_request: Option<str>
     status_note: Option<str>
+    image_warn: ImageWarnCache
     recents: Vec<str>
     recents_request: Option<str>
     title_request: Option<str>
@@ -491,6 +492,7 @@ pub fn Screen.new(
         save_request: .None,
         export_request: .None,
         status_note: .None,
+        image_warn: empty_image_warn(),
         recents: Vec.new<str>(),
         recents_request: .None,
         title_request: .None,
@@ -4168,6 +4170,10 @@ pub fn strip_pdf_suffix(name: str) -> str {
 
 fn status_marks_text(s: Screen) -> str {
     if s.status_note is .Some(note) { return note.clone() }
+    match s.image_warn_text() {
+        .Some(note) => return note,
+        .None => (),
+    }
     let text = s.selected_text()
     if !text.is_empty() {
         let n = 0u64
