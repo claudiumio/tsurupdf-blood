@@ -1,0 +1,159 @@
+namespace tsuro
+
+fn iwarn_add_obj(mut out: std.bytes.Bytes, mut offs: Vec<u64>, body: str) {
+    offs.push(out.len())
+    out.push_str(body)
+}
+
+fn iwarn_finish(mut out: std.bytes.Bytes, offs: [u64]) -> Vec<u8> {
+    let xref = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offs.len())
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 1..offs.len() {
+        let s = "${offs[i]}"
+        let pad = 10u64 - s.len()
+        for _ in 0..pad { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offs.len())
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref)
+    out.push_str("\n%%EOF\n")
+    std.mem.replace(mut out, std.bytes.Bytes.new()).into_vec()
+}
+
+fn iwarn_pdf(content: str, xobjects: str, bodies: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    iwarn_add_obj(mut out, mut offs, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    let res = if xobjects.len() > 0u64 {
+        "/Resources << /XObject << ${xobjects} >> >>"
+    } else {
+        "/Resources << >>"
+    }
+    iwarn_add_obj(mut out, mut offs, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] ${res} /Contents 4 0 R >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "4 0 obj\n<< /Length ${content.len()} >>\nstream\n${content}\nendstream\nendobj\n")
+    for b in bodies {
+        iwarn_add_obj(mut out, mut offs, b.clone())
+    }
+    iwarn_finish(mut out, offs.view_of())
+}
+
+fn iwarn_jbig2_pdf() -> Vec<u8> {
+    let content = "q /Im1 Do Q"
+    let img = "5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode >>\nstream\n0000\nendstream\nendobj\n"
+    iwarn_pdf(content, "/Im1 5 0 R", [img])
+}
+
+fn iwarn_both_pdf() -> Vec<u8> {
+    let content = "/ImA Do /ImB Do"
+    let jbig2 = "5 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode >>\nstream\n0000\nendstream\nendobj\n"
+    let jpx = "6 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode >>\nstream\n0000\nendstream\nendobj\n"
+    iwarn_pdf(content, "/ImA 5 0 R /ImB 6 0 R", [jbig2, jpx])
+}
+
+fn iwarn_two_page_pdf() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let offs = Vec.new<u64>()
+    offs.push(0u64)
+    let c1 = "q /Im1 Do Q"
+    let c2 = "0 0 10 10 re f"
+    iwarn_add_obj(mut out, mut offs, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /Im1 7 0 R >> >> /Contents 5 0 R >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 6 0 R >>\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "5 0 obj\n<< /Length ${c1.len()} >>\nstream\n${c1}\nendstream\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "6 0 obj\n<< /Length ${c2.len()} >>\nstream\n${c2}\nendstream\nendobj\n")
+    iwarn_add_obj(mut out, mut offs, "7 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode >>\nstream\n0000\nendstream\nendobj\n")
+    iwarn_finish(mut out, offs.view_of())
+}
+
+test "unsupported image warning names JBIG2 and JPEG 2000 in both languages" {
+    let empty = Vec.new<sumi.UnsupportedImageFormat>()
+    assert unsupported_image_note(empty, Lang.Pt) is .None
+    let jbig2 = Vec.new<sumi.UnsupportedImageFormat>()
+    jbig2.push(sumi.UnsupportedImageFormat.Jbig2)
+    match unsupported_image_note(jbig2, Lang.Pt) {
+        .Some(text) => assert text.contains("JBIG2") && text.contains("ainda não exibe"),
+        .None => assert false,
+    }
+    let both = Vec.new<sumi.UnsupportedImageFormat>()
+    both.push(sumi.UnsupportedImageFormat.Jbig2)
+    both.push(sumi.UnsupportedImageFormat.Jpx)
+    match unsupported_image_note(both, Lang.En) {
+        .Some(text) => assert text.contains("JBIG2") && text.contains("JPEG 2000") && text.contains("cannot show"),
+        .None => assert false,
+    }
+    let jpx = Vec.new<sumi.UnsupportedImageFormat>()
+    jpx.push(sumi.UnsupportedImageFormat.Jpx)
+    match unsupported_image_note(jpx, Lang.Pt) {
+        .Some(text) => assert text.contains("JPEG 2000") && text.contains("ainda não exibe"),
+        .None => assert false,
+    }
+}
+
+test "the status bar warns about unsupported images and yields to a real status note" {
+    let s = bare_screen()
+    let data = iwarn_jbig2_pdf()
+    s.adopt_document("escaneado.pdf", move data, 1u64, PageLabels.empty())
+    s.path = "/docs/escaneado.pdf".clone()
+    assert s.image_warn_text() is .None
+    service_image_warning(mut s)
+    let pt = status_marks_text(s)
+    assert pt.contains("JBIG2") && pt.contains("ainda não exibe")
+    assert s.image_warn_cached(0u64)
+
+    s.note_status("Senha incorreta.")
+    assert status_marks_text(s) == "Senha incorreta."
+    s.status_note = .None
+    assert status_marks_text(s) == pt
+
+    s.lang = Lang.En
+    let en = status_marks_text(s)
+    assert en.contains("JBIG2") && en.contains("cannot show")
+}
+
+test "a page with JBIG2 and JPEG 2000 names both formats in the status bar" {
+    let s = bare_screen()
+    let data = iwarn_both_pdf()
+    s.adopt_document("ambos.pdf", move data, 1u64, PageLabels.empty())
+    service_image_warning(mut s)
+    let text = status_marks_text(s)
+    assert text.contains("JBIG2") && text.contains("JPEG 2000")
+}
+
+test "the image warning scans each page once and stops when bytes are released" {
+    let s = bare_screen()
+    let data = iwarn_two_page_pdf()
+    s.adopt_document("duas.pdf", move data, 2u64, PageLabels.empty())
+    s.path = "/docs/duas.pdf".clone()
+    service_image_warning(mut s)
+    assert s.image_warn_cached(0u64)
+    assert s.image_warn.entries.len() == 1u64
+    assert status_marks_text(s).contains("JBIG2")
+
+    s.go_page(PageNo.from_index(1))
+    assert s.image_warn_text() is .None
+    service_image_warning(mut s)
+    assert s.image_warn_cached(1u64)
+    assert s.image_warn.entries.len() == 2u64
+    assert s.image_warn_text() is .None
+
+    s.go_page(PageNo.from_index(0))
+    assert s.image_warn_cached(0u64)
+    assert status_marks_text(s).contains("JBIG2")
+
+    s.data = Vec.new<u8>()
+    service_image_warning(mut s)
+    assert s.image_warn_target() is .None
+    assert s.image_warn.entries.is_empty()
+    assert s.image_warn_text() is .None
+    assert !status_marks_text(s).contains("JBIG2")
+}
