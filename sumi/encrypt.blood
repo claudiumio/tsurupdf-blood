@@ -472,6 +472,9 @@ fn enc_v5_perms_ok(file_key: [u8], info: EncInfo) -> bool {
         plain[3] != ((p >> 24i64) & 255i64).to_u8() {
         return false
     }
+    if plain[4] != 255u8 || plain[5] != 255u8 || plain[6] != 255u8 || plain[7] != 255u8 {
+        return false
+    }
     let metadata_flag = if info.encrypt_metadata { 84u8 } else { 70u8 }
     if plain[8] != metadata_flag { return false }
     plain[9] == 97u8 && plain[10] == 100u8 && plain[11] == 98u8
@@ -1609,8 +1612,14 @@ fn enc_parse_info(a: EncArena, dict: u32) -> EncInfo fails { UnlockError } {
         }
     }
     if v == 5u64 {
-        let length = enc_dict_int(a, dict, "Length", 0i64)
-        if length != 256i64 { fail .Unsupported { what: "AES-256 encryption /Length must be 256" } }
+        let length_ok = true
+        if enc_dict_get(a, dict, "Length") is .Some(length_node) {
+            match enc_node_int(a, length_node) {
+                .Some(length) => { if length != 256i64 { length_ok = false } },
+                .None => { length_ok = false },
+            }
+        }
+        if !length_ok { fail .Unsupported { what: "AES-256 encryption /Length must be 256" } }
     }
     let em = true
     match enc_dict_get(a, dict, "EncryptMetadata") {
