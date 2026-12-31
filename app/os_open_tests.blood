@@ -96,3 +96,27 @@ test "os open of an already open path focuses its tab instead of duplicating it"
     assert s.path == "/docs/atual.pdf" && s.marks.len() == 1u64
     assert s.take_open_file_request() is .None
 }
+
+test "macOS cold launch waits for a Finder path before opening the sample" {
+    match startup_doc(.None, .None, true) {
+        .WaitForOs => (),
+        _ => assert false,
+    }
+    match startup_doc(.None, .None, false) {
+        .Fallback => (),
+        _ => assert false,
+    }
+    match startup_doc(.Some("/docs/arg.pdf".clone()), .Some("/docs/os.pdf".clone()), true) {
+        .Open(path) => assert path == "/docs/arg.pdf",
+        _ => assert false,
+    }
+    match startup_doc(.None, .Some("/docs/os.pdf".clone()), true) {
+        .Open(path) => assert path == "/docs/os.pdf",
+        _ => assert false,
+    }
+    // After the startup poll, a delivered path wins; otherwise the fallback runs.
+    match startup_doc(.None, .Some("/docs/os.pdf".clone()), false) {
+        .Open(path) => assert path == "/docs/os.pdf",
+        _ => assert false,
+    }
+}
