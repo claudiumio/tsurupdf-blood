@@ -83,6 +83,23 @@ test "closing the last tab queues its textures and clears the document" {
     assert s.take_release_images().is_empty()
 }
 
+test "opening another document in the same tab queues the replaced textures" {
+    let s = bare_screen()
+    s.adopt_document("um.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
+    s.image = ui.ImageId { raw: 51u32 }
+    s.page_images[0u64] = PageRender { image: ui.ImageId { raw: 52u32 }, width: 300.0, height: 400.0, factor: 1.0, ready: true }
+    s.thumbs.push(Thumb { image: ui.ImageId { raw: 53u32 }, w: 100.0, h: 140.0 })
+    s.adopt_document("dois.pdf", Vec.new<u8>(), 2u64, PageLabels.empty())
+    let released = s.take_release_images()
+    assert released.len() == 2u64
+    assert released[0u64].raw == 52u32
+    assert released[1u64].raw == 53u32
+    // The single-page texture stays: the next render replaces it in place.
+    assert s.image.raw == 51u32
+    assert s.page_images.len() == 2u64 && s.page_images[0u64].image.is_none()
+    assert s.thumbs.is_empty()
+}
+
 test "switching tabs keeps each tab's textures until it closes" {
     let s = bare_screen()
     s.adopt_document("um.pdf", Vec.new<u8>(), 1u64, PageLabels.empty())
