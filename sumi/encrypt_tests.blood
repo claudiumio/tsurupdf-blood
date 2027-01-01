@@ -1021,3 +1021,17 @@ test "is_encrypted tells which files need unlock" {
     let plain = enc_t_unlock_ok(locked.view_of(), "segredo")?
     assert !is_encrypted(plain.view_of())
 }
+
+test "unlock keeps the signature /Contents, so an encrypted signed file still verifies" {
+    let objs = Vec.new<Vec<u8>>()
+    objs.push(enc_t_bytes("<< /Type /Catalog /AcroForm << /Fields [2 0 R] >> >>"))
+    objs.push(enc_t_bytes("<< /FT /Sig /V 3 0 R >>"))
+    objs.push(enc_t_bytes("<< /Type /Sig /Contents <30820100aa> ${SG_RANGE} >>"))
+    let file = enc_t_custom(2u64, mut objs)
+    let (b1, b2, b3) = sg_cover(mut file, 0u64)
+    let plain = enc_t_unlock_ok(file.view_of(), "")?
+    let sigs = sumi.extract_signatures(file.view_of(), plain.view_of())
+    assert sigs.len() == 1u64
+    assert sigs[0u64].b1 == b1 && sigs[0u64].b2 == b2 && sigs[0u64].b3 == b3
+    assert sigs[0u64].coverage == SigCoverage.Whole
+}

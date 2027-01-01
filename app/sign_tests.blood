@@ -7,6 +7,96 @@ fn sg_sample_sig() -> sumi.PdfSignature {
         b2: 120u64,
         b3: 20u64,
         der: Vec.new<u8>(),
+        coverage: sumi.SigCoverage.Whole,
+    }
+}
+
+// The attacks of CLA-168, rebuilt from the signed fixture.
+const SG_FIXTURE: str = "samples/contrato-assinado.pdf"
+
+fn sg_offset(v: u64) -> str {
+    let out = std.text.show(v)
+    for _ in out.len()..10u64 { out = "0${out}" }
+    out
+}
+
+// Incremental update that replaces the first page's content stream (28 0 R).
+fn sg_tampered(signed: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(signed)
+    out.push_str("\n")
+    let at = out.len()
+    let text = "BT /F1 28 Tf 40 760 Td (CHANGED AFTER SIGNING) Tj ET"
+    out.push_str("28 0 obj\n<< /Length ${text.len()} >>\nstream\n${text}\nendstream\nendobj\n")
+    let xref_at = out.len()
+    out.push_str("xref\n28 1\n${sg_offset(at)} 00000 n \ntrailer\n<< /Size 37 /Root 25 0 R /Prev 95649 >>\nstartxref\n${xref_at}\n%%EOF\n")
+    out.into_vec()
+}
+
+// A new document that carries the signed bytes as an opaque stream and points a
+// signature dictionary's /ByteRange at them.
+fn sg_wrapped(signed: [u8], sig: sumi.PdfSignature) -> Vec<u8> {
+    let content = sumi.signed_content(signed, sig)
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.7\n")
+    let offsets = Vec.new<u64>()
+    offsets.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>\nendobj\n")
+    offsets.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n")
+    offsets.push(out.len())
+    out.push_str("3 0 obj\n<< /Length ${content.len()} >>\nstream\n")
+    let start = out.len()
+    out.push_bytes(content.view_of())
+    out.push_str("\nendstream\nendobj\n")
+    offsets.push(out.len())
+    out.push_str("4 0 obj\n<< /FT /Sig /V 5 0 R >>\nendobj\n")
+    offsets.push(out.len())
+    out.push_str("5 0 obj\n<< /Type /Sig /Contents ")
+    out.push_bytes(signed[sig.b1..sig.b2])
+    out.push_str(" /ByteRange [${start} ${sig.b1} ${start + sig.b1} ${sig.b3}] >>\nendobj\n")
+    let xref_at = out.len()
+    out.push_str("xref\n0 6\n0000000000 65535 f \n")
+    for at in offsets { out.push_str("${sg_offset(at)} 00000 n \n") }
+    out.push_str("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref_at}\n%%EOF\n")
+    out.into_vec()
+}
+
+// The row the panel shows when the CMS check itself succeeds, as it does for
+// every file here: only coverage can tell them apart.
+fn sg_panel_row(data: [u8]) -> SignatureRow {
+    let sigs = sumi.extract_signatures(data, data)
+    assert sigs.len() == 1u64
+    signature_row(sigs[0u64], SigVerdict.Valid, "/C=BR/CN=Maria Silva", "", Lang.En)
+}
+
+test "the signed fixture is reported intact" {
+    provide { std.sys.Host } {
+        let signed = std.sys.Fs.read(SG_FIXTURE)?
+        let row = sg_panel_row(signed.view_of())
+        assert row.verdict == SigVerdict.Valid
+        assert row.signer == "Maria Silva"
+    }
+}
+
+test "content appended after signing is not reported intact" {
+    provide { std.sys.Host } {
+        let signed = std.sys.Fs.read(SG_FIXTURE)?
+        let forged = sg_tampered(signed.view_of())
+        let row = sg_panel_row(forged.view_of())
+        assert row.verdict == SigVerdict.ChangedLater
+        assert signature_verdict_label(row.verdict, Lang.En) == "CHANGED AFTER"
+    }
+}
+
+test "signed bytes wrapped in another document are not attributed to the signer" {
+    provide { std.sys.Host } {
+        let signed = std.sys.Fs.read(SG_FIXTURE)?
+        let sigs = sumi.extract_signatures(signed.view_of(), signed.view_of())
+        let forged = sg_wrapped(signed.view_of(), sigs[0u64])
+        let row = sg_panel_row(forged.view_of())
+        assert row.verdict == SigVerdict.Invalid
+        assert row.signer == "Signer not provided"
     }
 }
 

@@ -1,8 +1,20 @@
 namespace sumi
 
-// Detached PDF signature extraction: reads /ByteRange arrays and the hex
-// /Contents CMS blob from raw PDF bytes, and rebuilds the signed byte ranges.
+// Detached PDF signature extraction: reads the signature dictionaries reached
+// from /AcroForm, checks what their /ByteRange leaves out of the file on disk
+// and rebuilds the signed byte ranges.
 // Cryptographic verification lives outside the pure engine (app + native bridge).
+
+/// How the /ByteRange of a signature relates to the file on disk.
+@derive(Copy, Eq)
+pub enum SigCoverage {
+    // Every byte except the signature's own /Contents hex is signed.
+    Whole
+    // Signed like `Whole` up to an earlier end; more content was appended.
+    ChangedLater
+    // Bytes are left out somewhere else: the CMS result says nothing about the file.
+    Broken
+}
 
 pub struct PdfSignature {
     pub b0: u64
@@ -10,11 +22,13 @@ pub struct PdfSignature {
     pub b2: u64
     pub b3: u64
     pub der: Vec<u8>
+    pub coverage: SigCoverage
 }
 
-const SIG_BYTE_RANGE: [u8; 10] = [47u8, 66u8, 121u8, 116u8, 101u8, 82u8, 97u8, 110u8, 103u8, 101u8]
-const SIG_CONTENTS: [u8; 9] = [47u8, 67u8, 111u8, 110u8, 116u8, 101u8, 110u8, 116u8, 115u8]
-const SIG_END_OBJ: [u8; 6] = [101u8, 110u8, 100u8, 111u8, 98u8, 106u8]
+// A hostile form cannot make verification hash the file more than this many times.
+// shortcut: signatures past the 32nd are not listed; say so in the panel if real files get there.
+const SIG_MAX_SIGNATURES: u64 = 32u64
+const SIG_MAX_FIELDS: u64 = 4096u64
 const SIG_TYPE: [u8; 5] = [47u8, 84u8, 121u8, 112u8, 101u8]
 const SIG_FT: [u8; 3] = [47u8, 70u8, 84u8]
 const SIG_NAME: [u8; 4] = [47u8, 83u8, 105u8, 103u8]
@@ -37,36 +51,6 @@ fn sig_hex(b: u8) -> Option<u8> {
     if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
     if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
     .None
-}
-
-fn sig_read_u64(data: [u8], from: u64) -> Option<(u64, u64)> {
-    let start = sig_skip_ws(data, from)
-    if start >= data.len() { return .None }
-    if data[start] < 48u8 || data[start] > 57u8 { return .None }
-    let res = loop (i: u64 = start, val: u64 = 0u64, digits: u64 = 0u64, ok: bool = true) {
-        if i >= data.len() { break (i, val, digits, ok) }
-        let c = data[i]
-        if c < 48u8 || c > 57u8 { break (i, val, digits, ok) }
-        let d = (c - 48u8).to_u64()
-        if digits >= 18u64 || val > (18446744073709551615u64 - d) / 10u64 {
-            ok = false
-            break (i, val, digits, ok)
-        }
-        continue(i + 1u64, val * 10u64 + d, digits + 1u64, ok)
-    }
-    if !res.3 || res.2 == 0u64 { .None } else { .Some((res.1, res.0)) }
-}
-
-fn sig_parse_range(data: [u8], from: u64) -> Option<(u64, u64, u64, u64, u64)> {
-    let p = sig_skip_ws(data, from)
-    if p >= data.len() || data[p] != 91u8 { return .None }
-    let r0 = sig_read_u64(data, p + 1u64)?
-    let r1 = sig_read_u64(data, r0.1)?
-    let r2 = sig_read_u64(data, r1.1)?
-    let r3 = sig_read_u64(data, r2.1)?
-    let end_at = sig_skip_ws(data, r3.1)
-    if end_at >= data.len() || data[end_at] != 93u8 { return .None }
-    .Some((r0.0, r1.0, r2.0, r3.0, end_at + 1u64))
 }
 
 fn sig_range_valid(data: [u8], b0: u64, b1: u64, b2: u64, b3: u64) -> bool {
@@ -106,10 +90,6 @@ fn sig_decode_hex(data: [u8], from: u64) -> Option<(Vec<u8>, u64)> {
     .Some((out.into_vec(), res.0))
 }
 
-fn sig_read_contents(data: [u8], pos: u64) -> Option<(Vec<u8>, u64)> {
-    sig_decode_hex(data, pos + SIG_CONTENTS.len())
-}
-
 fn sig_find_next(data: [u8], from: u64, limit: u64, needle: [u8]) -> Option<u64> {
     let m = needle.len()
     if m == 0u64 || limit > data.len() { return .None }
@@ -130,97 +110,110 @@ fn sig_find_next(data: [u8], from: u64, limit: u64, needle: [u8]) -> Option<u64>
     if found > last { .None } else { .Some(found) }
 }
 
-fn sig_find_prev(data: [u8], floor: u64, before: u64, needle: [u8]) -> Option<u64> {
-    let m = needle.len()
-    if m == 0u64 || before > data.len() || floor > before || before - floor < m { return .None }
-    let last = before - m
-    let found = loop (i: u64 = last + 1u64) {
-        if i == 0u64 { break last + 1u64 }
-        let j = i - 1u64
-        if j < floor { break last + 1u64 }
-        let ok = true
-        for k in 0..m {
-            if data[j + k] != needle[k] {
-                ok = false
-                break
-            }
-        }
-        if ok { break j }
-        continue(j)
+fn sig_coverage(file: [u8], b0: u64, b1: u64, b2: u64, b3: u64, der: [u8]) -> SigCoverage {
+    if b0 != 0u64 || b1 >= file.len() || file[b1] != 60u8 { return .Broken }
+    let .Some((hole, end)) = sig_decode_hex(file, b1) else { return .Broken }
+    if end != b2 || !enc_bytes_eq(hole.view_of(), der) { return .Broken }
+    for i in b2 + b3..file.len() {
+        if !sig_ws(file[i]) { return .ChangedLater }
     }
-    if found > last { .None } else { .Some(found) }
+    .Whole
 }
 
-fn sig_contents_before(data: [u8], floor: u64, before: u64) -> Option<(Vec<u8>, u64)> {
-    let found: Option<(Vec<u8>, u64)> = loop (cursor: u64 = before) {
-        match sig_find_prev(data, floor, cursor, SIG_CONTENTS) {
-            .Some(pos) => {
-                match sig_read_contents(data, pos) {
-                    .Some(c) => break .Some(c),
-                    .None => continue(pos),
-                }
-            },
-            .None => break .None,
-        }
+// `dict` is a signature field's /V; structure comes from `plain`, coverage from
+// `file`. Returns none when /ByteRange or /Contents is missing or malformed.
+fn sig_from_dict(file: [u8], plain: [u8], mut doc: pdf.Doc, dict: pdf.ObjId) -> Option<PdfSignature> fails { pdf.Error } {
+    let .Some(range_raw) = ol_key(plain, doc, dict, "ByteRange") else { return .None }
+    let range = pdf.resolve_obj(plain, mut doc, range_raw)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, range) else { return .None }
+    if len != 4u32 { return .None }
+    let r: [u64; 4] = [0u64; 4]
+    for i in 0..4u64 {
+        let .Int(v) = pdf.arena_get(doc.arena, doc.arena.items()[start.to_u64() + i]) else { return .None }
+        if v < 0i64 { return .None }
+        r[i] = v.to_u64()
     }
-    found
+    if !sig_range_valid(file, r[0u64], r[1u64], r[2u64], r[3u64]) { return .None }
+    let .Some(contents_raw) = ol_key(plain, doc, dict, "Contents") else { return .None }
+    let contents = pdf.resolve_obj(plain, mut doc, contents_raw)?
+    let .Str(sp) = pdf.arena_get(doc.arena, contents) else { return .None }
+    let bytes = std.bytes.Bytes.new()
+    pdf.push_span(mut bytes, plain, doc.arena.pool(), doc.objstm_pool.view_of(), sp)
+    let der = bytes.into_vec()
+    if der.is_empty() { return .None }
+    let coverage = sig_coverage(file, r[0u64], r[1u64], r[2u64], r[3u64], der.view_of())
+    .Some(PdfSignature { b0: r[0u64], b1: r[1u64], b2: r[2u64], b3: r[3u64], der: der, coverage: coverage })
 }
 
-fn sig_contents_in_dict(data: [u8], from: u64) -> Option<(Vec<u8>, u64)> {
-    let limit = match sig_find_next(data, from, data.len(), SIG_END_OBJ) {
-        .Some(e) => e,
-        .None => data.len(),
+// Pushes the fields of a /Fields or /Kids array so they pop in array order.
+fn sig_push_fields(
+    plain: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, is_sig: bool, mut stack: Vec<(pdf.ObjId, bool)>,
+) fails { pdf.Error } {
+    let array = pdf.resolve_obj(plain, mut doc, raw)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, array) else { return }
+    let room = if stack.len() < SIG_MAX_FIELDS { SIG_MAX_FIELDS - stack.len() } else { 0u64 }
+    let count = std.num.min(len.to_u64(), room)
+    for i in 0..count {
+        stack.push((doc.arena.items()[start.to_u64() + count - 1u64 - i], is_sig))
     }
-    let found: Option<(Vec<u8>, u64)> = loop (cursor: u64 = from) {
-        match sig_find_next(data, cursor, limit, SIG_CONTENTS) {
-            .Some(pos) => {
-                match sig_read_contents(data, pos) {
-                    .Some(c) => break .Some(c),
-                    .None => continue(pos + SIG_CONTENTS.len()),
-                }
-            },
-            .None => break .None,
-        }
-    }
-    found
 }
 
-/// Extracts all detached signatures in document order. Malformed ranges or
-/// missing/non-hex /Contents entries are skipped.
-pub fn extract_signatures(data: [u8]) -> Vec<PdfSignature> {
+fn sig_visit_field(
+    file: [u8], plain: [u8], mut doc: pdf.Doc, raw: pdf.ObjId, inherited_sig: bool,
+    mut fields: Vec<pdf.ObjId>, mut values: Vec<pdf.ObjId>,
+    mut stack: Vec<(pdf.ObjId, bool)>, mut sigs: Vec<PdfSignature>,
+) fails { pdf.Error } {
+    let field = pdf.resolve_obj(plain, mut doc, raw)?
+    if ol_seen(mut fields, field) { return }
+    let is_sig = match ol_key(plain, doc, field, "FT") {
+        .Some(ft) => {
+            let name = pdf.resolve_obj(plain, mut doc, ft)?
+            pdf.obj_is_name(plain, doc.arena, doc.objstm_pool.view_of(), name, "Sig")
+        },
+        .None => inherited_sig,
+    }
+    if ol_key(plain, doc, field, "Kids") is .Some(kids) {
+        sig_push_fields(plain, mut doc, kids, is_sig, mut stack)?
+    }
+    if !is_sig { return }
+    let .Some(value_raw) = ol_key(plain, doc, field, "V") else { return }
+    let value = pdf.resolve_obj(plain, mut doc, value_raw)?
+    if ol_seen(mut values, value) { return }
+    if sig_from_dict(file, plain, mut doc, value)? is .Some(sig) { sigs.push(sig) }
+}
+
+fn sig_collect(file: [u8], plain: [u8]) -> Vec<PdfSignature> fails { pdf.Error } {
     let sigs = Vec.new<PdfSignature>()
-    let _ = loop (cursor: u64 = 0u64) {
-        match sig_find_next(data, cursor, data.len(), SIG_BYTE_RANGE) {
-            .Some(pos) => {
-                let after_token = pos + SIG_BYTE_RANGE.len()
-                match sig_parse_range(data, after_token) {
-                    .Some(r) => {
-                        let next = r.4
-                        if sig_range_valid(data, r.0, r.1, r.2, r.3) {
-                            let contents = match sig_contents_before(data, 0u64, pos) {
-                                Option.Some(c) => Option.Some(c),
-                                Option.None => sig_contents_in_dict(data, next),
-                            }
-                            match contents {
-                                .Some(c) => sigs.push(PdfSignature {
-                                    b0: r.0,
-                                    b1: r.1,
-                                    b2: r.2,
-                                    b3: r.3,
-                                    der: c.0,
-                                }),
-                                .None => {}
-                            }
-                        }
-                        continue(next)
-                    },
-                    .None => continue(pos + 1u64),
-                }
-            },
-            .None => break,
-        }
+    let doc = pdf.parse_doc(plain)?
+    let .Some((root_num, _gen)) = doc.root_ref else { return sigs }
+    let root_id = pdf.get_obj(plain, mut doc, root_num)?
+    let root = pdf.resolve_obj(plain, mut doc, root_id)?
+    let .Some(form_raw) = ol_key(plain, doc, root, "AcroForm") else { return sigs }
+    let form = pdf.resolve_obj(plain, mut doc, form_raw)?
+    let .Some(list) = ol_key(plain, doc, form, "Fields") else { return sigs }
+    let stack: Vec<(pdf.ObjId, bool)> = []
+    sig_push_fields(plain, mut doc, list, false, mut stack)?
+    let fields: Vec<pdf.ObjId> = []
+    let values: Vec<pdf.ObjId> = []
+    let _ = loop (visits: u64 = 0u64) {
+        if stack.is_empty() || visits >= SIG_MAX_FIELDS || sigs.len() >= SIG_MAX_SIGNATURES { break visits }
+        let (raw, inherited) = stack.pop() ?? (list, false)
+        // One unreadable field must not hide the others.
+        try {
+            sig_visit_field(file, plain, mut doc, raw, inherited, mut fields, mut values, mut stack, mut sigs)?
+        } catch { _ => {} }
+        continue(visits + 1u64)
     }
     sigs
+}
+
+/// Extracts the detached signatures of the signature fields in `/AcroForm`, in
+/// field order. `file` holds the bytes on disk, which /ByteRange refers to;
+/// `plain` is the same document readable by `pdf`: `file` itself, or the output
+/// of `unlock` for an encrypted one. Text that only looks like a signature
+/// (comments, streams, orphan objects) is ignored.
+pub fn extract_signatures(file: [u8], plain: [u8]) -> Vec<PdfSignature> {
+    try { sig_collect(file, plain)? } catch { _ => Vec.new<PdfSignature>() }
 }
 
 /// Rebuilds the exact bytes covered by a signature's /ByteRange.

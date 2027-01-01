@@ -509,7 +509,8 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
             }
         },
         .Verify => {
-            let sigs = sumi.extract_signatures(data.view_of())
+            let plain = try { sumi.unlock(data.view_of(), "")? } catch { _ => data.clone() }
+            let sigs = sumi.extract_signatures(data.view_of(), plain.view_of())
             let sigfield = if sumi.has_signature_field(data.view_of()) { 1u64 } else { 0u64 }
             say("pages=${doc_pages} signatures=${sigs.len()} sigfield=${sigfield}\n")
             for i in 0..sigs.len() {
@@ -524,7 +525,12 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ts
                     .Unsupported => "unsupported"
                     .Unavailable => "unavailable"
                 }
-                say("sig=${i} status=${status} range=${sig.b0},${sig.b1},${sig.b2},${sig.b3} subject=${res.subject} detail=${res.detail}\n")
+                let coverage = match sig.coverage {
+                    .Whole => "whole"
+                    .ChangedLater => "changed-later"
+                    .Broken => "broken"
+                }
+                say("sig=${i} status=${status} coverage=${coverage} range=${sig.b0},${sig.b1},${sig.b2},${sig.b3} subject=${res.subject} detail=${res.detail}\n")
             }
             0u8
         },
