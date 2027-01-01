@@ -412,6 +412,37 @@ fn enc_password_bytes(password: str) -> Vec<u8> {
     out
 }
 
+fn enc_pdfdoc_byte(cp: u32) -> Option<u8> {
+    if cp <= 0x17u32 || (cp >= 0x20u32 && cp <= 0x7Eu32) || (cp >= 0xA1u32 && cp <= 0xFFu32) {
+        return .Some(cp.to_u8())
+    }
+    let special: [(u32, u8)] = [
+        (0x02D8u32, 0x18u8), (0x02C7u32, 0x19u8), (0x02C6u32, 0x1Au8), (0x02D9u32, 0x1Bu8),
+        (0x02DDu32, 0x1Cu8), (0x02DBu32, 0x1Du8), (0x02DAu32, 0x1Eu8), (0x02DCu32, 0x1Fu8),
+        (0x2022u32, 0x80u8), (0x2020u32, 0x81u8), (0x2021u32, 0x82u8), (0x2026u32, 0x83u8),
+        (0x2014u32, 0x84u8), (0x2013u32, 0x85u8), (0x0192u32, 0x86u8), (0x2044u32, 0x87u8),
+        (0x2039u32, 0x88u8), (0x203Au32, 0x89u8), (0x2212u32, 0x8Au8), (0x2030u32, 0x8Bu8),
+        (0x201Eu32, 0x8Cu8), (0x201Cu32, 0x8Du8), (0x201Du32, 0x8Eu8), (0x2018u32, 0x8Fu8),
+        (0x2019u32, 0x90u8), (0x201Au32, 0x91u8), (0x2122u32, 0x92u8), (0xFB01u32, 0x93u8),
+        (0xFB02u32, 0x94u8), (0x0141u32, 0x95u8), (0x0152u32, 0x96u8), (0x0160u32, 0x97u8),
+        (0x0178u32, 0x98u8), (0x017Du32, 0x99u8), (0x0131u32, 0x9Au8), (0x0142u32, 0x9Bu8),
+        (0x0153u32, 0x9Cu8), (0x0161u32, 0x9Du8), (0x017Eu32, 0x9Eu8), (0x20ACu32, 0xA0u8),
+    ]
+    for (code, byte) in special {
+        if cp == code { return .Some(byte) }
+    }
+    .None
+}
+
+fn enc_pdfdoc_bytes(password: str) -> Option<Vec<u8>> {
+    let out = Vec.new<u8>()
+    for cp in password.chars() {
+        let .Some(byte) = enc_pdfdoc_byte(cp) else { return .None }
+        out.push(byte)
+    }
+    .Some(out)
+}
+
 fn enc_v5_hash(password: [u8], salt: [u8], user_data: [u8], revision: u64) -> Vec<u8> {
     let input = std.bytes.Bytes.new()
     input.push_bytes(password)
@@ -526,13 +557,23 @@ fn enc_owner_rounds(okey: [u8], data: [u8], k: u64) -> Vec<u8> {
     enc_owner_rounds(okey, nxt.view_of(), k + 1u64)
 }
 
-fn enc_password_padded(password: str) -> [u8; 32] {
+fn enc_password_padded_bytes(bytes: [u8]) -> [u8; 32] {
     let p: [u8; 32] = [0; 32]
-    let n = password.len()
+    let n = bytes.len()
     let take = if n > 32u64 { 32u64 } else { n }
-    for i in 0..take { p[i] = password.byte(i) }
+    for i in 0..take { p[i] = bytes[i] }
     for i in take..32u64 { p[i] = ENC_PAD[(i - take)] }
     p
+}
+
+fn enc_password_padded(password: str, revision: u64) -> [u8; 32] {
+    if revision >= 5u64 {
+        return enc_password_padded_bytes(enc_password_bytes(password).view_of())
+    }
+    match enc_pdfdoc_bytes(password) {
+        .Some(bytes) => enc_password_padded_bytes(bytes.view_of()),
+        .None => enc_password_padded_bytes(enc_password_bytes(password).view_of()),
+    }
 }
 
 fn enc_file_key_from_padded(
@@ -2259,7 +2300,7 @@ pub fn unlock(data: [u8], password: str) -> Vec<u8> fails { UnlockError } {
     let .Some(id_node) = sc.id_node else { fail .Unsupported { what: "encryption trailer missing /ID" } }
     let .Some(id0) = enc_id0_of(sc.tr_arena, id_node) else { fail .Unsupported { what: "encryption /ID has no string" } }
     if id0.len() == 0u64 { fail .Unsupported { what: "encryption /ID is empty" } }
-    let padded = enc_password_padded(password)
+    let padded = enc_password_padded(password, info_val.r)
     let key_opt = if info_val.r >= 5u64 {
         enc_check_user_v5(password, info_val)
     } else {
