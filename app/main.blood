@@ -881,6 +881,7 @@ fn refresh(mut sh: ui.Window, mut s: Screen, window: Viewport) needs { ui.Window
     s.image_h = rotated.height.to_f32()
     s.rendered_page = .Some(s.page)
     s.rendered_scale = scale
+    s.session_rendered()
 }
 
 /// Renders one missing visible page per pass in continuous mode.
@@ -946,6 +947,7 @@ fn refresh_continuous(mut sh: ui.Window, mut s: Screen, window: Viewport) needs 
         factor: layout.factor,
         ready: true,
     }
+    s.session_rendered()
     s.dirty = true
 }
 
@@ -1042,7 +1044,12 @@ fn restore_session_tabs(mut s: Screen, raw: str) -> bool needs { std.sys.Fs } {
     s.recovery_raw = "".clone()
     s.remember_recovery()
     s.open_next_locked()
-    s.remember_session()
+    let active_path = s.path.clone()
+    if s.pages > 0u64 && !active_path.is_empty() {
+        s.remember_session_pending(active_path)
+    } else {
+        s.remember_session()
+    }
     true
 }
 
