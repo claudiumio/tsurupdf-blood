@@ -135,6 +135,17 @@ pub fn push_position(positions: Vec<ReadingPos>, pos: ReadingPos) -> Vec<Reading
     out
 }
 
+pub fn drop_position(positions: Vec<ReadingPos>, path: str) -> Vec<ReadingPos> {
+    let out = Vec.new<ReadingPos>()
+    for i in 0..positions.len() {
+        let p = positions[i]
+        if p.path != path {
+            out.push(ReadingPos { path: p.path.clone(), page: p.page, zoom: p.zoom.clone() })
+        }
+    }
+    out
+}
+
 pub fn lookup_position(positions: Vec<ReadingPos>, path: str) -> Option<ReadingPos> {
     for p in positions {
         if p.path == path {
