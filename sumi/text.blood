@@ -1303,7 +1303,7 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
 
     let widths = Vec.new<f32>()
     let first_fc = tx_dict_int(data, mut doc, font_dict_id, "FirstChar")?
-    let first_char: i64 = match first_fc {
+    let raw_first: i64 = match first_fc {
         .Some(v) => v,
         .None => 0i64,
     }
@@ -1317,6 +1317,13 @@ fn load_font(data: [u8], mut doc: pdf.Doc, font_dict_id: pdf.ObjId, mut bank: Fo
             }
         },
         .None => {}
+    }
+    // FirstChar is a byte code; out-of-range values make /Widths unusable.
+    let first_char: i64 = if raw_first >= 0i64 && raw_first <= 255i64 {
+        raw_first
+    } else {
+        widths = Vec.new<f32>()
+        0i64
     }
 
     let explicit_enc = false
@@ -1492,9 +1499,9 @@ fn font_width(bank: FontBank, font_idx: u64, code: u32, gid: Option<u16>) -> f32
         return cid.default_width
     }
     let code_i = code.to_i64()
-    if !font.widths.is_empty() {
+    if !font.widths.is_empty() && code_i >= font.first_char {
         let wi = code_i - font.first_char
-        if wi >= 0i64 && wi.to_u64() < font.widths.len() {
+        if wi.to_u64() < font.widths.len() {
             let w = font.widths[wi.to_u64()]
             if w > 0.0 { return w }
         }

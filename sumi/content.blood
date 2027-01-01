@@ -260,7 +260,13 @@ fn word_token(move word: str) -> Token {
     Token.Op(word)
 }
 
+const MAX_TOKEN_DEPTH: u64 = 64u64
+
 fn value_at(data: [u8], p0: u64) -> (Option<Token>, u64) {
+    value_at_depth(data, p0, 0u64)
+}
+
+fn value_at_depth(data: [u8], p0: u64, depth: u64) -> (Option<Token>, u64) {
     let p = skip_ws(data, p0)
     let n = data.len()
     if p >= n { return (.None, p) }
@@ -271,14 +277,16 @@ fn value_at(data: [u8], p0: u64) -> (Option<Token>, u64) {
     }
     if b == '<' {
         if p + 1u64 < n && data[p + 1u64] == '<' {
-            let (entries, q) = read_dict(data, p + 2u64)
+            if depth >= MAX_TOKEN_DEPTH { return (.None, p + 2u64) }
+            let (entries, q) = read_dict(data, p + 2u64, depth + 1u64)
             return (.Some(Token.Dict(entries)), q)
         }
         let (bytes, q) = read_hex(data, p + 1u64)
         return (.Some(Token.Hex(bytes)), q)
     }
     if b == '[' {
-        let (items, q) = read_array(data, p + 1u64)
+        if depth >= MAX_TOKEN_DEPTH { return (.None, p + 1u64) }
+        let (items, q) = read_array(data, p + 1u64, depth + 1u64)
         return (.Some(Token.Array(items)), q)
     }
     if b == '/' {
@@ -295,30 +303,30 @@ fn value_at(data: [u8], p0: u64) -> (Option<Token>, u64) {
     (.None, p + 1u64)
 }
 
-fn read_array(data: [u8], p0: u64) -> (Vec<Token>, u64) {
+fn read_array(data: [u8], p0: u64, depth: u64) -> (Vec<Token>, u64) {
     let out = Vec.new<Token>()
     let n = data.len()
     let end = loop (p: u64 = p0) {
         let q = skip_ws(data, p)
         if q >= n { break q }
         if data[q] == ']' { break q + 1u64 }
-        let (tok, next) = value_at(data, q)
+        let (tok, next) = value_at_depth(data, q, depth)
         if tok is .Some(t) { out.push(t) }
         continue(next)
     }
     (out, end)
 }
 
-fn read_dict(data: [u8], p0: u64) -> (Vec<(Token, Token)>, u64) {
+fn read_dict(data: [u8], p0: u64, depth: u64) -> (Vec<(Token, Token)>, u64) {
     let entries = Vec.new<(Token, Token)>()
     let n = data.len()
     let end = loop (p: u64 = p0) {
         let q = skip_ws(data, p)
         if q >= n { break q }
         if data[q] == '>' && q + 1u64 < n && data[q + 1u64] == '>' { break q + 2u64 }
-        let (key_opt, kp) = value_at(data, q)
+        let (key_opt, kp) = value_at_depth(data, q, depth)
         let .Some(key) = key_opt else { continue(kp) }
-        let (val_opt, vp) = value_at(data, kp)
+        let (val_opt, vp) = value_at_depth(data, kp, depth)
         let .Some(val) = val_opt else { break vp }
         entries.push((key, val))
         continue(vp)
