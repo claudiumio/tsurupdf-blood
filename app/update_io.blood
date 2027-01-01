@@ -101,6 +101,7 @@ fn has_swap_marker(stage: str) -> bool needs { std.sys.Fs } {
 /// treated as kept so a restored original is never deleted.
 /// Idempotent: a retry moves an already-restored target back to `new/` first,
 /// so an entry restored on an earlier pass is never deleted or lost.
+/// A marker with no entries is a no-op: no rename started before the crash.
 fn restore_swap(stage: str, install: str) -> bool needs { std.sys.Fs } {
     let fresh = "${stage}/new"
     let old = "${stage}/old"
@@ -127,7 +128,7 @@ fn restore_swap(stage: str, install: str) -> bool needs { std.sys.Fs } {
             if added_entry && !added.contains(name.clone()) { added.push(name) }
         }
     }
-    if names.is_empty() && !stale_version { return false }
+    if names.is_empty() && !stale_version { return true }
     for name in names {
         let kept = "${old}/${name}"
         let target = "${install}/${name}"
