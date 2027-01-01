@@ -94,6 +94,41 @@ test "blend_row paints the same bytes as blend_pixel" {
     }
 }
 
+test "flatten over white matches compositing the layer onto white without allocating" {
+    let n = 256u64
+    let layer = Canvas.new(n, n, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 })
+    for a in 0..n {
+        for r in 0..n {
+            let i = (a * n + r) * 4u64
+            layer.rgba[i] = r.to_u8()
+            layer.rgba[i + 1u64] = (255u64 - r).to_u8()
+            layer.rgba[i + 2u64] = ((r * 7u64 + a) % 256u64).to_u8()
+            layer.rgba[i + 3u64] = a.to_u8()
+        }
+    }
+    let flat = Canvas { width: n, height: n, rgba: layer.rgba.clone() }
+    let paper = Canvas.new(n, n, WHITE)
+    let empty = Vec.new<u8>()
+    composite_layer(mut paper, layer, .Normal, 1.0, empty.view_of())
+    let before = std.perf.heap_bytes()
+    flatten_over_white(mut flat)
+    assert std.perf.heap_bytes() == before
+    for i in 0..(n * n * 4u64) { assert flat.rgba[i] == paper.rgba[i] }
+    let tail = Canvas.new(5u64, 3u64, Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 })
+    for i in 0..15u64 {
+        let off = i * 4u64
+        tail.rgba[off] = (i * 17u64 % 256u64).to_u8()
+        tail.rgba[off + 1u64] = (i * 31u64 % 256u64).to_u8()
+        tail.rgba[off + 2u64] = (i * 53u64 % 256u64).to_u8()
+        tail.rgba[off + 3u64] = (i * 19u64 % 256u64).to_u8()
+    }
+    let tail_flat = Canvas { width: 5u64, height: 3u64, rgba: tail.rgba.clone() }
+    let tail_paper = Canvas.new(5u64, 3u64, WHITE)
+    composite_layer(mut tail_paper, tail, .Normal, 1.0, empty.view_of())
+    flatten_over_white(mut tail_flat)
+    for i in 0..60u64 { assert tail_flat.rgba[i] == tail_paper.rgba[i] }
+}
+
 test "stroke unions overlapping segments before blending" {
     let canvas = Canvas.new(10u64, 10u64, WHITE)
     let points = Vec.new<Pt>()
