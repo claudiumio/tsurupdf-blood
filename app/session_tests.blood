@@ -107,3 +107,8 @@ test "session body keeps the stored position when the active path repeats" {
     s.pages = 1u64
     assert s.session_body() == "active=1\ntab=/docs/a.pdf\ntab=/docs/b.pdf\ntab=/docs/c.pdf\n"
 }
+
+test "session parse drops a document left pending by a crash" {
+    let st = parse_session("active=0\ntab=/docs/bad.pdf\npending=/docs/bad.pdf\n")
+    assert st.paths.len() == 0u64
+}

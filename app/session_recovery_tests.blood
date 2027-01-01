@@ -39,3 +39,45 @@ test "restoring session tabs keeps recovery marks from every tab" {
         }
     }
 }
+
+test "restored document is marked pending until it renders" {
+    provide { std.sys.Host } {
+        let path = "sumi/testdata/firstchar.pdf"
+        let s = bare_screen()
+        let paths = Vec.new<str>()
+        paths.push(path.clone())
+        assert restore_session_tabs(mut s, session_text(paths, 0u64))
+        let pending_body = s.take_session_request() ?? ""
+        assert parse_session(pending_body).paths.len() == 0u64
+    }
+}
+
+test "session_rendered clears the pending mark after the first render" {
+    provide { std.sys.Host } {
+        let path = "sumi/testdata/firstchar.pdf"
+        let s = bare_screen()
+        let paths = Vec.new<str>()
+        paths.push(path.clone())
+        assert restore_session_tabs(mut s, session_text(paths, 0u64))
+        let _ = s.take_session_request()
+        s.session_rendered()
+        let ready_body = s.take_session_request() ?? ""
+        let ready = parse_session(ready_body)
+        assert ready.paths.len() == 1u64 && ready.paths[0u64] == path
+        assert ready.pending is .None
+    }
+}
+
+test "invalid huge-mediabox is rejected at open and never enters the session" {
+    provide { std.sys.Host } {
+        let path = "sumi/testdata/huge-mediabox.pdf"
+        let bytes = std.sys.Fs.read(path)?
+        let s = bare_screen()
+        match s.open_bytes(path, move bytes) {
+            .Some(_) => (),
+            .None => assert false,
+        }
+        assert s.pages == 0u64 && s.path.is_empty()
+        assert s.take_session_request() is .None
+    }
+}

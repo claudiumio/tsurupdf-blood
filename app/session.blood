@@ -9,6 +9,7 @@ pub const SESSION_CAP: u64 = 32u64
 pub struct SessionState {
     pub paths: Vec<str>
     pub active: u64
+    pub pending: Option<str>
 }
 
 fn parse_session_u64(raw: str) -> Option<u64> {
@@ -17,11 +18,13 @@ fn parse_session_u64(raw: str) -> Option<u64> {
 }
 
 /// Parses the session file; malformed lines are skipped and duplicate paths or
-/// entries beyond `SESSION_CAP` are ignored.
+/// entries beyond `SESSION_CAP` are ignored. A document recorded as pending
+/// (its first render never completed) is not restored.
 pub fn parse_session(text: str) -> SessionState {
     let paths = Vec.new<str>()
     let active = 0u64
     let has_active = false
+    let pending: Option<str> = .None
     for line in text.lines() {
         let item = line.trim()
         if item.starts_with("active=") {
@@ -36,12 +39,25 @@ pub fn parse_session(text: str) -> SessionState {
             let path = unescape_field(item[4u64..item.len()])
             if path.is_empty() || paths.len() >= SESSION_CAP || paths.contains(path.clone()) { continue }
             paths.push(path)
+        } else if item.starts_with("pending=") {
+            let path = unescape_field(item[8u64..item.len()])
+            if !path.is_empty() { pending = .Some(path) }
         }
     }
+    match pending.clone() {
+        .Some(p) => {
+            let kept = Vec.new<str>()
+            for path in paths {
+                if path != p { kept.push(path.clone()) }
+            }
+            paths = kept
+        },
+        .None => {},
+    }
     let n = paths.len()
-    if n == 0u64 { return SessionState { paths, active: 0u64 } }
+    if n == 0u64 { return SessionState { paths, active: 0u64, pending } }
     let picked = if has_active { std.num.min(active, n - 1u64) } else { 0u64 }
-    SessionState { paths, active: picked }
+    SessionState { paths, active: picked, pending }
 }
 
 pub fn session_text(paths: Vec<str>, active: u64) -> str {
@@ -117,11 +133,29 @@ pub fn Screen.session_body(s: Screen) -> str {
         let path = s.locked_queue[i].clone()
         if paths.len() < SESSION_CAP && !paths.contains(path.clone()) { paths.push(path) }
     }
-    session_text(paths, active)
+    let text = session_text(paths, active)
+    match s.session_pending.clone() {
+        .Some(p) => if !p.is_empty() { "${text}pending=${escape_field(p)}\n" } else { text },
+        .None => text,
+    }
 }
 
 pub fn Screen.remember_session(mut s: Screen) {
     s.session_request = .Some(s.session_body())
+}
+
+/// Records the active document as awaiting its first render; a crash or hang
+/// before that render completes leaves it marked pending and unrestorable.
+pub fn Screen.remember_session_pending(mut s: Screen, path: str) {
+    s.session_pending = if path.is_empty() { Option<str>.None } else { Option<str>.Some(path.clone()) }
+    s.remember_session()
+}
+
+/// Clears the pending mark once the active document renders successfully.
+pub fn Screen.session_rendered(mut s: Screen) {
+    if s.session_pending is .None { return }
+    s.session_pending = .None
+    s.remember_session()
 }
 
 pub fn Screen.take_session_request(mut s: Screen) -> Option<str> {
