@@ -72,8 +72,8 @@ fn enc_t_info(kind: u64) -> EncInfo {
 }
 
 fn enc_t_owner_o(owner_pw: str, user_pw: str, info: EncInfo) -> [u8; 48] {
-    let opad = enc_password_padded(owner_pw)
-    let upad = enc_password_padded(user_pw)
+    let opad = enc_password_padded(owner_pw, info.r)
+    let upad = enc_password_padded(user_pw, info.r)
     let cur: [u8; 16] = std.crypto.md5(opad[0..32u64])
     if info.r >= 3u64 {
         for _ in 0..50u64 {
@@ -194,7 +194,7 @@ fn enc_t_build(kind: u64, password: str) -> Vec<u8> {
     let oo = enc_t_owner_o("dono", password, info)
     info.o = oo
     let id0 = enc_t_id0()
-    let fk = enc_file_key_from_padded(enc_password_padded(password), info, id0[0..16u64], info.r, info.key_len, true)
+    let fk = enc_file_key_from_padded(enc_password_padded(password, info.r), info, id0[0..16u64], info.r, info.key_len, true)
     let uu = enc_t_u(info, fk.view_of(), id0)
     info.u = uu
     let objs = Vec.new<Vec<u8>>()
@@ -547,7 +547,7 @@ fn enc_t_custom(kind: u64, mut objs: Vec<Vec<u8>>) -> Vec<u8> {
     let oo = enc_t_owner_o("dono", "", info)
     info.o = oo
     let id0 = enc_t_id0()
-    let fk = enc_file_key_from_padded(enc_password_padded(""), info, id0[0..16u64], info.r, info.key_len, true)
+    let fk = enc_file_key_from_padded(enc_password_padded("", info.r), info, id0[0..16u64], info.r, info.key_len, true)
     let uu = enc_t_u(info, fk.view_of(), id0)
     info.u = uu
     objs.push(enc_t_encrypt_dict(info, kind))
@@ -560,7 +560,7 @@ fn enc_t_encrypted_xref_stream_bad_f2() -> Vec<u8> {
     let oo = enc_t_owner_o("dono", "", info)
     info.o = oo
     let id0 = enc_t_id0()
-    let fk = enc_file_key_from_padded(enc_password_padded(""), info, id0[0..16u64], info.r, info.key_len, true)
+    let fk = enc_file_key_from_padded(enc_password_padded("", info.r), info, id0[0..16u64], info.r, info.key_len, true)
     let uu = enc_t_u(info, fk.view_of(), id0)
     info.u = uu
     let out = std.bytes.Bytes.new()
@@ -765,6 +765,30 @@ test "page_count and open_page_count auto-open an empty-password PDF" {
     let d = enc_t_build(2u64, "")
     assert page_count(d.view_of())? == 1u64
     assert enc_t_open_count(d.view_of())? == 1u64
+}
+
+test "R2-R4 passwords use PDFDocEncoding while R5-R6 keep UTF-8" {
+    let pdfdoc = enc_password_padded("ação123", 4u64)
+    let expected_pdfdoc: [u8; 7] = [0x61u8, 0xE7u8, 0xE3u8, 0x6Fu8, 0x31u8, 0x32u8, 0x33u8]
+    for i in 0..7u64 { assert pdfdoc[i] == expected_pdfdoc[i] }
+    assert pdfdoc[7u64] == ENC_PAD[0u64]
+    let utf8 = enc_password_padded("ação123", 6u64)
+    let expected_utf8: [u8; 9] = [0x61u8, 0xC3u8, 0xA7u8, 0xC3u8, 0xA3u8, 0x6Fu8, 0x31u8, 0x32u8, 0x33u8]
+    for i in 0..9u64 { assert utf8[i] == expected_utf8[i] }
+    assert utf8[9u64] == ENC_PAD[0u64]
+
+    let r4 = enc_t_build(2u64, "ação123")
+    assert enc_t_unlock_msg(r4, "") == "needs"
+    assert enc_t_unlock_msg(r4, "acao123") == "invalid"
+    let plain = enc_t_unlock_ok(r4.view_of(), "ação123")?
+    assert extract_text(plain.view_of(), 0u64)?.text == "Hi"
+    let owner = enc_t_unlock_ok(r4.view_of(), "dono")?
+    assert extract_text(owner.view_of(), 0u64)?.text == "Hi"
+
+    let r5 = enc_t_v5_build(5u64, "ação123", false)
+    assert enc_t_unlock_msg(r5, "acao123") == "invalid"
+    let modern = enc_t_unlock_ok(r5.view_of(), "ação123")?
+    assert extract_text(modern.view_of(), 0u64)?.text == "Hi"
 }
 
 test "user password returns NeedsPassword and owner password opens" {
