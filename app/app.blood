@@ -703,9 +703,19 @@ fn Screen.push_history(mut s: Screen) {
     s.history_at = s.history.len() - 1u64
 }
 
-/// Persists the current page and zoom for the open document.
+/// Persists the current page and zoom for the open document; decrypted
+/// documents never keep a reading position on disk.
 pub fn Screen.remember_position(mut s: Screen) {
     if s.path.is_empty() { return }
+    if s.decrypted {
+        let before = s.positions.len()
+        let kept = drop_position(s.positions, s.path)
+        if kept.len() != before {
+            s.positions = kept
+            s.positions_request = .Some(positions_text(s.positions))
+        }
+        return
+    }
     let pos = ReadingPos {
         path: s.path.clone(),
         page: s.page.index().to_u64(),
@@ -1330,12 +1340,12 @@ pub fn Screen.take_recovery_request(mut s: Screen) -> Option<str> {
 fn Screen.recovery_journal(s: Screen, include_active: bool) -> str {
     let parts = Vec.new<str>()
     if include_active && !s.path.is_empty() && !s.marks.is_empty() {
-        parts.push(recovery_text(s.path, s.marks))
+        parts.push(recovery_text_for(s.path, s.marks, s.decrypted))
     }
     for i in 0..s.tabs.len() {
         if i == s.active_at { continue }
         if !s.tabs[i].path.is_empty() && !s.tabs[i].marks.is_empty() {
-            parts.push(recovery_text(s.tabs[i].path, s.tabs[i].marks))
+            parts.push(recovery_text_for(s.tabs[i].path, s.tabs[i].marks, s.tabs[i].decrypted))
         }
     }
     for i in 0..s.held_recovery.len() { parts.push(s.held_recovery[i].journal.clone()) }

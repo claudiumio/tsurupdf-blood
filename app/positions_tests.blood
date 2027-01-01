@@ -68,6 +68,31 @@ test "positions file escapes paths, skips malformed lines and caps newest first"
     assert capped.len() == POSITIONS_CAP && capped[0u64].path == "/docs/new.pdf"
 }
 
+test "decrypted documents drop stored reading positions and do not persist new ones" {
+    let s = sel_screen()
+    s.pages = 3u64
+    s.path = "/docs/locked.pdf".clone()
+    s.positions = parse_positions("2\twidth\t/docs/locked.pdf\n1\tpage\t/docs/open.pdf")
+    s.decrypted = true
+    s.remember_position()
+    match s.take_positions_request() {
+        .Some(raw) => {
+            assert !raw.contains("/docs/locked.pdf")
+            assert raw.contains("1\tpage\t/docs/open.pdf")
+        },
+        .None => assert false,
+    }
+    s.positions = Vec.new<ReadingPos>()
+    s.go_page(PageNo.from_index(1))
+    assert s.take_positions_request() is .None
+    s.decrypted = false
+    s.go_page(PageNo.from_index(2))
+    match s.take_positions_request() {
+        .Some(raw) => assert raw.starts_with("2\t") && raw.contains("/docs/locked.pdf"),
+        .None => assert false,
+    }
+}
+
 test "restore reading applies stored page and zoom and history walks back and forward" {
     let s = sel_screen()
     s.pages = 3u64
