@@ -395,7 +395,8 @@ fn ad_draw_appearance(
     }
     let no_dash = Vec.new<f32>()
     let masks = Vec.new<SoftMask>()
-    run_stream(ap.content.view_of(), mut canvas, init, page_matrix, data, mut doc, resources, mut bank, 0u64, clip, no_dash.view_of(), 0.0, mut masks)?
+    let budget = WorkBudget { left: MAX_PAGE_WORK }
+    run_stream(ap.content.view_of(), mut canvas, init, page_matrix, data, mut doc, resources, mut bank, 0u64, clip, no_dash.view_of(), 0.0, mut masks, mut budget)?
 }
 
 // Renders annotations with /AP normal appearance streams when a PDF document

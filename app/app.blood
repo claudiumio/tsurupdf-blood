@@ -363,6 +363,7 @@ pub struct Screen {
     bookmarks_request: Option<str>
     fullscreen: bool
     session_request: Option<str>
+    session_pending: Option<str>
     history: Vec<NavSpot>
     history_at: u64
     recent_docs: Vec<str>
@@ -526,6 +527,7 @@ pub fn Screen.new(
         bookmarks_request: .None,
         fullscreen: false,
         session_request: .None,
+        session_pending: .None,
         history: Vec.new<NavSpot>(),
         history_at: 0u64,
         recent_docs: Vec.new<str>(),

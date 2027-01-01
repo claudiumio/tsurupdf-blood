@@ -552,15 +552,114 @@ fn dash_is_solid(pattern: [f32]) -> bool {
     total <= 0.0
 }
 
+const MAX_DASH_SEGMENTS: u64 = 16_384u64;
+
+fn clip_segment(a: Pt, b: Pt, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(Pt, Pt)> {
+    if !std.f32.is_finite(a.x) || !std.f32.is_finite(a.y)
+        || !std.f32.is_finite(b.x) || !std.f32.is_finite(b.y) {
+        return .None
+    }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t0 = 0.0f32
+    let t1 = 1.0f32
+    let ok = true
+    if dx == 0.0 {
+        if a.x < x0 || a.x > x1 { ok = false }
+    } else {
+        let ta = (x0 - a.x) / dx
+        let tb = (x1 - a.x) / dx
+        let lo = ta.min(tb)
+        let hi = ta.max(tb)
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+    }
+    if dy == 0.0 {
+        if a.y < y0 || a.y > y1 { ok = false }
+    } else {
+        let ta = (y0 - a.y) / dy
+        let tb = (y1 - a.y) / dy
+        let lo = ta.min(tb)
+        let hi = ta.max(tb)
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+    }
+    if !ok || t1 <= t0 { return .None }
+    .Some((
+        Pt { x: a.x + dx * t0, y: a.y + dy * t0 },
+        Pt { x: a.x + dx * t1, y: a.y + dy * t1 },
+    ))
+}
+
+// Clips flattened subpaths to the canvas (plus stroke margin) before stroking,
+// so huge or off-page paths and dash patterns only touch visible segments.
+fn clip_subpaths_to_canvas(subpaths: Vec<Subpath>, width: u64, height: u64, margin: f32) -> Vec<Subpath> {
+    let out = Vec.new<Subpath>()
+    let x0 = 0.0f32 - margin
+    let y0 = 0.0f32 - margin
+    let x1 = width.to_f32() + margin
+    let y1 = height.to_f32() + margin
+    for sp in subpaths {
+        let count = sp.points.len()
+        if count < 2u64 { continue }
+        let all_in = true
+        for p in sp.points {
+            if p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1 {
+                all_in = false
+                break
+            }
+        }
+        if all_in {
+            out.push(Subpath { points: sp.points.clone(), closed: sp.closed })
+            continue
+        }
+        let edges = if sp.closed { count } else { count - 1u64 }
+        let current = Vec.new<Pt>()
+        for i in 0..edges {
+            let a = sp.points[i]
+            let b = sp.points[(i + 1u64) % count]
+            let clipped = clip_segment(a, b, x0, y0, x1, y1)
+            match clipped {
+                .Some(seg) => {
+                    let pa = seg.0
+                    let pb = seg.1
+                    let join = if current.len() > 0u64 {
+                        let last = current[current.len() - 1u64]
+                        (last.x - pa.x).abs() < 0.0001 && (last.y - pa.y).abs() < 0.0001
+                    } else { false }
+                    if !join {
+                        if current.len() >= 2u64 {
+                            out.push(Subpath { points: current.clone(), closed: false })
+                        }
+                        current.clear()
+                        current.push(pa)
+                    }
+                    current.push(pb)
+                },
+                .None => {
+                    if current.len() >= 2u64 {
+                        out.push(Subpath { points: current.clone(), closed: false })
+                    }
+                    current.clear()
+                },
+            }
+        }
+        if current.len() >= 2u64 {
+            out.push(Subpath { points: current.clone(), closed: false })
+        }
+    }
+    out
+}
+
 // Splits flattened subpaths into the painted pieces of a dash pattern. Lengths
 // and phase are in device units; an odd pattern repeats to an even pair count.
-fn dash_subpaths(subpaths: Vec<Subpath>, pattern: [f32], phase: f32) -> Vec<Subpath> {
+fn dash_subpaths(subpaths: Vec<Subpath>, pattern: [f32], phase: f32, max_segments: u64) -> Vec<Subpath> {
     let out = Vec.new<Subpath>()
     let n = pattern.len()
     let m = if n % 2u64 == 1u64 { n * 2u64 } else { n }
     let total = 0.0f32
     for i in 0..m { total = total + pattern[i % n] }
-    if total <= 0.0 { return out }
+    if total <= 0.0 || max_segments == 0u64 { return out }
     let on_start = Vec.new<f32>()
     let on_end = Vec.new<f32>()
     let cur = 0.0f32
@@ -574,11 +673,13 @@ fn dash_subpaths(subpaths: Vec<Subpath>, pattern: [f32], phase: f32) -> Vec<Subp
     }
     let ph = phase - (phase / total).floor() * total
     for sp in subpaths {
+        if out.len() >= max_segments { break }
         let count = sp.points.len()
         if count < 2u64 { continue }
         let edges = if sp.closed { count } else { count - 1u64 }
         let dist0 = 0.0f32
         for i in 0..edges {
+            if out.len() >= max_segments { break }
             let a = sp.points[i]
             let b = sp.points[(i + 1u64) % count]
             let dx = b.x - a.x
@@ -592,6 +693,7 @@ fn dash_subpaths(subpaths: Vec<Subpath>, pattern: [f32], phase: f32) -> Vec<Subp
                     let e = on_end[k]
                     let k0 = ((u0 - e) / total).ceil().to_i64()
                     loop (rep: i64 = if k0 > 0i64 { k0 } else { 0i64 }) {
+                        if out.len() >= max_segments { break }
                         let start_u = rep.to_f32() * total + s
                         if start_u > u1 { break }
                         let end_u = rep.to_f32() * total + e
@@ -631,13 +733,19 @@ fn stroke_pattern_clipped(
     dash: [f32],
     phase: f32,
     cap: u8,
-) {
+    max_segments: u64,
+) -> u64 {
+    let margin = width.max(0.0) * 0.5 + 2.0
+    let visible = clip_subpaths_to_canvas(subpaths, canvas.width, canvas.height, margin)
     if dash_is_solid(dash) {
-        stroke_clipped_caps(mut canvas, subpaths, paint, width, clip, cap)
-        return
+        stroke_clipped_caps(mut canvas, visible, paint, width, clip, cap)
+        return 0u64
     }
-    let pieces = dash_subpaths(subpaths, dash, phase)
+    let cap_count = std.num.min(MAX_DASH_SEGMENTS, max_segments)
+    let pieces = dash_subpaths(visible, dash, phase, cap_count)
+    let used = pieces.len()
     stroke_clipped_caps(mut canvas, pieces, paint, width, clip, cap)
+    used
 }
 
 // Distance to a segment whose ends use PDF line caps (0 butt, 1 round,
