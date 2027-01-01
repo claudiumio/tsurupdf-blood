@@ -265,6 +265,55 @@ test "snippets collapse whitespace and cap long text" {
     assert exact == "abc"
 }
 
+test "mark rows grow with wrapped excerpts so rows never overlap" {
+    let s = sel_screen()
+    s.filename = "guia-folio.pdf".clone()
+    s.side_tab = 2u64
+    let mark_texts = [
+        "Este arquivo existe para testar o Folio: tipografia com serifa, parágrafos justificados, listas, uma tabela",
+        "O que um leitor leve precisa acertar em cada linha de um texto longo com acentos e pontuação",
+        "Outro trecho comprido o bastante para quebrar em três linhas dentro da coluna de marcações",
+    ]
+    for i in 0..3u64 {
+        let .Some(m) = make_mark(0u32, MarkKind.Highlight, 0u64, mark_texts[i], move mk_rects(10.0, 10.0, 100.0, 12.0)) else {
+            assert false
+            return
+        }
+        s.marks.push(m)
+    }
+    let .Some(note) = make_note(0u32, mark_ink(MarkKind.Note, 0u64), "Trecho".clone(), "Revisar esta seção amanhã com o time inteiro depois da leitura".clone(), move mk_rects(10.0, 10.0, 100.0, 12.0)) else {
+        assert false
+        return
+    }
+    s.marks.push(move note)
+    let w = sel_scene(s)
+    let sh = ui.Window.headless(.Dark)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => Screen.paint(st, mut v) })
+    let list = ui.key("window").child("content").child("body").child("sidebar").child("marks_list")
+    let prev_bottom = 0.0
+    for i in 0..4u64 {
+        let row = list.index(i)
+        let .Some(row_rect) = w.rect_of(row) else {
+            assert false
+            return
+        }
+        let .Some(body_rect) = w.rect_of(row.child("mark_body")) else {
+            assert false
+            return
+        }
+        assert body_rect.y >= row_rect.y - 0.5
+        assert body_rect.y + body_rect.h <= row_rect.y + row_rect.h + 0.5
+        for run in anchor_runs(sh, row_rect) {
+            assert run.rect.y + run.rect.h <= row_rect.y + row_rect.h + 0.5
+        }
+        if i > 0u64 {
+            assert row_rect.y >= prev_bottom - 0.5
+        }
+        prev_bottom = row_rect.y + row_rect.h
+    }
+}
+
 test "digit keys choose named colors and zero restores defaults" {
     let s = bare_screen()
     let w = ui.Scene.open<Msg>(128u64, 960.0, 600.0)

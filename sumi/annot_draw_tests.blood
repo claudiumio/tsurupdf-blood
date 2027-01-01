@@ -145,6 +145,19 @@ test "text annotation draws a marker box in its rect" {
     assert outside.r == 255u8 && outside.g == 255u8 && outside.b == 255u8
 }
 
+test "note marker sits beside the marked line without covering its text" {
+    let rects = Vec.new<Rect>()
+    rects.push(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    rects.push(Rect { x: 20.0, y: 40.0, w: 120.0, h: 12.0 })
+    let .Some(marker) = note_marker_rect(rects) else {
+        assert false
+        return
+    }
+    assert marker.w == NOTE_MARKER_SIZE && marker.h == NOTE_MARKER_SIZE
+    assert marker.x >= 140.0
+    assert marker.y >= 40.0 && marker.y + marker.h <= 40.0 + NOTE_MARKER_SIZE + 0.001
+}
+
 test "freetext annotation draws a subtle bordered box" {
     let canvas = Canvas.new(20u64, 20u64, Rgba.rgb(255u8, 255u8, 255u8))
     let anns = Vec.new<Annotation>()
