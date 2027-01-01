@@ -823,6 +823,20 @@ test "a swap marker that cannot be removed keeps the stage" {
     }
 }
 
+test "an empty swap marker is discarded and does not block updates" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("tsuro-empty-swap")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let install = "${root}/app"
+        let stage = stage_dir(install)
+        std.sys.Fs.make_dir_all("${stage}/new")?
+        std.sys.write_text("${stage}/swap", "")?
+        assert recover_update_stages(install)
+        assert !path_exists("${stage}")
+    }
+}
+
 test "a failed swap rolls back every entry already swapped" {
     provide { std.sys.Host } {
         let tmp = std.test.TempDir.with_prefix("tsuro-rollback")?
