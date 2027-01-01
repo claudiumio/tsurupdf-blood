@@ -12,6 +12,22 @@ fn page_count_plain(data: [u8]) -> u64 fails { pdf.Error } {
     pdf.collect_pages(data, mut doc)?.len()
 }
 
+fn open_count_plain(data: [u8]) -> u64 fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data, mut doc)?
+    for i in 0..pages.len() {
+        let _ = page_size_from(data, mut doc, pages[i])?
+    }
+    pages.len()
+}
+
+fn open_page_count_checked(data: [u8]) -> u64 fails { pdf.Error } {
+    match enc_prepare(data)? {
+        .None => open_count_plain(data)?,
+        .Some(bytes) => open_count_plain(bytes.view_of())?,
+    }
+}
+
 pub enum OpenError {
     Encrypted,
     Invalid { error: pdf.Error },
@@ -21,7 +37,7 @@ pub enum OpenError {
 /// password open transparently; a required password or unsupported scheme
 /// fails as `Encrypted` until the app asks for the password with `unlock`.
 pub fn open_page_count(data: [u8]) -> u64 fails { OpenError } {
-    try { page_count(data)? } catch {
+    try { open_page_count_checked(data)? } catch {
         pdf.Error.Unsupported { what } => {
             if what == "encrypted PDF" || enc_document_encrypted(data) { fail .Encrypted }
             fail .Invalid { error: .Unsupported { what } }

@@ -1,0 +1,55 @@
+namespace sumi
+
+fn hostile_bytes(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let path = "sumi/testdata/${name}"
+    try { std.sys.Fs.read(path)? } catch { _ => Vec.new<u8>() }
+}
+
+test "hostile content streams render without crashing" {
+    provide { std.sys.Host } {
+        for name in ["deep-array-flate.pdf", "firstchar.pdf"] {
+            let bytes = hostile_bytes(name)
+            assert bytes.len() > 0u64
+            let c = render_page(bytes.view_of(), 0u64, 1.0)?
+            assert c.width == 200u64 && c.height == 200u64
+        }
+    }
+}
+
+test "huge and overflowing MediaBox are rejected without crashing" {
+    provide { std.sys.Host } {
+        for name in ["huge-mediabox.pdf", "overflow-mediabox.pdf"] {
+            let bytes = hostile_bytes(name)
+            assert bytes.len() > 0u64
+            let opened = try {
+                open_page_count(bytes.view_of())?
+                true
+            } catch {
+                OpenError.Invalid { .. } => false,
+                OpenError.Encrypted => true,
+            }
+            assert !opened
+            let rendered = try {
+                render_page(bytes.view_of(), 0u64, 1.0)?
+                true
+            } catch { _ => false }
+            assert !rendered
+            let sized = try {
+                let _ = page_size(bytes.view_of(), 0u64, 1.0)?
+                true
+            } catch { _ => false }
+            assert !sized
+        }
+    }
+}
+
+test "form bomb and dash hang finish within the page work budget" {
+    provide { std.sys.Host } {
+        for name in ["form-bomb.pdf", "dash-hang.pdf"] {
+            let bytes = hostile_bytes(name)
+            assert bytes.len() > 0u64
+            let c = render_page(bytes.view_of(), 0u64, 1.0)?
+            assert c.width == 200u64 && c.height == 200u64
+        }
+    }
+}
