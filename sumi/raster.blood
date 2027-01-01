@@ -355,6 +355,42 @@ fn composite_layer(mut canvas: Canvas, layer: Canvas, mode: BlendMode, alpha: f3
     }
 }
 
+// Flattens a premultiplied transparent page canvas onto white paper in place,
+// with the same bytes as composite_layer(canvas, layer, .Normal, 1.0, []):
+// rgb saturates at rgb + 255 - a and alpha becomes 255.
+fn flatten_over_white(mut canvas: Canvas) {
+    let count = canvas.width * canvas.height
+    if count == 0u64 { return }
+    let buf = canvas.rgba.items.slice_mut(0u64, count * 4u64)
+    let alpha_idx = std.simd.u8x16.from_array([
+        3u8, 3u8, 3u8, 3u8, 7u8, 7u8, 7u8, 7u8,
+        11u8, 11u8, 11u8, 11u8, 15u8, 15u8, 15u8, 15u8,
+    ])
+    let white = std.simd.u8x16.splat(255u8)
+    let quads = count / 4u64
+    loop (q: u64 = 0u64) {
+        if q >= quads { break }
+        let off = q * 16u64
+        let v = std.simd.u8x16.load_slice(buf, off)
+        let a = std.simd.u8x16.swizzle(v, alpha_idx)
+        let out = std.simd.u8x16.sat_add(v, white - a)
+        std.simd.u8x16.store_slice(out, mut buf, off)
+        continue(q + 1u64)
+    }
+    for i in (quads * 4u64)..count {
+        let off = i * 4u64
+        let a = buf[off + 3u64].to_u64()
+        let keep = 255u64 - a
+        let r = buf[off].to_u64() + keep
+        buf[off] = if r > 255u64 { 255u8 } else { r.to_u8() }
+        let g = buf[off + 1u64].to_u64() + keep
+        buf[off + 1u64] = if g > 255u64 { 255u8 } else { g.to_u8() }
+        let b = buf[off + 2u64].to_u64() + keep
+        buf[off + 2u64] = if b > 255u64 { 255u8 } else { b.to_u8() }
+        buf[off + 3u64] = 255u8
+    }
+}
+
 // One painted pixel under a page-sized clip mask (empty: unclipped). Same
 // result as painting a transparent layer and compositing it through the mask.
 fn blend_clipped(mut canvas: Canvas, x: u64, y: u64, paint: Rgba, coverage: f32, clip: [u8]) {

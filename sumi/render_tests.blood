@@ -1208,6 +1208,24 @@ test "render applies group blend mode and alpha when compositing a group" {
     assert px.b >= 22u8 && px.b <= 30u8
 }
 
+const ALPHA_OVERLAP_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState << /A 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 67 >>\nstream\nq /A gs 1 0 0 rg 0 0 10 10 re f Q q /A gs 0 0 1 rg 0 0 10 10 re f Q\nendstream\nendobj\n5 0 obj\n<< /Type /ExtGState /ca 0.5 >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000243 00000 n \n0000000360 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n406\n%%EOF\n"
+const BIG_OPAQUE_PDF: str = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 1000] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 27 >>\nstream\n1 0 0 rg 10 10 100 100 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000221 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n298\n%%EOF\n"
+
+test "render keeps layer compositing bytes for overlapping constant alpha" {
+    let c = render_page(ALPHA_OVERLAP_PDF, 0u64, 1.0)?
+    let px = rp_pixel(c, 5u64, 5u64)
+    assert px.r == 127u8 && px.g == 63u8 && px.b == 191u8 && px.a == 255u8
+}
+
+test "render flattens an opaque page onto white paper in place" {
+    let c = render_page(BIG_OPAQUE_PDF, 0u64, 1.0)?
+    assert c.width == 1000u64 && c.height == 1000u64
+    let red = rp_pixel(c, 50u64, 950u64)
+    assert red.r == 255u8 && red.g == 0u8 && red.b == 0u8 && red.a == 255u8
+    let paper = rp_pixel(c, 5u64, 5u64)
+    assert paper.r == 255u8 && paper.g == 255u8 && paper.b == 255u8 && paper.a == 255u8
+}
+
 test "a /Contents array shares one size limit across its streams" {
     let objs = Vec.new<Vec<u8>>()
     objs.push(tpdf_obj("<< /Type /Catalog /Pages 2 0 R >>"))

@@ -21,8 +21,8 @@ Reference: `main` at `fe9a0c1` (line numbers approximate; function names are exa
 | Page sizes | `sumi/render.blood:page_sizes` (~150) | `P × PageSize` (8–16 B) + one parse | one parse; `print_pdf` used to call `page_size` per page |
 | Content stream | `sumi/render.blood:append_contents` (~165), called by render and `sumi/extract.blood:extract_text` (~335) | decoded `/Contents` bytes in one `Bytes` | `C`; each stream and the total across a `/Contents` array ≤ `pdf.MAX_STREAM_DECODE` (128 MiB) |
 | Token stream | `sumi/content.blood:parse_tokens` (~25), `sumi/extract.blood:ex_run` (~170) | `Vec<Token>` built for the entire stream + string/hex/inline-image copies | ~`T × sizeof(Token)` (~24–40 B each) + payload `S` |
-| Page canvas | `sumi/raster.blood:Canvas.new` (~15), render entry `sumi/render.blood:render_page_with_fonts` (~3290) | RGBA plane | `4WH` (A4 at zoom 1 ≈ 1.94 MB; zoom 2 ≈ 7.75 MB; 200 DPI print ≈ 14.96 MB) |
-| Transient layers | `sumi/render.blood:paint_clipped` (~350), `paint_text` (~380), `build_soft_mask` (~430) | extra canvas per active blend / soft mask / clip+fill+stroke group | `+4WH` each; clip mask `+WH` (`clip_mask`, ~270); soft mask `+4WH+WH` |
+| Page canvas | `sumi/raster.blood:Canvas.new` (~15), render entry `sumi/render.blood:render_page_impl` (~3370), `sumi/raster.blood:flatten_over_white` (~370) | one premultiplied transparent RGBA plane, flattened onto white in place after the content stream | `4WH` (A4 at zoom 1 ≈ 1.94 MB; zoom 2 ≈ 7.75 MB; 200 DPI print ≈ 14.96 MB); no second page canvas |
+| Transient layers | `sumi/render.blood:paint_clipped` (~312), `paint_text` (~354), `build_soft_mask` (~451), group and blend branches in `run_stream` | extra canvas only for an active blend / soft mask / transparency group / clip+fill+stroke group | `+4WH` each; clip mask `+WH` (`clip_mask`, ~270); soft mask `+4WH+WH`; a page without these allocates none |
 | Glyph cache | `sumi/glyphs.blood:MAX_CACHED_COVERAGE` (~15), `glyph_place` (~95) | coverage `f32` masks per render call | ≤ `1,048,576 × 4` = **4 MiB** + 64 B/mask; reset per `FontBank`, i.e. per page |
 | Glyph string buffer | `sumi/glyphs.blood:paint_glyphs` (~150) | coverage `f32` over the string bbox | `4 × bbox_px` per shown string (up to `4WH` when a string spans the page) |
 | Fonts | `sumi/text.blood:FontBank` (~80), `Face.parse` in `sumi/font.blood` (`data.to_vec()`) | decoded font program copy + face tables | 2× program bytes while loading (decoded stream + `Face.data` copy); Type0 widths / CMap tables up to 2×256 KiB per font |
@@ -46,9 +46,24 @@ Reference: `main` at `fe9a0c1` (line numbers approximate; function names are exa
 
 ## What is measured
 
-Nothing measured yet by me: this agent has no shell and does not run builds/tests on the Mac. All numbers above are **calc**. The harness produces **measured** `peak_rss_kb` (VmHWM) and `current_rss_kb` (VmRSS) per process.
+Cited formulas above are **calc**; the numbers below are **measured** on Linux x86_64 (4 vCPU EPYC, 16 GiB, Blood 0.0.22) with `probe` built from this tree on 2027-01-01. Each value is `peak_rss_kb` (VmHWM) of a separate probe process, in MiB.
 
-Run on the Linux VM (quaticode) from the repo root:
+Render per page (`text-1k.pdf`, 1,000 pages; `--info` baseline 6.4 MiB; A4 `4WH` is 1.8 MiB at zoom 1, 7.3 MiB at zoom 2 and 28.9 MiB at zoom 4):
+
+| Scenario | Peak RSS | Over baseline |
+|---|---:|---:|
+| `probe render` page 0, zoom 1 | 8.8 MiB | +2.4 MiB |
+| `probe render` page 0, zoom 2 | 19.8 MiB | +13.4 MiB |
+| `probe render` page 0, zoom 4 | 49.1 MiB | +42.7 MiB |
+
+Before this change (`main` `94e7f4c`) zoom 4 peaked at 57.6 MiB (59.0 MiB in the QA box) because every page held two canvases; the content now paints on the single page canvas and `flatten_over_white` converts it in place, with no second page canvas and no full-page `composite_layer`.
+
+Print (`probe --print`, A4 at 200 DPI, `4WH` ≈ 14.6 MiB; retained page canvases are transient and plateau instead of growing with N):
+
+- `text-1k`: 1 page 21.2 MiB → 2 35.6 → 3 49.9 → 4 55.0 → 5 55.2 → 8 46.4 → 100 48.3 MiB.
+- `text-10k`: 1 page 52.2 MiB → 2 72.8 → 4 76.4 → 8 76.4 → 20 76.4 MiB. Before this change the plateau was ~96.4 MiB (`main` `94e7f4c`).
+
+The harness produces **measured** `peak_rss_kb` (VmHWM) and `current_rss_kb` (VmRSS) per process. Run on the Linux VM from the repo root:
 
 ```sh
 export PATH=$HOME/.blood/bin:$PATH
