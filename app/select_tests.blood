@@ -404,7 +404,7 @@ test "cmd-a selects the page text and shift-c copies its paragraph" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })
     assert s.selection is .Some(_)
     assert s.selected_text() == "Hello World\nSecond Line"
-    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { shift: true } })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 67u32 }, mods: ui.Mods { shift: true } })
     match s.take_clipboard_request() {
         .Some(text) => assert text == "Hello World\nSecond Line",
         .None => assert false,

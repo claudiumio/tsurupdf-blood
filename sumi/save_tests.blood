@@ -97,6 +97,8 @@ test "saving a note writes a Text annotation with its contents" {
     assert page0[0u64].kind is AnnotKind.Text
     assert page0[0u64].contents == "Revisar isto"
     assert page0[0u64].rect.w > 0.0 && page0[0u64].rect.h > 0.0
+    assert page0[0u64].rect.x >= 100.0 - 0.2
+    assert (page0[0u64].rect.w - 16.0).abs() < 0.2 && (page0[0u64].rect.h - 16.0).abs() < 0.2
     assert page_annotations(saved.view_of(), 1u64)?.is_empty()
 }
 

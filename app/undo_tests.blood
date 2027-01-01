@@ -11,7 +11,7 @@ test "Z undoes and Shift+Z redoes mark creation and deletion" {
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
     assert s.marks.is_empty()
     assert status_marks_text(s) == "Marcações desfeitas." || s.status_note is .Some(_)
-    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { shift: true } })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 90u32 }, mods: ui.Mods { shift: true } })
     assert s.marks.len() == 1u64 && s.marks[0u64].kind == MarkKind.Highlight
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { cmd: true } })
     assert s.marks.is_empty()
@@ -24,7 +24,7 @@ test "Z undoes and Shift+Z redoes mark creation and deletion" {
     assert s.marks.len() == 1u64
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
     assert s.marks.is_empty()
-    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods { shift: true } })
+    w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 90u32 }, mods: ui.Mods { shift: true } })
     assert s.marks.len() == 1u64
 
     w.input(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 122u32 }, mods: ui.Mods {} })
