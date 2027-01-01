@@ -82,6 +82,25 @@ pub fn recovery_text(path: str, marks: Vec<Mark>) -> str {
     std.text.join(lines, "\n")
 }
 
+/// Serializes marks for the journal, dropping quoted text and notes when the
+/// document was decrypted so plaintext never reaches the recovery file.
+pub fn recovery_text_for(path: str, marks: Vec<Mark>, redact: bool) -> str {
+    if !redact { return recovery_text(path, marks) }
+    let out = Vec.new<Mark>()
+    for i in 0..marks.len() {
+        let m = marks[i]
+        out.push(Mark {
+            page: m.page,
+            kind: m.kind,
+            color: m.color,
+            text: "",
+            note: .None,
+            rects: m.rects.clone(),
+        })
+    }
+    recovery_text(path, out)
+}
+
 /// Parses journal entries for `path`; malformed lines and other documents are ignored.
 pub fn parse_recovery(text: str, path: str) -> Vec<Mark> {
     let out = Vec.new<Mark>()
