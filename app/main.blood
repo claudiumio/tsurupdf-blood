@@ -691,9 +691,9 @@ fn service_print(mut s: Screen) needs { tsuro.native.Native } {
     }
 }
 
-fn verify_signatures(data: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.native.Native } {
+fn verify_signatures(data: [u8], plain: [u8], lang: Lang) -> Vec<SignatureRow> needs { tsuro.native.Native } {
     let rows = Vec.new<SignatureRow>()
-    let sigs = sumi.extract_signatures(data)
+    let sigs = sumi.extract_signatures(data, plain)
     for i in 0..sigs.len() {
         let sig = sigs[i]
         let content = sumi.signed_content(data, sig)
@@ -730,9 +730,9 @@ fn service_sign(mut s: Screen) needs { std.sys.Fs, tsuro.native.Native } {
             s.fail_signatures(s.lang.pick("Não foi possível reler o arquivo para verificar as assinaturas.", "Could not read the file again to verify its signatures."))
             return
         } }
-        verify_signatures(original.view_of(), s.lang)
+        verify_signatures(original.view_of(), s.data.view_of(), s.lang)
     } else {
-        verify_signatures(s.data.view_of(), s.lang)
+        verify_signatures(s.data.view_of(), s.data.view_of(), s.lang)
     }
     s.finish_signatures(move rows)
 }

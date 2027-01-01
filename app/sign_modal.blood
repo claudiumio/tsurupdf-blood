@@ -8,6 +8,7 @@ fn bind_sign_keys(mut v: ui.View<Msg>) {
 fn sign_badge_color(t: Tokens, verdict: SigVerdict) -> ui.Color {
     match verdict {
         SigVerdict.Valid => t.accent,
+        SigVerdict.ChangedLater => t.orange,
         SigVerdict.CertificateExpired => t.orange,
         SigVerdict.CertificateNotYetValid => t.orange,
         SigVerdict.Invalid => t.danger_ink,
@@ -19,6 +20,7 @@ fn sign_badge_color(t: Tokens, verdict: SigVerdict) -> ui.Color {
 fn sign_badge_bg(t: Tokens, verdict: SigVerdict) -> ui.Color {
     match verdict {
         SigVerdict.Valid => t.accent_bg,
+        SigVerdict.ChangedLater => t.orange.with_alpha(0.16),
         SigVerdict.CertificateExpired => t.orange.with_alpha(0.16),
         SigVerdict.CertificateNotYetValid => t.orange.with_alpha(0.16),
         SigVerdict.Invalid => t.danger.with_alpha(0.16),

@@ -26,27 +26,87 @@ fn sg_hex(s: str) -> Vec<u8> {
     out
 }
 
-fn sg_push_signature(mut out: std.bytes.Bytes, hex: str) -> (u64, u64, u64) {
-    let _ = out.push_str("1 0 obj\n<< /Type /Sig /Filter /Adobe.PPKLite /Contents ")
-    let b1 = out.len()
-    out.push_str("<")
-    out.push_str(hex)
-    out.push_str(">")
-    let b2 = out.len()
-    let head = " /ByteRange [0 ${sg_pad10(b1)} ${sg_pad10(b2)} "
-    let tail = "] >>\nendobj\n%%EOF\n"
-    let b3 = head.len() + 10u64 + tail.len()
-    out.push_str(head)
-    out.push_str(sg_pad10(b3))
-    out.push_str(tail)
+fn sg_at(data: [u8], from: u64, needle: str) -> u64 {
+    sig_find_next(data, from, data.len(), std.bytes.of_str(needle).view_of()) ?? data.len()
+}
+
+fn sg_put10(mut data: Vec<u8>, at: u64, v: u64) {
+    let digits = sg_pad10(v)
+    for i in 0..10u64 { data[at + i] = digits.byte(i) }
+}
+
+// Appends one revision (objects, xref section and trailer) to `prev`.
+fn sg_append(prev: [u8], objs: Vec<(u64, str)>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if prev.is_empty() { out.push_str("%PDF-1.7\n") } else { out.push_bytes(prev) }
+    let offsets = Vec.new<u64>()
+    for o in objs {
+        offsets.push(out.len())
+        out.push_str("${o.0} 0 obj\n${o.1}\nendobj\n")
+    }
+    let xref_at = out.len()
+    out.push_str("xref\n0 1\n0000000000 65535 f \n")
+    for i in 0..objs.len() {
+        out.push_str("${objs[i].0} 1\n${sg_pad10(offsets[i])} 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size 200 /Root 1 0 R")
+    if !prev.is_empty() { out.push_str(" /Prev ${sv_startxref(prev)}") }
+    out.push_str(" >>\nstartxref\n${xref_at}\n%%EOF\n")
+    out.into_vec()
+}
+
+const SG_RANGE: str = "/ByteRange [0 0000000000 0000000000 0000000000]"
+
+// Points the /ByteRange written after `from` at everything but its /Contents hex.
+fn sg_cover(mut data: Vec<u8>, from: u64) -> (u64, u64, u64) {
+    let b1 = sg_at(data.view_of(), from, "/Contents <") + 10u64
+    let b2 = sg_at(data.view_of(), b1, ">") + 1u64
+    let b3 = data.len() - b2
+    let slot = sg_at(data.view_of(), from, "/ByteRange [0 ") + 14u64
+    sg_put10(mut data, slot, b1)
+    sg_put10(mut data, slot + 11u64, b2)
+    sg_put10(mut data, slot + 22u64, b3)
     (b1, b2, b3)
 }
 
+// Signs `prev` again: the catalog lists every field so far and the new
+// signature covers the whole resulting file.
+fn sg_revision(prev: [u8], count: u64, hex: str) -> (Vec<u8>, u64, u64, u64) {
+    let fields = ""
+    for k in 1..count + 1u64 { fields = "${fields} ${2u64 * k + 1u64} 0 R" }
+    let field = 2u64 * count + 1u64
+    let value = field + 1u64
+    let objs: Vec<(u64, str)> = []
+    objs.push((1u64, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${fields} ] >> >>"))
+    if prev.is_empty() { objs.push((2u64, "<< /Type /Pages /Kids [] /Count 0 >>")) }
+    objs.push((field, "<< /FT /Sig /T (Sig) /V ${value} 0 R >>"))
+    objs.push((value, "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <${hex}> ${SG_RANGE} >>"))
+    let out = sg_append(prev, objs)
+    let (b1, b2, b3) = sg_cover(mut out, prev.len())
+    (out, b1, b2, b3)
+}
+
 fn sg_one(hex: str) -> (Vec<u8>, u64, u64, u64) {
-    let out = std.bytes.Bytes.new()
-    out.push_str("%PDF-1.7\n")
-    let (b1, b2, b3) = sg_push_signature(mut out, hex)
-    (out.into_vec(), b1, b2, b3)
+    sg_revision(std.bytes.of_str("").view_of(), 1u64, hex)
+}
+
+// A form with one signature field whose /V is `value`.
+fn sg_field_doc(value: str) -> Vec<u8> {
+    let objs: Vec<(u64, str)> = []
+    objs.push((1u64, "<< /Type /Catalog /AcroForm << /Fields [3 0 R] >> >>"))
+    objs.push((3u64, "<< /FT /Sig /V 4 0 R >>"))
+    objs.push((4u64, value.clone()))
+    sg_append(std.bytes.of_str("").view_of(), objs)
+}
+
+fn sg_extract(data: [u8]) -> Vec<PdfSignature> {
+    sumi.extract_signatures(data, data)
+}
+
+fn sg_coverage_of(data: [u8]) -> SigCoverage {
+    let sigs = sg_extract(data)
+    assert sigs.len() == 1u64
+    sigs[0u64].coverage
 }
 
 fn sg_bytes_equal(a: [u8], b: [u8]) -> bool {
@@ -59,13 +119,14 @@ fn sg_bytes_equal(a: [u8], b: [u8]) -> bool {
 
 test "extract_signatures finds Contents, ByteRange and rebuilds signed content" {
     let (pdf, b1, b2, b3) = sg_one("30820100AA")
-    let sigs = sumi.extract_signatures(pdf.view_of())
+    let sigs = sg_extract(pdf.view_of())
     assert sigs.len() == 1u64
     let sig = sigs[0u64]
     assert sig.b0 == 0u64
     assert sig.b1 == b1
     assert sig.b2 == b2
     assert sig.b3 == b3
+    assert sig.coverage == SigCoverage.Whole
     let expected = sg_hex("30820100AA")
     assert sg_bytes_equal(sig.der.view_of(), expected.view_of())
     let content = sumi.signed_content(pdf.view_of(), sig)
@@ -77,40 +138,105 @@ test "extract_signatures finds Contents, ByteRange and rebuilds signed content" 
 
 test "extract_signatures decodes whitespace inside hex Contents" {
     let (pdf, _, _, _) = sg_one("30 82\n01\t00 AA")
-    let sigs = sumi.extract_signatures(pdf.view_of())
+    let sigs = sg_extract(pdf.view_of())
     assert sigs.len() == 1u64
     let expected = sg_hex("30820100AA")
     assert sg_bytes_equal(sigs[0u64].der.view_of(), expected.view_of())
 }
 
 test "extract_signatures keeps multiple signatures in order" {
-    let out = std.bytes.Bytes.new()
-    out.push_str("%PDF-1.7\n")
-    let (b1a, b2a, b3a) = sg_push_signature(mut out, "308201AA")
-    out.push_str("\n")
-    let (b1b, b2b, b3b) = sg_push_signature(mut out, "308202BBCC")
-    let pdf = out.into_vec()
-    let sigs = sumi.extract_signatures(pdf.view_of())
+    let (first, b1a, b2a, b3a) = sg_one("308201AA")
+    let (pdf, b1b, b2b, b3b) = sg_revision(first.view_of(), 2u64, "308202BBCC")
+    let sigs = sg_extract(pdf.view_of())
     assert sigs.len() == 2u64
     assert sigs[0u64].b1 == b1a && sigs[0u64].b2 == b2a && sigs[0u64].b3 == b3a
     assert sigs[1u64].b1 == b1b && sigs[1u64].b2 == b2b && sigs[1u64].b3 == b3b
     assert sigs[0u64].der[3u64] == 0xAAu8
     assert sigs[1u64].der.len() == 5u64
     assert sigs[1u64].der[4u64] == 0xCCu8
+    assert sigs[0u64].coverage == SigCoverage.ChangedLater
+    assert sigs[1u64].coverage == SigCoverage.Whole
 }
 
 test "extract_signatures skips malformed, out-of-bounds and contents-less entries" {
     let plain = std.bytes.of_str("%PDF-1.7\nno signatures here\n")
-    assert sumi.extract_signatures(plain.view_of()).len() == 0u64
+    assert sg_extract(plain.view_of()).len() == 0u64
 
-    let bad = std.bytes.of_str("%PDF\n<</Contents <3082> /ByteRange [0 10 20]>>")
-    assert sumi.extract_signatures(bad.view_of()).len() == 0u64
+    let good = sg_field_doc("<< /Contents <3082> /ByteRange [0 1 2 1] >>")
+    assert sg_extract(good.view_of()).len() == 1u64
 
-    let oob = std.bytes.of_str("%PDF\n<</Contents <3082> /ByteRange [0 999 9999 1]>>")
-    assert sumi.extract_signatures(oob.view_of()).len() == 0u64
+    let bad = sg_field_doc("<< /Contents <3082> /ByteRange [0 10 20] >>")
+    assert sg_extract(bad.view_of()).len() == 0u64
 
-    let missing = std.bytes.of_str("%PDF\n<</Type /Sig /ByteRange [0 1 2 1]>>xx")
-    assert sumi.extract_signatures(missing.view_of()).len() == 0u64
+    let oob = sg_field_doc("<< /Contents <3082> /ByteRange [0 999 9999 1] >>")
+    assert sg_extract(oob.view_of()).len() == 0u64
+
+    let missing = sg_field_doc("<< /Type /Sig /ByteRange [0 1 2 1] >>")
+    assert sg_extract(missing.view_of()).len() == 0u64
+}
+
+test "extract_signatures ignores /ByteRange outside the signature fields" {
+    let noise = "%PDF-1.7\n"
+    for _ in 0..500u64 { noise = "${noise}% /Contents <3082> /ByteRange [0 1 2 1]\n" }
+    let objs: Vec<(u64, str)> = []
+    objs.push((1u64, "<< /Type /Catalog >>"))
+    objs.push((2u64, "<< /Type /Sig /Contents <3082> /ByteRange [0 1 2 1] >>"))
+    let pdf = sg_append(std.bytes.of_str(noise).view_of(), objs)
+    assert sg_extract(pdf.view_of()).len() == 0u64
+}
+
+test "signature coverage requires the only hole to be its own /Contents" {
+    let (pdf, b1, b2, b3) = sg_one("30820100AA")
+    let slot = sg_at(pdf.view_of(), 0u64, "/ByteRange [") + 12u64
+
+    let late_start = pdf.clone()
+    late_start[slot] = 57u8
+    assert sg_coverage_of(late_start.view_of()) == SigCoverage.Broken
+
+    let wide_left = pdf.clone()
+    sg_put10(mut wide_left, slot + 2u64, b1 - 1u64)
+    assert sg_coverage_of(wide_left.view_of()) == SigCoverage.Broken
+
+    let wide_right = pdf.clone()
+    sg_put10(mut wide_right, slot + 13u64, b2 + 1u64)
+    sg_put10(mut wide_right, slot + 24u64, b3 - 1u64)
+    assert sg_coverage_of(wide_right.view_of()) == SigCoverage.Broken
+
+    let other_hex = pdf.clone()
+    other_hex[b1 + 1u64] = 70u8
+    let objs = sumi.extract_signatures(other_hex.view_of(), pdf.view_of())
+    assert objs.len() == 1u64 && objs[0u64].coverage == SigCoverage.Broken
+}
+
+test "signature coverage reports content appended after the signed end" {
+    let (pdf, _, _, _) = sg_one("30820100AA")
+    let padded = pdf.clone()
+    padded.push(13u8)
+    padded.push(10u8)
+    assert sg_coverage_of(padded.view_of()) == SigCoverage.Whole
+
+    padded.push(37u8)
+    assert sg_coverage_of(padded.view_of()) == SigCoverage.ChangedLater
+}
+
+test "extract_signatures follows /Kids and inherited /FT" {
+    let objs: Vec<(u64, str)> = []
+    objs.push((1u64, "<< /Type /Catalog /AcroForm << /Fields [2 0 R] >> >>"))
+    objs.push((2u64, "<< /FT /Sig /Kids [3 0 R 2 0 R] >>"))
+    objs.push((3u64, "<< /V 4 0 R >>"))
+    objs.push((4u64, "<< /Contents <3082> ${SG_RANGE} >>"))
+    let pdf = sg_append(std.bytes.of_str("").view_of(), objs)
+    let _ = sg_cover(mut pdf, 0u64)
+    assert sg_coverage_of(pdf.view_of()) == SigCoverage.Whole
+}
+
+test "extract_signatures stops at 32 signatures" {
+    let (pdf, _, _, _) = sg_one("3082")
+    for k in 2..34u64 {
+        let (next, _, _, _) = sg_revision(pdf.view_of(), k, "3082")
+        pdf = next
+    }
+    assert sg_extract(pdf.view_of()).len() == 32u64
 }
 
 test "has_signature_field detects /Type /Sig and /FT /Sig fields" {
@@ -132,6 +258,6 @@ test "has_signature_field detects /Type /Sig and /FT /Sig fields" {
 
 test "has_signature_field stays true when a /Sig field cannot be verified" {
     let malformed = std.bytes.of_str("%PDF\n4 0 obj\n<< /FT /Sig /T (Sig1) /V 5 0 R >>\nendobj\n5 0 obj\n<< /Type /Sig /Contents <3082> >>\nendobj\n")
-    assert sumi.extract_signatures(malformed.view_of()).len() == 0u64
+    assert sg_extract(malformed.view_of()).len() == 0u64
     assert sumi.has_signature_field(malformed.view_of())
 }

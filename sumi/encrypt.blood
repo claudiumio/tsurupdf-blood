@@ -2056,6 +2056,13 @@ fn enc_write_dict_entries(
     let n = ln.to_u64()
     let total = a.entries.len()
     if s <= total && n <= total - s {
+        let signature = loop (i: u64 = 0u64) {
+            if i >= n { break false }
+            if enc_span_eq(a, a.entries[s + i].kst, a.entries[s + i].kln, "ByteRange") { break true }
+            continue(i + 1u64)
+        }
+        // A signature's /Contents is never encrypted (ISO 32000-1 7.6.1).
+        let plain = EncDec { active: false, method: 0u8, key: [0; 32], key_len: 0u64 }
         for i in 0..n {
             let e = a.entries[s + i]
             if skip_length && enc_span_eq(a, e.kst, e.kln, "Length") {
@@ -2063,7 +2070,11 @@ fn enc_write_dict_entries(
                 out.push_byte(32u8)
                 enc_write_name_span(mut out, a, e.kst, e.kln)
                 out.push_byte(32u8)
-                enc_write_value(mut out, a, e.val, dec, depth + 1u64)?
+                if signature && enc_span_eq(a, e.kst, e.kln, "Contents") {
+                    enc_write_value(mut out, a, e.val, plain, depth + 1u64)?
+                } else {
+                    enc_write_value(mut out, a, e.val, dec, depth + 1u64)?
+                }
             }
         }
     }
