@@ -12,6 +12,13 @@ const MAX_FORM_DEPTH: u64 = 8u64
 const MAX_SPACE_DEPTH: u64 = 8u64
 const MAX_FUNCTION_DEPTH: u64 = 8u64
 const MAX_SAMPLED_VALUES: u64 = 4_194_304u64
+const MAX_PAGE_SIDE: f32 = 14_400.0f32
+const MAX_CANVAS_SIDE: u64 = 32_768u64
+const MAX_CANVAS_PIXELS: u64 = 33_554_432u64
+const MAX_PAGE_WORK: u64 = 500_000u64
+const FORM_WORK_COST: u64 = 128u64
+
+struct WorkBudget { left: u64 }
 
 @derive(Copy)
 enum PaintSpace {
@@ -98,6 +105,11 @@ pub struct PageSize {
     pub height: f32
 }
 
+fn page_dims_sane(w: f32, h: f32) -> bool {
+    std.f32.is_finite(w) && std.f32.is_finite(h) && w > 0.0 && h > 0.0
+        && w <= MAX_PAGE_SIDE && h <= MAX_PAGE_SIDE
+}
+
 fn page_size_from(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> (f32, f32) fails { pdf.Error } {
     let mb = rect_of(data, mut doc, page.inh_mediabox)?
     let media = mb ?? PDF_LETTER
@@ -107,7 +119,9 @@ fn page_size_from(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> (f32, f32
         .Some(c) if !c.is_empty() => c,
         _ => media,
     }
-    rotated_size(box, rotate)
+    let (w, h) = rotated_size(box, rotate)
+    if !page_dims_sane(w, h) { fail .LimitExceeded { what: "page size" } }
+    (w, h)
 }
 
 fn find_page(data: [u8], mut doc: pdf.Doc, page_index: u64) -> pdf.PageInfo fails { pdf.Error } {
@@ -235,6 +249,7 @@ fn paint_path(
     rule: FillRule,
     dash: [f32],
     dash_phase: f32,
+    mut budget: WorkBudget,
 ) {
     if path.is_empty() { return }
     let subs = flatten(path, FLATTEN_TOLERANCE)
@@ -248,10 +263,11 @@ fn paint_path(
         let width = gs.line_width * scale
         let scaled = Vec.with_capacity<f32>(dash.len())
         for d in dash { scaled.push(d * scale) }
-        stroke_pattern_clipped(
+        let used = stroke_pattern_clipped(
             mut canvas, subs, with_alpha(gs.stroke, gs.stroke_alpha), width, clip,
-            scaled.view_of(), dash_phase * scale, gs.line_cap,
+            scaled.view_of(), dash_phase * scale, gs.line_cap, budget.left,
         )
+        if budget.left <= used { budget.left = 0u64 } else { budget.left = budget.left - used }
     }
 }
 
@@ -303,15 +319,16 @@ fn paint_clipped(
     rule: FillRule,
     dash: [f32],
     dash_phase: f32,
+    mut budget: WorkBudget,
 ) {
     // Fill then stroke must be composited through the clip as one object.
     if clip.is_empty() || !(do_fill && do_stroke) {
-        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase)
+        paint_path(mut canvas, clip, path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase, mut budget)
         return
     }
     let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
     let unclipped = Vec.new<u8>()
-    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase)
+    paint_path(mut layer, unclipped.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash, dash_phase, mut budget)
     composite(mut canvas, layer, clip)
 }
 
@@ -461,6 +478,7 @@ fn build_soft_mask(
     mut bank: FontBank,
     mut masks: Vec<SoftMask>,
     depth: u64,
+    mut budget: WorkBudget,
 ) -> Option<Vec<u8>> fails { pdf.Error } {
     let kind_name = dict_name(data, mut doc, smask_dict, "S")?
     let .Some(sname) = kind_name else { return .None }
@@ -511,7 +529,7 @@ fn build_soft_mask(
             run_stream(
                 decoded.view_of(), mut mask_canvas, inner_gs, page_matrix,
                 data, mut doc, fres, mut bank, depth + 1u64, mask_clip,
-                no_dash.view_of(), 0.0, mut masks,
+                no_dash.view_of(), 0.0, mut masks, mut budget,
             )?
             let n = width * height
             let out = Vec.filled(n, 0u8)
@@ -2851,6 +2869,7 @@ fn run_stream(
     init_dash: [f32],
     init_phase: f32,
     mut masks: Vec<SoftMask>,
+    mut budget: WorkBudget,
 ) fails { pdf.Error } {
     let gs = init
     let clip = init_clip.clone()
@@ -2875,6 +2894,8 @@ fn run_stream(
     let text_clip = Path.new()
 
     for tok in move toks {
+        if budget.left == 0u64 { break }
+        budget.left = budget.left - 1u64
         match tok {
             .Int(v) => nums.push(v.to_f64())
             .Real(v) => nums.push(v)
@@ -2940,7 +2961,7 @@ fn run_stream(
                                     if depth < MAX_FORM_DEPTH {
                                         let mask_opt = build_soft_mask(
                                             data, mut doc, srid, gs, page_matrix,
-                                            canvas.width, canvas.height, mut bank, mut masks, depth,
+                                            canvas.width, canvas.height, mut bank, mut masks, depth, mut budget,
                                         )?
                                         if mask_opt is .Some(mask) {
                                             let idx = masks.len()
@@ -3070,10 +3091,10 @@ fn run_stream(
                     let rule: FillRule = if op == "f*" || op == "B*" || op == "b*" { .EvenOdd } else { .NonZero }
                     if gs.blend != .Normal || gs.soft_mask >= 0i64 {
                         let layer = Canvas.new(canvas.width, canvas.height, PDF_TRANSPARENT)
-                        paint_clipped(mut layer, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
+                        paint_clipped(mut layer, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase, mut budget)
                         composite_layer(mut canvas, layer, gs.blend, 1.0, soft_mask_view(masks.view_of(), gs.soft_mask))
                     } else {
-                        paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase)
+                        paint_clipped(mut canvas, clip.view_of(), path, gs, page_matrix, do_fill, do_stroke, rule, dash.view_of(), dash_phase, mut budget)
                     }
                     path = Path.new()
                     has_cur = false
@@ -3218,7 +3239,8 @@ fn run_stream(
                         paint_shading(mut canvas, clip.view_of(), gs, page_matrix, data, mut doc, ref_id)?
                     }
                 } else if op == "Do" {
-                    if depth < MAX_FORM_DEPTH {
+                    if depth < MAX_FORM_DEPTH && budget.left >= FORM_WORK_COST {
+                        budget.left = budget.left - FORM_WORK_COST
                         let xref = xobject_ref(data, mut doc, resources, name)?
                         if xref is .Some(xid_ref) {
                             let sid = pdf.resolve_obj(data, mut doc, xid_ref)?
@@ -3292,7 +3314,7 @@ fn run_stream(
                                             run_stream(
                                                 decoded.view_of(), mut layer, inner_gs, page_matrix,
                                                 data, mut doc, fres, mut bank, depth + 1u64, form_clip,
-                                                dash.view_of(), dash_phase, mut masks,
+                                                dash.view_of(), dash_phase, mut masks, mut budget,
                                             )?
                                             composite_layer(
                                                 mut canvas, layer, outer_gs.blend, outer_gs.fill_alpha,
@@ -3302,7 +3324,7 @@ fn run_stream(
                                             run_stream(
                                                 decoded.view_of(), mut canvas, inner_gs, page_matrix,
                                                 data, mut doc, fres, mut bank, depth + 1u64, form_clip,
-                                                dash.view_of(), dash_phase, mut masks,
+                                                dash.view_of(), dash_phase, mut masks, mut budget,
                                             )?
                                         }
                                         gs = outer_gs
@@ -3367,8 +3389,16 @@ fn render_page_impl(
         _ => media,
     }
     let (rw, rh) = rotated_size(box, rotate)
-    let width = (rw * zoom).ceil().max(0.0).to_u64()
-    let height = (rh * zoom).ceil().max(0.0).to_u64()
+    if !page_dims_sane(rw, rh) { fail .LimitExceeded { what: "page size" } }
+    let wf = (rw * zoom).ceil()
+    let hf = (rh * zoom).ceil()
+    if !std.f32.is_finite(wf) || !std.f32.is_finite(hf) { fail .LimitExceeded { what: "page canvas" } }
+    if wf > MAX_CANVAS_SIDE.to_f32() || hf > MAX_CANVAS_SIDE.to_f32() {
+        fail .LimitExceeded { what: "page canvas" }
+    }
+    let width = wf.max(0.0).to_u64()
+    let height = hf.max(0.0).to_u64()
+    if width > 0u64 && height > MAX_CANVAS_PIXELS / width { fail .LimitExceeded { what: "page canvas" } }
     let canvas = Canvas.new(width, height, PDF_TRANSPARENT)
     let pm = page_matrix(media, cb, rotate, zoom)
     let pid = pdf.get_obj(data, mut doc, page.obj_num)?
@@ -3386,9 +3416,10 @@ fn render_page_impl(
     let no_clip = Vec.new<u8>()
     let no_dash = Vec.new<f32>()
     let masks = Vec.new<SoftMask>()
+    let budget = WorkBudget { left: MAX_PAGE_WORK }
     // Page contents blend against a transparent backdrop on the single page
     // canvas, then the page is flattened onto white paper in place.
-    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip.clone(), no_dash.view_of(), 0.0, mut masks)?
+    run_stream(content.view_of(), mut canvas, init, pm, data, mut doc, page.inh_resources, mut bank, 0u64, no_clip.clone(), no_dash.view_of(), 0.0, mut masks, mut budget)?
     flatten_over_white(mut canvas)
     let anns = an_page_annotations(data, mut doc, page_index)?
     draw_annotations_with_ap(mut canvas, move anns, pm, zoom, data, mut doc, page.inh_resources, mut bank)
